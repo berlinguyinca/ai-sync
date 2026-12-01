@@ -65,7 +65,7 @@ export function setEnabledEnvironments(ids: string[]): void {
 	}
 	const configPath = getConfigPath();
 	fs.mkdirSync(path.dirname(configPath), { recursive: true });
-	fs.writeFileSync(configPath, JSON.stringify(ids, null, 2) + "\n");
+	fs.writeFileSync(configPath, `${JSON.stringify(ids, null, 2)}\n`);
 }
 
 /**
