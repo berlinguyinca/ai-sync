@@ -177,7 +177,7 @@ export async function handleBootstrap(options: BootstrapOptions): Promise<Bootst
 					let content = await fs.readFile(srcPath, "utf-8");
 					if (needsPathRewrite(relativePath, env)) {
 						log(`Expanding paths in ${relativePath}`);
-						content = expandPathsForLocal(content, envHomeDir);
+						content = expandPathsForLocal(content, envHomeDir, relativePath);
 					}
 					await fs.writeFile(destPath, content);
 				}

@@ -98,7 +98,7 @@ export async function handleInit(options: InitOptions): Promise<InitResult> {
 				await fs.mkdir(path.dirname(destPath), { recursive: true });
 				let content = await fs.readFile(sourcePath, "utf-8");
 				if (needsPathRewrite(relativePath, env)) {
-					content = rewritePathsForRepo(content, homeDir);
+					content = rewritePathsForRepo(content, homeDir, relativePath);
 				}
 				await fs.writeFile(destPath, content);
 			}

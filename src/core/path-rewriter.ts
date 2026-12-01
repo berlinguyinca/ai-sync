@@ -1,3 +1,146 @@
+import { parse as parseToml } from "smol-toml";
+
+/** Thrown when TOML path rewriting cannot produce valid TOML. */
+export class PathRewriteError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "PathRewriteError";
+	}
+}
+
+type StringKind = "basic" | "literal" | "ml-basic" | "ml-literal";
+
+/** Index just past the closing delimiter of the string starting at `start`. */
+function findStringEnd(content: string, start: number, kind: StringKind): number {
+	const delim = kind === "ml-basic" ? '"""' : kind === "ml-literal" ? "'''" : content[start];
+	const multiline = kind === "ml-basic" || kind === "ml-literal";
+	const escapes = kind === "basic" || kind === "ml-basic";
+	let i = start + delim.length;
+	while (i < content.length) {
+		if (escapes && content[i] === "\\") {
+			i += 2;
+			continue;
+		}
+		if (!multiline && content[i] === "\n") return i;
+		if (content.startsWith(delim, i)) {
+			let end = i + delim.length;
+			// Multi-line strings may close with up to two extra quote characters.
+			if (multiline) {
+				while (end - i < delim.length + 2 && content[end] === delim[0]) end++;
+			}
+			return end;
+		}
+		i++;
+	}
+	return content.length;
+}
+
+function nextNonSpace(content: string, from: number): string {
+	let i = from;
+	while (content[i] === " " || content[i] === "\t") i++;
+	return content[i] ?? "";
+}
+
+/**
+ * Rewrites quoted string VALUES in TOML text. Comments, keys, table headers,
+ * ordering and whitespace are copied through byte-for-byte. Input and output
+ * are both parsed with smol-toml; either failing yields PathRewriteError.
+ */
+function rewriteTomlStrings(
+	content: string,
+	transform: (raw: string, kind: StringKind) => string,
+): string {
+	try {
+		parseToml(content);
+	} catch (err) {
+		throw new PathRewriteError(`TOML input does not parse: ${(err as Error).message}`);
+	}
+	let out = "";
+	let i = 0;
+	let depth = 0; // [ / { nesting inside values
+	let lineStart = true;
+	let inHeader = false;
+	while (i < content.length) {
+		const ch = content[i];
+		if (ch === "\n") {
+			out += ch;
+			i++;
+			lineStart = true;
+			inHeader = false;
+			continue;
+		}
+		if (lineStart && ch !== " " && ch !== "\t" && ch !== "\r") {
+			lineStart = false;
+			if (depth === 0 && ch === "[") inHeader = true;
+		}
+		if (ch === "#") {
+			const nl = content.indexOf("\n", i);
+			const end = nl === -1 ? content.length : nl;
+			out += content.slice(i, end);
+			i = end;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			const triple = content.startsWith(ch.repeat(3), i);
+			const kind: StringKind =
+				ch === '"' ? (triple ? "ml-basic" : "basic") : triple ? "ml-literal" : "literal";
+			const open = triple ? 3 : 1;
+			const end = findStringEnd(content, i, kind);
+			const token = content.slice(i, end);
+			const next = nextNonSpace(content, end);
+			const isKey = inHeader || next === "=" || next === ".";
+			if (isKey) {
+				out += token;
+			} else {
+				const bodyEnd = token.length - open;
+				const body = token.slice(open, bodyEnd);
+				out += token.slice(0, open) + transform(body, kind) + token.slice(bodyEnd);
+			}
+			i = end;
+			continue;
+		}
+		if (!inHeader) {
+			if (ch === "[" || ch === "{") depth++;
+			else if ((ch === "]" || ch === "}") && depth > 0) depth--;
+		}
+		out += ch;
+		i++;
+	}
+	try {
+		parseToml(out);
+	} catch (err) {
+		throw new PathRewriteError(`TOML output does not parse: ${(err as Error).message}`);
+	}
+	return out;
+}
+
+/** Home directory spellings as they appear inside the raw body of a string of `kind`. */
+function homeVariants(homeDir: string, kind: StringKind): string[] {
+	const raw = new Set<string>([homeDir]);
+	if (homeDir.includes("\\")) raw.add(homeDir.replaceAll("\\", "/"));
+	const escaped = kind === "basic" || kind === "ml-basic";
+	return [...raw].map((v) => (escaped ? v.replaceAll("\\", "\\\\") : v));
+}
+
+function rewriteTomlForRepo(content: string, homeDir: string): string {
+	return rewriteTomlStrings(content, (raw, kind) => {
+		let result = raw;
+		for (const v of homeVariants(homeDir, kind)) result = result.replaceAll(v, "{{HOME}}");
+		return result;
+	});
+}
+
+function rewriteTomlForLocal(content: string, homeDir: string): string {
+	return rewriteTomlStrings(content, (raw, kind) => {
+		const [native] = homeVariants(homeDir, kind);
+		return raw.replaceAll("{{HOME}}", () => native);
+	});
+}
+
+function isToml(fileName?: string): boolean {
+	return fileName?.toLowerCase().endsWith(".toml") ?? false;
+}
+
 /**
  * Recursively walks a JSON value and applies a transform to every string leaf.
  * Returns a new value (does not mutate).
@@ -45,9 +188,11 @@ function detectIndent(content: string): number | undefined {
  *
  * @param content - The JSON file content to process
  * @param homeDir - The absolute path to the home directory to replace
+ * @param fileName - Optional file name; `.toml` selects TOML-aware rewriting
  * @returns JSON content with home directory paths replaced by {{HOME}}
  */
-export function rewritePathsForRepo(content: string, homeDir: string): string {
+export function rewritePathsForRepo(content: string, homeDir: string, fileName?: string): string {
+	if (isToml(fileName)) return rewriteTomlForRepo(content, homeDir);
 	try {
 		const parsed = JSON.parse(content);
 		const indent = detectIndent(content);
@@ -98,7 +243,8 @@ export function rewritePathsForRepo(content: string, homeDir: string): string {
  * @param homeDir - The absolute path to the local home directory
  * @returns JSON content with {{HOME}} tokens replaced by the home directory
  */
-export function expandPathsForLocal(content: string, homeDir: string): string {
+export function expandPathsForLocal(content: string, homeDir: string, fileName?: string): string {
+	if (isToml(fileName)) return rewriteTomlForLocal(content, homeDir);
 	try {
 		const parsed = JSON.parse(content);
 		const indent = detectIndent(content);

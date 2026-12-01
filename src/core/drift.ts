@@ -116,7 +116,7 @@ export async function classifyDriftForEnv(
 		let localContent: string | null = null;
 		try {
 			const raw = await fs.readFile(path.join(configDir, relativePath), "utf-8");
-			localContent = rewrite ? rewritePathsForRepo(raw, homeDir) : raw;
+			localContent = rewrite ? rewritePathsForRepo(raw, homeDir, relativePath) : raw;
 		} catch {
 			// File not present locally
 		}

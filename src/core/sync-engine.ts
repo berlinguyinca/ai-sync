@@ -291,7 +291,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 						let content = await fs.readFile(srcPath, "utf-8");
 						if (needsPathRewrite(relativePath, env)) {
 							verboseLog(options, `Rewriting paths in ${relativePath}`);
-							content = rewritePathsForRepo(content, homeDir);
+							content = rewritePathsForRepo(content, homeDir, relativePath);
 						}
 						await writeFilePreservingMode(srcPath, destPath, content);
 					}
@@ -711,7 +711,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 					let remoteContent = await fs.readFile(srcPath, "utf-8");
 					if (rewrite) {
 						verboseLog(options, `Expanding paths in ${relativePath}`);
-						remoteContent = expandPathsForLocal(remoteContent, homeDir);
+						remoteContent = expandPathsForLocal(remoteContent, homeDir, relativePath);
 					}
 
 					// Read local file content
@@ -727,7 +727,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 					const baseContent =
 						rawBase !== undefined
 							? rewrite
-								? expandPathsForLocal(rawBase, homeDir)
+								? expandPathsForLocal(rawBase, homeDir, relativePath)
 								: rawBase
 							: null;
 
@@ -853,7 +853,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 									const rawBase = prePull.get(localFile);
 									const baseData =
 										rawBase !== undefined && needsPathRewrite(localFile, env)
-											? expandPathsForLocal(rawBase, homeDir)
+											? expandPathsForLocal(rawBase, homeDir, localFile)
 											: rawBase;
 									localModified = localData !== baseData;
 								} catch {
@@ -1191,7 +1191,7 @@ export async function syncStatus(options: SyncOptions): Promise<SyncStatusResult
 				const repoContent = await fs.readFile(path.join(repoSubdir, relativePath), "utf-8");
 				let normalizedLocal = localContent;
 				if (needsPathRewrite(relativePath, env)) {
-					normalizedLocal = rewritePathsForRepo(localContent, homeDir);
+					normalizedLocal = rewritePathsForRepo(localContent, homeDir, relativePath);
 				}
 				if (normalizedLocal !== repoContent) {
 					envMods.push({ path: relativePath, type: "modified" });
