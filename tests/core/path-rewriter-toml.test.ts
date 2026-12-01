@@ -83,7 +83,25 @@ describe("TOML path rewriting", () => {
 		expect(() => expandPathsForLocal(src, "/ho'me", "config.toml")).toThrow(PathRewriteError);
 	});
 
-	it("throws PathRewriteError when the input does not parse", () => {
-		expect(() => rewritePathsForRepo("a = = 1\n", HOME, "config.toml")).toThrow(PathRewriteError);
+	it("falls back to plain replacement when the input does not parse", () => {
+		const out = rewritePathsForRepo("a = = /Users/alice\n", HOME, "config.toml");
+		expect(out).toBe("a = = {{HOME}}\n");
+		expect(expandPathsForLocal(out, HOME, "config.toml")).toBe("a = = /Users/alice\n");
+	});
+
+	it("handles multi-line basic strings, dotted quoted keys and array-of-tables headers", () => {
+		const src = [
+			'a."/Users/alice".b = 1',
+			'[[array.of."/Users/alice/t"]]',
+			'v = """',
+			'line /Users/alice/x \\" ""q',
+			'"""',
+			"",
+		].join("\n");
+		const out = rewritePathsForRepo(src, HOME, "config.toml");
+		expect(out).toContain('a."/Users/alice".b = 1');
+		expect(out).toContain('[[array.of."/Users/alice/t"]]');
+		expect(out).toContain("line {{HOME}}/x");
+		expect(expandPathsForLocal(out, HOME, "config.toml")).toBe(src);
 	});
 });

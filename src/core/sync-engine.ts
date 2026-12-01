@@ -19,7 +19,7 @@ import { tryAiMerge } from "./merge/index.js";
 import type { MergeResolver } from "./merge/resolver.js";
 import type { StagedEntry } from "./merge/staging.js";
 import { detectRepoVersion, migrateToV3 } from "./migration.js";
-import { expandPathsForLocal, rewritePathsForRepo } from "./path-rewriter.js";
+import { expandPathsForLocal, PathRewriteError, rewritePathsForRepo } from "./path-rewriter.js";
 import type { ProvisionResult } from "./provisioner.js";
 import { discoverTools, preflightCheck, provision, writeManifest } from "./provisioner.js";
 import { scanDirectory } from "./scanner.js";
@@ -287,12 +287,19 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 							skippedLinks.push(`${env.id}: ${relativePath}`);
 							continue;
 						}
-						await fs.mkdir(path.dirname(destPath), { recursive: true });
 						let content = await fs.readFile(srcPath, "utf-8");
 						if (needsPathRewrite(relativePath, env)) {
 							verboseLog(options, `Rewriting paths in ${relativePath}`);
-							content = rewritePathsForRepo(content, homeDir, relativePath);
+							try {
+								content = rewritePathsForRepo(content, homeDir, relativePath);
+							} catch (err) {
+								if (!(err instanceof PathRewriteError)) throw err;
+								// Leave the existing repo copy untouched and keep going.
+								errors[`${env.id}/${relativePath}`] = err.message;
+								continue;
+							}
 						}
+						await fs.mkdir(path.dirname(destPath), { recursive: true });
 						await writeFilePreservingMode(srcPath, destPath, content);
 					}
 
@@ -711,7 +718,14 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 					let remoteContent = await fs.readFile(srcPath, "utf-8");
 					if (rewrite) {
 						verboseLog(options, `Expanding paths in ${relativePath}`);
-						remoteContent = expandPathsForLocal(remoteContent, homeDir, relativePath);
+						try {
+							remoteContent = expandPathsForLocal(remoteContent, homeDir, relativePath);
+						} catch (err) {
+							if (!(err instanceof PathRewriteError)) throw err;
+							// Leave the local copy untouched and keep going.
+							errors[`${env.id}/${relativePath}`] = err.message;
+							continue;
+						}
 					}
 
 					// Read local file content
@@ -724,12 +738,16 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 					// Get pre-pull base content (expanded for comparison)
 					const rawBase = prePull.get(relativePath);
-					const baseContent =
-						rawBase !== undefined
-							? rewrite
-								? expandPathsForLocal(rawBase, homeDir, relativePath)
-								: rawBase
-							: null;
+					let baseContent: string | null = null;
+					if (rawBase !== undefined) {
+						try {
+							baseContent = rewrite ? expandPathsForLocal(rawBase, homeDir, relativePath) : rawBase;
+						} catch (err) {
+							if (!(err instanceof PathRewriteError)) throw err;
+							// A bad historical base must not block applying the remote.
+							baseContent = null;
+						}
+					}
 
 					if (localContent === null || baseContent === null) {
 						// New file from remote or first sync — apply it
@@ -851,10 +869,15 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 								try {
 									const localData = await fs.readFile(path.join(configDir, localFile), "utf-8");
 									const rawBase = prePull.get(localFile);
-									const baseData =
-										rawBase !== undefined && needsPathRewrite(localFile, env)
-											? expandPathsForLocal(rawBase, homeDir, localFile)
-											: rawBase;
+									let baseData = rawBase;
+									if (rawBase !== undefined && needsPathRewrite(localFile, env)) {
+										try {
+											baseData = expandPathsForLocal(rawBase, homeDir, localFile);
+										} catch (err) {
+											if (!(err instanceof PathRewriteError)) throw err;
+											baseData = undefined; // unusable base: treat as locally modified
+										}
+									}
 									localModified = localData !== baseData;
 								} catch {
 									// Can't read, treat as unmodified
@@ -1190,10 +1213,16 @@ export async function syncStatus(options: SyncOptions): Promise<SyncStatusResult
 				const localContent = await fs.readFile(path.join(configDir, relativePath), "utf-8");
 				const repoContent = await fs.readFile(path.join(repoSubdir, relativePath), "utf-8");
 				let normalizedLocal = localContent;
+				let rewriteFailed = false;
 				if (needsPathRewrite(relativePath, env)) {
-					normalizedLocal = rewritePathsForRepo(localContent, homeDir, relativePath);
+					try {
+						normalizedLocal = rewritePathsForRepo(localContent, homeDir, relativePath);
+					} catch (err) {
+						if (!(err instanceof PathRewriteError)) throw err;
+						rewriteFailed = true; // cannot normalize: report as modified
+					}
 				}
-				if (normalizedLocal !== repoContent) {
+				if (rewriteFailed || normalizedLocal !== repoContent) {
 					envMods.push({ path: relativePath, type: "modified" });
 					allModifications.push({
 						path: `${env.id}/${relativePath}`,

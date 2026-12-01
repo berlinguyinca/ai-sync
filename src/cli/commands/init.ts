@@ -8,7 +8,7 @@ import {
 	makeDefaultAllowlistFn,
 	needsPathRewrite,
 } from "../../core/env-helpers.js";
-import { rewritePathsForRepo } from "../../core/path-rewriter.js";
+import { PathRewriteError, rewritePathsForRepo } from "../../core/path-rewriter.js";
 import { scanDirectory } from "../../core/scanner.js";
 import { installSkills } from "../../core/skills.js";
 import { loadSyncConfig } from "../../core/sync-config.js";
@@ -92,18 +92,26 @@ export async function handleInit(options: InitOptions): Promise<InitResult> {
 			const homeDir = path.dirname(configDir);
 			const envSubdir = path.join(syncRepoDir, env.id);
 
+			let copied = 0;
 			for (const relativePath of allowedFiles) {
 				const sourcePath = path.join(configDir, relativePath);
 				const destPath = path.join(envSubdir, relativePath);
-				await fs.mkdir(path.dirname(destPath), { recursive: true });
 				let content = await fs.readFile(sourcePath, "utf-8");
 				if (needsPathRewrite(relativePath, env)) {
-					content = rewritePathsForRepo(content, homeDir, relativePath);
+					try {
+						content = rewritePathsForRepo(content, homeDir, relativePath);
+					} catch (err) {
+						if (!(err instanceof PathRewriteError)) throw err;
+						console.warn(pc.yellow(`skipped ${env.id}/${relativePath}: ${err.message}`));
+						continue;
+					}
 				}
+				await fs.mkdir(path.dirname(destPath), { recursive: true });
 				await fs.writeFile(destPath, content);
+				copied++;
 			}
 
-			totalCopied += allowedFiles.length;
+			totalCopied += copied;
 
 			// Count excluded
 			try {

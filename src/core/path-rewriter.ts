@@ -49,11 +49,17 @@ function nextNonSpace(content: string, from: number): string {
 function rewriteTomlStrings(
 	content: string,
 	transform: (raw: string, kind: StringKind) => string,
+	fallback: () => string,
 ): string {
 	try {
 		parseToml(content);
 	} catch (err) {
-		throw new PathRewriteError(`TOML input does not parse: ${(err as Error).message}`);
+		// Hand-edited/malformed input: keep the pre-TOML-support tolerance.
+		const detail = err instanceof Error ? err.message : String(err);
+		console.warn(
+			`Warning: could not parse TOML for path rewriting, falling back to string replacement: ${detail}`,
+		);
+		return fallback();
 	}
 	let out = "";
 	let i = 0;
@@ -123,18 +129,26 @@ function homeVariants(homeDir: string, kind: StringKind): string[] {
 }
 
 function rewriteTomlForRepo(content: string, homeDir: string): string {
-	return rewriteTomlStrings(content, (raw, kind) => {
-		let result = raw;
-		for (const v of homeVariants(homeDir, kind)) result = result.replaceAll(v, "{{HOME}}");
-		return result;
-	});
+	return rewriteTomlStrings(
+		content,
+		(raw, kind) => {
+			let result = raw;
+			for (const v of homeVariants(homeDir, kind)) result = result.replaceAll(v, "{{HOME}}");
+			return result;
+		},
+		() => content.replaceAll(homeDir, "{{HOME}}"),
+	);
 }
 
 function rewriteTomlForLocal(content: string, homeDir: string): string {
-	return rewriteTomlStrings(content, (raw, kind) => {
-		const [native] = homeVariants(homeDir, kind);
-		return raw.replaceAll("{{HOME}}", () => native);
-	});
+	return rewriteTomlStrings(
+		content,
+		(raw, kind) => {
+			const [native] = homeVariants(homeDir, kind);
+			return raw.replaceAll("{{HOME}}", () => native);
+		},
+		() => content.replaceAll("{{HOME}}", homeDir),
+	);
 }
 
 function isToml(fileName?: string): boolean {

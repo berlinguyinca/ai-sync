@@ -12,7 +12,7 @@ import {
 	needsPathRewrite,
 } from "../../core/env-helpers.js";
 import { detectRepoVersion } from "../../core/migration.js";
-import { expandPathsForLocal } from "../../core/path-rewriter.js";
+import { expandPathsForLocal, PathRewriteError } from "../../core/path-rewriter.js";
 import type { ProvisionResult } from "../../core/provisioner.js";
 import { preflightCheck, provision } from "../../core/provisioner.js";
 import { scanDirectory } from "../../core/scanner.js";
@@ -170,18 +170,26 @@ export async function handleBootstrap(options: BootstrapOptions): Promise<Bootst
 			try {
 				const repoFiles = await scanDirectory(repoSubdir, allowlistFn);
 				log(`Found ${repoFiles.length} files for ${env.id}`);
+				let applied = 0;
 				for (const relativePath of repoFiles) {
 					const srcPath = path.join(repoSubdir, relativePath);
 					const destPath = path.join(configDir, relativePath);
-					await fs.mkdir(path.dirname(destPath), { recursive: true });
 					let content = await fs.readFile(srcPath, "utf-8");
 					if (needsPathRewrite(relativePath, env)) {
 						log(`Expanding paths in ${relativePath}`);
-						content = expandPathsForLocal(content, envHomeDir, relativePath);
+						try {
+							content = expandPathsForLocal(content, envHomeDir, relativePath);
+						} catch (err) {
+							if (!(err instanceof PathRewriteError)) throw err;
+							console.warn(pc.yellow(`Warning: skipped ${env.id}/${relativePath}: ${err.message}`));
+							continue;
+						}
 					}
+					await fs.mkdir(path.dirname(destPath), { recursive: true });
 					await fs.writeFile(destPath, content);
+					applied++;
 				}
-				totalApplied += repoFiles.length;
+				totalApplied += applied;
 			} catch {
 				// No subdir for this env in repo
 			}
