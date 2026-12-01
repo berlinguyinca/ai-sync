@@ -5,7 +5,7 @@ import { makeAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
 import { listStaged } from "./merge/staging.js";
 import { detectRepoVersion } from "./migration.js";
-import { rewritePathsForRepo } from "./path-rewriter.js";
+import { PathRewriteError, rewritePathsForRepo } from "./path-rewriter.js";
 import { scanDirectory } from "./scanner.js";
 import { loadSyncConfig } from "./sync-config.js";
 
@@ -116,7 +116,13 @@ export async function classifyDriftForEnv(
 		let localContent: string | null = null;
 		try {
 			const raw = await fs.readFile(path.join(configDir, relativePath), "utf-8");
-			localContent = rewrite ? rewritePathsForRepo(raw, homeDir) : raw;
+			try {
+				localContent = rewrite ? rewritePathsForRepo(raw, homeDir, relativePath) : raw;
+			} catch (err) {
+				if (!(err instanceof PathRewriteError)) throw err;
+				// Cannot normalize: compare raw content so the file shows as changed.
+				localContent = raw;
+			}
 		} catch {
 			// File not present locally
 		}
