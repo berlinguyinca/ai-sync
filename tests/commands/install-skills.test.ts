@@ -3,9 +3,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerInstallSkillsCommand } from "../../src/cli/commands/install-skills.js";
 import { ClaudeEnvironment } from "../../src/core/environment.js";
 import { installSkills } from "../../src/core/skills.js";
-import { registerInstallSkillsCommand } from "../../src/cli/commands/install-skills.js";
 
 describe("install-skills", () => {
 	let tmpDir: string;
@@ -61,7 +61,9 @@ describe("install-skills", () => {
 		await fs.mkdir(path.join(claudeDir, "commands"), { recursive: true });
 
 		// Create a test environment that points to our tmp dir
-		const testEnv: InstanceType<typeof ClaudeEnvironment> = Object.create(ClaudeEnvironment.prototype);
+		const testEnv: InstanceType<typeof ClaudeEnvironment> = Object.create(
+			ClaudeEnvironment.prototype,
+		);
 		Object.defineProperty(testEnv, "id", { value: "claude" });
 		Object.defineProperty(testEnv, "displayName", { value: "Claude Code" });
 		testEnv.getConfigDir = () => claudeDir;

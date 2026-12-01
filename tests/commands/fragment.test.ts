@@ -100,10 +100,7 @@ describe("handleFragmentSplit", () => {
 		);
 		expect(stackFrag).toContain("TypeScript strict");
 
-		const tddFrag = await fs.readFile(
-			path.join(syncRepoDir, "shared/standards/tdd.md"),
-			"utf-8",
-		);
+		const tddFrag = await fs.readFile(path.join(syncRepoDir, "shared/standards/tdd.md"), "utf-8");
 		expect(tddFrag).toContain("TDD non-negotiable");
 	});
 
@@ -113,10 +110,7 @@ describe("handleFragmentSplit", () => {
 
 		await handleFragmentSplit({ repoPath: syncRepoDir, claudeDir });
 
-		const indexContent = await fs.readFile(
-			path.join(syncRepoDir, "claude", "CLAUDE.md"),
-			"utf-8",
-		);
+		const indexContent = await fs.readFile(path.join(syncRepoDir, "claude", "CLAUDE.md"), "utf-8");
 
 		// Index must contain @-references
 		expect(indexContent).toContain("@shared/standards/stack.md");
@@ -294,10 +288,7 @@ describe("handleFragmentAdd", () => {
 
 		await handleFragmentAdd("shared/standards/tdd.md", { repoPath: syncRepoDir });
 
-		const result = await fs.readFile(
-			path.join(syncRepoDir, "claude", "CLAUDE.md"),
-			"utf-8",
-		);
+		const result = await fs.readFile(path.join(syncRepoDir, "claude", "CLAUDE.md"), "utf-8");
 		expect(result).toContain("@shared/standards/stack.md");
 		expect(result).toContain("@shared/standards/tdd.md");
 
@@ -312,10 +303,7 @@ describe("handleFragmentAdd", () => {
 
 		await handleFragmentAdd("@shared/standards/new.md", { repoPath: syncRepoDir });
 
-		const result = await fs.readFile(
-			path.join(syncRepoDir, "claude", "CLAUDE.md"),
-			"utf-8",
-		);
+		const result = await fs.readFile(path.join(syncRepoDir, "claude", "CLAUDE.md"), "utf-8");
 		expect(result).toContain("@shared/standards/new.md");
 	});
 
@@ -376,10 +364,7 @@ describe("handleFragmentRemove", () => {
 
 		await handleFragmentRemove("shared/standards/tdd.md", { repoPath: syncRepoDir });
 
-		const result = await fs.readFile(
-			path.join(syncRepoDir, "claude", "CLAUDE.md"),
-			"utf-8",
-		);
+		const result = await fs.readFile(path.join(syncRepoDir, "claude", "CLAUDE.md"), "utf-8");
 		expect(result).toContain("@shared/standards/stack.md");
 		expect(result).not.toContain("@shared/standards/tdd.md");
 
@@ -397,10 +382,7 @@ describe("handleFragmentRemove", () => {
 
 		await handleFragmentRemove("@shared/standards/tdd.md", { repoPath: syncRepoDir });
 
-		const result = await fs.readFile(
-			path.join(syncRepoDir, "claude", "CLAUDE.md"),
-			"utf-8",
-		);
+		const result = await fs.readFile(path.join(syncRepoDir, "claude", "CLAUDE.md"), "utf-8");
 		expect(result).not.toContain("@shared/standards/tdd.md");
 	});
 
@@ -489,14 +471,7 @@ describe("registerFragmentCommand (CLI)", () => {
 		);
 
 		const program = createProgram();
-		await program.parseAsync([
-			"node",
-			"test",
-			"fragment",
-			"status",
-			"--repo-path",
-			syncRepoDir,
-		]);
+		await program.parseAsync(["node", "test", "fragment", "status", "--repo-path", syncRepoDir]);
 
 		const output = logSpy.mock.calls.map((c) => c[0]).join("\n");
 		expect(output).toContain("shared/standards/stack.md");

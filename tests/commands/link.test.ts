@@ -5,9 +5,9 @@ import { Command } from "commander";
 import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerLinkCommand } from "../../src/cli/commands/link.js";
+import type { Environment } from "../../src/core/environment.js";
 import { linkEnvironment, unlinkEnvironment } from "../../src/core/linker.js";
 import { detectRepoVersion } from "../../src/core/migration.js";
-import type { Environment } from "../../src/core/environment.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 /**
@@ -170,10 +170,7 @@ describe("link command (integration)", () => {
 			await linkEnvironment(env, syncRepoDir, backupDir);
 
 			// Verify the file was seeded into the repo subdir
-			const repoContent = await fs.readFile(
-				path.join(syncRepoDir, "claude", "CLAUDE.md"),
-				"utf-8",
-			);
+			const repoContent = await fs.readFile(path.join(syncRepoDir, "claude", "CLAUDE.md"), "utf-8");
 			expect(repoContent).toBe("# Seeded Content");
 		});
 
@@ -400,7 +397,15 @@ describe("link/unlink CLI action (integration)", () => {
 	it("prints error for unknown --env on link", async () => {
 		const { syncRepoDir } = await setupV2SyncRepo(tmpDir);
 		const program = createProgram();
-		await program.parseAsync(["node", "test", "link", "--repo", syncRepoDir, "--env", "nonexistent"]);
+		await program.parseAsync([
+			"node",
+			"test",
+			"link",
+			"--repo",
+			syncRepoDir,
+			"--env",
+			"nonexistent",
+		]);
 
 		const errOutput = errorSpy.mock.calls.map((c) => c[0]).join("\n");
 		expect(errOutput).toContain("not enabled");
@@ -410,7 +415,15 @@ describe("link/unlink CLI action (integration)", () => {
 	it("prints error for unknown --env on unlink", async () => {
 		const { syncRepoDir } = await setupV2SyncRepo(tmpDir);
 		const program = createProgram();
-		await program.parseAsync(["node", "test", "unlink", "--repo", syncRepoDir, "--env", "nonexistent"]);
+		await program.parseAsync([
+			"node",
+			"test",
+			"unlink",
+			"--repo",
+			syncRepoDir,
+			"--env",
+			"nonexistent",
+		]);
 
 		const errOutput = errorSpy.mock.calls.map((c) => c[0]).join("\n");
 		expect(errOutput).toContain("not enabled");

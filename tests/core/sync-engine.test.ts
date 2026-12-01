@@ -535,7 +535,7 @@ describe("core/sync-engine", () => {
 			expect(content).toBe("# Local version");
 			expect(result.conflicts).toBeDefined();
 			expect(result.conflicts).toHaveLength(1);
-			expect(result.conflicts![0].path).toBe("CLAUDE.md");
+			expect(result.conflicts?.[0].path).toBe("CLAUDE.md");
 		});
 
 		it("applies remote changes when file has no local modifications", async () => {
@@ -1216,7 +1216,7 @@ describe("core/sync-engine", () => {
 			const content = await fs.readFile(path.join(claudeConfigDir, "CLAUDE.md"), "utf-8");
 			expect(content).toBe("# Local V2 version");
 			expect(result.conflicts).toBeDefined();
-			expect(result.conflicts!.length).toBeGreaterThan(0);
+			expect(result.conflicts?.length).toBeGreaterThan(0);
 			expect(result.perEnvironment?.claude?.conflicts).toBeDefined();
 		});
 
@@ -1247,7 +1247,7 @@ describe("core/sync-engine", () => {
 			const result = await syncPull(options);
 
 			expect(result.conflicts).toBeDefined();
-			expect(result.conflicts!.length).toBeGreaterThan(0);
+			expect(result.conflicts?.length).toBeGreaterThan(0);
 			expect(result.staged).toBeUndefined();
 			// Pending dir should not be created when the flag is off.
 			await expect(fs.access(path.join(syncRepoDir, ".ai-sync", "pending"))).rejects.toThrow();
@@ -1301,9 +1301,9 @@ describe("core/sync-engine", () => {
 			}
 
 			expect(result.staged).toBeDefined();
-			expect(result.staged!.length).toBeGreaterThan(0);
-			expect(result.staged![0].envName).toBe("claude");
-			expect(result.staged![0].relativePath).toBe("CLAUDE.md");
+			expect(result.staged?.length).toBeGreaterThan(0);
+			expect(result.staged?.[0].envName).toBe("claude");
+			expect(result.staged?.[0].relativePath).toBe("CLAUDE.md");
 			// Conflicts array should NOT include this file — it was handled by staging.
 			expect(result.conflicts).toBeUndefined();
 
@@ -1526,9 +1526,9 @@ describe("core/sync-engine", () => {
 
 			// Should report conflict
 			expect(result.conflicts).toBeDefined();
-			expect(result.conflicts!.length).toBe(1);
-			expect(result.conflicts![0].path).toBe("CLAUDE.md");
-			expect(result.conflicts![0].type).toBe("modified");
+			expect(result.conflicts?.length).toBe(1);
+			expect(result.conflicts?.[0].path).toBe("CLAUDE.md");
+			expect(result.conflicts?.[0].type).toBe("modified");
 
 			// Message should mention conflicts
 			expect(result.message).toContain("conflict");
@@ -1562,7 +1562,7 @@ describe("core/sync-engine", () => {
 
 			// Should have a conflict of type deleted
 			expect(result.conflicts).toBeDefined();
-			const delConflict = result.conflicts!.find((c) => c.path === "agents/default.md");
+			const delConflict = result.conflicts?.find((c) => c.path === "agents/default.md");
 			expect(delConflict).toBeDefined();
 			expect(delConflict?.type).toBe("deleted");
 		});

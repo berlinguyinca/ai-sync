@@ -89,9 +89,7 @@ const entry = process.argv[1]?.replace(/\\/g, "/");
 const isDirectRun =
 	typeof process !== "undefined" &&
 	entry &&
-	(entry.endsWith("/cli/index.ts") ||
-		entry.endsWith("/cli.js") ||
-		entry.endsWith("/ai-sync"));
+	(entry.endsWith("/cli/index.ts") || entry.endsWith("/cli.js") || entry.endsWith("/ai-sync"));
 
 if (isDirectRun) {
 	// Run startup update check before parsing commands
