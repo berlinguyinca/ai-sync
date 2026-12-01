@@ -88,4 +88,36 @@ describe("Codex config.toml sync round trip", () => {
 		await expect(fs.access(path.join(codexDir, "bad.toml"))).rejects.toThrow();
 		expect(await fs.readFile(path.join(codexDir, "config.toml"), "utf-8")).toBe(CONFIG(quoteHome));
 	});
+
+	it("pulls an old-format {{HOME}} project key as the real home, and pushes it back as {{HOME}}", async () => {
+		const opts = {
+			syncRepoDir: fx.repoDir,
+			environments: [env],
+			homeDir: fx.home,
+			skipDiscovery: true,
+			noProvision: true,
+		};
+		await fs.mkdir(path.join(fx.repoDir, "codex"), { recursive: true });
+		await fs.writeFile(
+			path.join(fx.repoDir, "codex", "config.toml"),
+			'[projects."{{HOME}}/code/app"]\ntrust_level = "trusted"\n',
+		);
+		const git = simpleGit(fx.repoDir);
+		await git.add("codex/config.toml");
+		await git.commit("old format");
+		await git.push("origin", "main");
+		const pull = await syncPull(opts);
+		expect(pull.errors).toBeUndefined();
+		const local = path.join(codexDir, "config.toml");
+		expect(await fs.readFile(local, "utf-8")).toBe(
+			`[projects."${fx.home}/code/app"]\ntrust_level = "trusted"\n`,
+		);
+
+		await fs.writeFile(local, `[projects."${fx.home}/other"]\ntrust_level = "trusted"\n`);
+		const push = await syncPush(opts);
+		expect(push.errors).toBeUndefined();
+		expect(await fs.readFile(path.join(fx.repoDir, "codex", "config.toml"), "utf-8")).toBe(
+			'[projects."{{HOME}}/other"]\ntrust_level = "trusted"\n',
+		);
+	});
 });

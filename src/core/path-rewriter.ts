@@ -8,6 +8,9 @@ export class PathRewriteError extends Error {
 	}
 }
 
+/** TOML files already warned about (once per file path per process). */
+const warnedTomlFiles = new Set<string>();
+
 type StringKind = "basic" | "literal" | "ml-basic" | "ml-literal";
 
 /** Index just past the closing delimiter of the string starting at `start`. */
@@ -35,30 +38,28 @@ function findStringEnd(content: string, start: number, kind: StringKind): number
 	return content.length;
 }
 
-function nextNonSpace(content: string, from: number): string {
-	let i = from;
-	while (content[i] === " " || content[i] === "\t") i++;
-	return content[i] ?? "";
-}
-
 /**
- * Rewrites quoted string VALUES in TOML text. Comments, keys, table headers,
- * ordering and whitespace are copied through byte-for-byte. Input and output
+ * Rewrites every quoted string (values, quoted keys, table headers) in TOML text.
+ * Comments, bare keys, ordering and whitespace are copied through byte-for-byte. Input and output
  * are both parsed with smol-toml; either failing yields PathRewriteError.
  */
 function rewriteTomlStrings(
 	content: string,
 	transform: (raw: string, kind: StringKind) => string,
 	fallback: () => string,
+	fileName: string,
 ): string {
 	try {
 		parseToml(content);
 	} catch (err) {
 		// Hand-edited/malformed input: keep the pre-TOML-support tolerance.
 		const detail = err instanceof Error ? err.message : String(err);
-		console.warn(
-			`Warning: could not parse TOML for path rewriting, falling back to string replacement: ${detail}`,
-		);
+		if (!warnedTomlFiles.has(fileName)) {
+			warnedTomlFiles.add(fileName);
+			console.warn(
+				`Warning: could not parse TOML for ${fileName}, falling back to string replacement: ${detail}`,
+			);
+		}
 		return fallback();
 	}
 	let out = "";
@@ -93,15 +94,10 @@ function rewriteTomlStrings(
 			const open = triple ? 3 : 1;
 			const end = findStringEnd(content, i, kind);
 			const token = content.slice(i, end);
-			const next = nextNonSpace(content, end);
-			const isKey = inHeader || next === "=" || next === ".";
-			if (isKey) {
-				out += token;
-			} else {
-				const bodyEnd = token.length - open;
-				const body = token.slice(open, bodyEnd);
-				out += token.slice(0, open) + transform(body, kind) + token.slice(bodyEnd);
-			}
+			// Keys and table headers are rewritten too: Codex keys project trust on paths.
+			const bodyEnd = token.length - open;
+			const body = token.slice(open, bodyEnd);
+			out += token.slice(0, open) + transform(body, kind) + token.slice(bodyEnd);
 			i = end;
 			continue;
 		}
@@ -128,7 +124,7 @@ function homeVariants(homeDir: string, kind: StringKind): string[] {
 	return [...raw].map((v) => (escaped ? v.replaceAll("\\", "\\\\") : v));
 }
 
-function rewriteTomlForRepo(content: string, homeDir: string): string {
+function rewriteTomlForRepo(content: string, homeDir: string, fileName: string): string {
 	return rewriteTomlStrings(
 		content,
 		(raw, kind) => {
@@ -137,17 +133,19 @@ function rewriteTomlForRepo(content: string, homeDir: string): string {
 			return result;
 		},
 		() => content.replaceAll(homeDir, "{{HOME}}"),
+		fileName,
 	);
 }
 
-function rewriteTomlForLocal(content: string, homeDir: string): string {
+function rewriteTomlForLocal(content: string, homeDir: string, fileName: string): string {
 	return rewriteTomlStrings(
 		content,
 		(raw, kind) => {
 			const [native] = homeVariants(homeDir, kind);
 			return raw.replaceAll("{{HOME}}", () => native);
 		},
-		() => content.replaceAll("{{HOME}}", homeDir),
+		() => content.replaceAll("{{HOME}}", () => homeDir),
+		fileName,
 	);
 }
 
@@ -206,7 +204,7 @@ function detectIndent(content: string): number | undefined {
  * @returns JSON content with home directory paths replaced by {{HOME}}
  */
 export function rewritePathsForRepo(content: string, homeDir: string, fileName?: string): string {
-	if (isToml(fileName)) return rewriteTomlForRepo(content, homeDir);
+	if (isToml(fileName)) return rewriteTomlForRepo(content, homeDir, fileName as string);
 	try {
 		const parsed = JSON.parse(content);
 		const indent = detectIndent(content);
@@ -258,7 +256,7 @@ export function rewritePathsForRepo(content: string, homeDir: string, fileName?:
  * @returns JSON content with {{HOME}} tokens replaced by the home directory
  */
 export function expandPathsForLocal(content: string, homeDir: string, fileName?: string): string {
-	if (isToml(fileName)) return rewriteTomlForLocal(content, homeDir);
+	if (isToml(fileName)) return rewriteTomlForLocal(content, homeDir, fileName as string);
 	try {
 		const parsed = JSON.parse(content);
 		const indent = detectIndent(content);

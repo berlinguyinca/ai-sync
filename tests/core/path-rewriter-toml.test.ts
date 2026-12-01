@@ -38,10 +38,10 @@ describe("TOML path rewriting", () => {
 		expect(out).toContain('"{{HOME}}/bin/notify.sh"');
 		expect(out).toContain('HOME_DIR = "{{HOME}}"');
 		expect(out).toContain("multi {{HOME}}/line");
-		// comments and keys untouched
+		// comments untouched; quoted keys and headers are rewritten too
 		expect(out).toContain("# top comment mentioning /Users/alice stays put");
-		expect(out).toContain('["/Users/alice/key"]');
-		expect(out).toContain('"/Users/alice/quoted-key" = 1');
+		expect(out).toContain('["{{HOME}}/key"]');
+		expect(out).toContain('"{{HOME}}/quoted-key" = 1');
 		expect(out).toContain("# inline comment");
 	});
 
@@ -99,9 +99,21 @@ describe("TOML path rewriting", () => {
 			"",
 		].join("\n");
 		const out = rewritePathsForRepo(src, HOME, "config.toml");
-		expect(out).toContain('a."/Users/alice".b = 1');
-		expect(out).toContain('[[array.of."/Users/alice/t"]]');
+		expect(out).toContain('a."{{HOME}}".b = 1');
+		expect(out).toContain('[[array.of."{{HOME}}/t"]]');
 		expect(out).toContain("line {{HOME}}/x");
 		expect(expandPathsForLocal(out, HOME, "config.toml")).toBe(src);
+	});
+
+	it("rewrites Codex project trust headers in both directions", () => {
+		const local = '[projects."/Users/alice/code/app"]\ntrust_level = "trusted"\n';
+		const repo = '[projects."{{HOME}}/code/app"]\ntrust_level = "trusted"\n';
+		expect(rewritePathsForRepo(local, HOME, "config.toml")).toBe(repo);
+		expect(expandPathsForLocal(repo, HOME, "config.toml")).toBe(local);
+	});
+
+	it("does not interpret $ patterns in the home dir on the fallback path", () => {
+		const out = expandPathsForLocal("a = = {{HOME}}\n", "/h/$&x", "fallback-$.toml");
+		expect(out).toBe("a = = /h/$&x\n");
 	});
 });
