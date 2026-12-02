@@ -59,7 +59,12 @@ describe("sync journal", () => {
 
 	afterEach(async () => {
 		await clearJournal();
-		await fs.rm(`${getJournalPath()}.corrupt`, { force: true });
+		await fs.chmod(getJournalPath(), 0o600).catch(() => undefined);
+		await clearJournal();
+		const dir = path.dirname(getJournalPath());
+		for (const entry of await fs.readdir(dir).catch(() => [] as string[])) {
+			if (entry.startsWith("journal.json.corrupt")) await fs.rm(path.join(dir, entry));
+		}
 		await fx.cleanup();
 	});
 
@@ -105,6 +110,41 @@ describe("sync journal", () => {
 			await fs.rm(`${jp}.1234.tmp`);
 		});
 
+		it("beginJournal refuses to overwrite an unfinished journal, keeping the original preHead", async () => {
+			const first = "a".repeat(40);
+			await beginJournal(journal(first));
+			await expect(beginJournal(journal("b".repeat(40)))).rejects.toThrow(/unfinished/i);
+			expect((await readJournal())?.preHead).toBe(first);
+			await advanceJournal("applying"); // advancing the active journal still works
+			expect((await readJournal())?.phase).toBe("applying");
+		});
+
+		it("beginJournal may replace a completed journal", async () => {
+			await beginJournal(journal("a".repeat(40), { phase: "done" }));
+			await beginJournal(journal("b".repeat(40)));
+			expect((await readJournal())?.preHead).toBe("b".repeat(40));
+		});
+
+		it("rejects a preHead that is not a full hex object id", async () => {
+			await expect(beginJournal(journal("main"))).rejects.toThrow();
+			await expect(beginJournal(journal("abc123"))).rejects.toThrow();
+			await expect(beginJournal(journal("A".repeat(40)))).rejects.toThrow();
+			expect(await readJournal()).toBeNull();
+			await beginJournal(journal("a".repeat(64))); // sha-256 object id
+			expect((await readJournal())?.preHead).toBe("a".repeat(64));
+		});
+
+		it("quarantines a journal whose preHead is a ref name as corrupt", async () => {
+			const jp = getJournalPath();
+			await fs.mkdir(path.dirname(jp), { recursive: true });
+			await fs.writeFile(
+				jp,
+				JSON.stringify({ op: "pull", startedAt: "x", preHead: "main", phase: "fetched" }),
+			);
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: false, skipped: "corrupt-journal" });
+		});
+
 		it("advanceJournal throws when no journal exists", async () => {
 			await expect(advanceJournal("done")).rejects.toThrow(/no journal/i);
 		});
@@ -147,7 +187,7 @@ describe("sync journal", () => {
 			expect(await readJournal()).toBeNull();
 		});
 
-		it("aborts a rebase of already-pushed state and resets to preHead", async () => {
+		it("resets to preHead when HEAD only moved to already-pushed upstream commits", async () => {
 			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
 			await pushConflictingUpstream(fx);
 			await beginJournal(journal(preHead));
@@ -258,6 +298,60 @@ describe("sync journal", () => {
 			expect(await exists(jp)).toBe(false);
 			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(before);
 			expect(before).not.toBe(head);
+		});
+
+		it("rethrows non-parse read errors without moving the journal", async () => {
+			if (process.getuid?.() === 0) return; // root ignores file modes
+			const jp = getJournalPath();
+			await beginJournal(journal(await git(fx.repoDir, "rev-parse", "HEAD")));
+			await fs.chmod(jp, 0o000);
+			await expect(recoverIfInterrupted(fx.repoDir)).rejects.toMatchObject({ code: "EACCES" });
+			await fs.chmod(jp, 0o600);
+			expect(await exists(jp)).toBe(true);
+			expect(await exists(`${jp}.corrupt`)).toBe(false);
+			expect((await readJournal())?.phase).toBe("fetched");
+		});
+
+		it("does not overwrite an earlier .corrupt file", async () => {
+			const jp = getJournalPath();
+			await fs.mkdir(path.dirname(jp), { recursive: true });
+			await fs.writeFile(`${jp}.corrupt`, "first");
+			await fs.writeFile(jp, "{second");
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report?.corruptPath).toBeDefined();
+			expect(report?.corruptPath).not.toBe(`${jp}.corrupt`);
+			expect(await fs.readFile(`${jp}.corrupt`, "utf-8")).toBe("first");
+			expect(await fs.readFile(report?.corruptPath as string, "utf-8")).toBe("{second");
+		});
+
+		it("detects and aborts an in-progress merge when repoDir is a subdirectory", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead));
+			await commitFile(fx.repoDir, "README.md", "my edit\n", "conflicting local");
+			await git(fx.repoDir, "fetch", "origin");
+			await expect(git(fx.repoDir, "merge", "origin/main")).rejects.toThrow();
+			const sub = path.join(fx.repoDir, "sub");
+			await fs.mkdir(sub);
+
+			const report = await recoverIfInterrupted(sub);
+			expect(report).toMatchObject({ recovered: true, abortedMerge: true });
+			expect(await exists(path.join(fx.repoDir, ".git", "MERGE_HEAD"))).toBe(false);
+		});
+
+		it("detects and aborts an in-progress rebase when repoDir is a subdirectory", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead));
+			await commitFile(fx.repoDir, "README.md", "my edit\n", "conflicting local");
+			await git(fx.repoDir, "fetch", "origin");
+			await expect(git(fx.repoDir, "rebase", "origin/main")).rejects.toThrow();
+			const sub = path.join(fx.repoDir, "sub");
+			await fs.mkdir(sub);
+
+			const report = await recoverIfInterrupted(sub);
+			expect(report).toMatchObject({ recovered: true, abortedRebase: true });
+			expect(await exists(path.join(fx.repoDir, ".git", "rebase-merge"))).toBe(false);
 		});
 
 		it("is idempotent: a second call finds nothing to do", async () => {

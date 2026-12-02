@@ -8,7 +8,9 @@ import { ensureStateDir, getStateDir } from "../platform/paths.js";
 const JournalSchema = z.object({
 	op: z.enum(["pull", "push"]),
 	startedAt: z.string(),
-	preHead: z.string().min(1),
+	preHead: z
+		.string()
+		.regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, "preHead must be a full hex object id"),
 	backupDir: z.string().optional(),
 	phase: z.enum(["fetched", "rebased", "applying", "done"]),
 });
@@ -65,16 +67,30 @@ async function writeAtomic(target: string, contents: string): Promise<void> {
 	}
 }
 
-/** Starts a journal for an operation, replacing any previous one. */
-export async function beginJournal(journal: SyncJournal): Promise<void> {
+async function writeJournal(journal: SyncJournal): Promise<void> {
 	await writeAtomic(getJournalPath(), `${JSON.stringify(JournalSchema.parse(journal), null, 2)}\n`);
+}
+
+/**
+ * Starts a journal for an operation. Throws when an unfinished journal exists:
+ * overwriting it would lose the original `preHead`, so the caller must run
+ * `recoverIfInterrupted` first. A completed ("done") journal is replaced.
+ */
+export async function beginJournal(journal: SyncJournal): Promise<void> {
+	const existing = await readJournal();
+	if (existing !== null && existing.phase !== "done") {
+		throw new Error(
+			`An unfinished sync journal exists (op=${existing.op}, phase=${existing.phase}); run recoverIfInterrupted before starting a new operation`,
+		);
+	}
+	await writeJournal(journal);
 }
 
 /** Moves the active journal to a new phase. Throws when no journal exists. */
 export async function advanceJournal(phase: JournalPhase): Promise<void> {
 	const current = await readJournal();
 	if (current === null) throw new Error("No journal to advance: beginJournal was not called");
-	await beginJournal({ ...current, phase });
+	await writeJournal({ ...current, phase });
 }
 
 /** Removes the journal; a missing journal is not an error. */
@@ -97,10 +113,9 @@ export async function readJournal(): Promise<SyncJournal | null> {
 type Git = ReturnType<typeof simpleGit>;
 
 async function gitPathExists(git: Git, name: string): Promise<boolean> {
-	const top = (await git.revparse(["--show-toplevel"])).trim();
-	const rel = (await git.raw(["rev-parse", "--git-path", name])).trim();
+	const abs = (await git.raw(["rev-parse", "--path-format=absolute", "--git-path", name])).trim();
 	try {
-		await fs.access(path.resolve(top, rel));
+		await fs.access(abs);
 		return true;
 	} catch {
 		return false;
@@ -158,8 +173,21 @@ async function resetBlocker(
 	return null;
 }
 
+async function pathExists(p: string): Promise<boolean> {
+	try {
+		await fs.lstat(p);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 async function quarantineCorrupt(): Promise<string> {
-	const corruptPath = `${getJournalPath()}.corrupt`;
+	const base = `${getJournalPath()}.corrupt`;
+	let corruptPath = base;
+	if (await pathExists(base)) {
+		corruptPath = `${base}.${Date.now()}-${randomBytes(3).toString("hex")}`;
+	}
 	await fs.rename(getJournalPath(), corruptPath);
 	return corruptPath;
 }
@@ -177,7 +205,9 @@ export async function recoverIfInterrupted(repoDir: string): Promise<RecoveryRep
 	let journal: SyncJournal | null;
 	try {
 		journal = await readJournal();
-	} catch {
+	} catch (error) {
+		// Only unparseable or invalid content is corrupt; I/O errors (EACCES, EIO) propagate.
+		if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
 		const corruptPath = await quarantineCorrupt();
 		return {
 			recovered: false,
