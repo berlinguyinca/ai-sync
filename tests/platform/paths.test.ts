@@ -1,7 +1,9 @@
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	ensureStateDir,
 	getAntigravityConfigDir,
 	getClaudeDir,
 	getCodexConfigDir,
@@ -9,6 +11,7 @@ import {
 	getInstallDir,
 	getOpenCodeConfigDir,
 	getPiConfigDir,
+	getStateDir,
 	getSyncRepoDir,
 	normalizePath,
 } from "../../src/platform/paths.js";
@@ -203,5 +206,36 @@ describe("getPiConfigDir", () => {
 	it("respects PI_CODING_AGENT_DIR when set", () => {
 		process.env.PI_CODING_AGENT_DIR = "/custom/pi";
 		expect(getPiConfigDir()).toBe("/custom/pi");
+	});
+});
+
+describe("getStateDir", () => {
+	const original = process.env.XDG_STATE_HOME;
+
+	afterEach(() => {
+		if (original === undefined) {
+			delete process.env.XDG_STATE_HOME;
+		} else {
+			process.env.XDG_STATE_HOME = original;
+		}
+	});
+
+	it("defaults to ~/.local/state/ai-sync", () => {
+		delete process.env.XDG_STATE_HOME;
+		expect(getStateDir()).toBe(path.join(os.homedir(), ".local", "state", "ai-sync"));
+	});
+
+	it("respects XDG_STATE_HOME", () => {
+		process.env.XDG_STATE_HOME = "/custom/state";
+		expect(getStateDir()).toBe(path.join("/custom/state", "ai-sync"));
+	});
+
+	it("ensureStateDir creates the directory with mode 700", () => {
+		process.env.XDG_STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ai-sync-state-"));
+		const dir = ensureStateDir("backups");
+		expect(dir).toBe(path.join(getStateDir(), "backups"));
+		expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+		expect(fs.statSync(getStateDir()).mode & 0o777).toBe(0o700);
+		fs.rmSync(process.env.XDG_STATE_HOME, { recursive: true, force: true });
 	});
 });
