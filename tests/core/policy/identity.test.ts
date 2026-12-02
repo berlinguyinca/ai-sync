@@ -35,7 +35,8 @@ describe("identify", () => {
 	it("falls back to the heading slug", () => {
 		const h = identify("## autospec + turbo integration\n\nThis machine has both.\n");
 		expect(h.via).toBe("heading");
-		expect(h.id).toBe("autospec-turbo-integration");
+		expect(h.id).toMatch(/^autospec-turbo-integration-[0-9a-f]{8}$/);
+		expect(identify("## autospec + turbo integration\n\nThis machine has both.\n").id).toBe(h.id);
 	});
 
 	it("gives different headings different ids", () => {
@@ -138,5 +139,62 @@ describe("tombstones", () => {
 
 	it("returns false for an empty tombstone list", () => {
 		expect(isTombstoned(identify(MARKED), [])).toBe(false);
+	});
+});
+
+describe("round-2 identity rules", () => {
+	const distinct = (pairs: Array<[string, string]>): void => {
+		for (const [a, b] of pairs) expect(identify(`${a}\nx`).id).not.toBe(identify(`${b}\nx`).id);
+	};
+
+	it("gives look-alike headings distinct ids", () => {
+		distinct([
+			["## C#", "## C++"],
+			["## C++", "## C"],
+			["## C#", "## C"],
+			["## Größe", "## Grüße"],
+			["## Node.js", "## Node JS"],
+			["# Setup", "## Setup"],
+			["## Foo Bar", "## foo-bar"],
+		]);
+	});
+
+	it("keeps C# but strips a spaced closing run", () => {
+		expect(identify("## C#\nx").id).toMatch(/^c-/);
+		expect(identify("## Title ##\nx").id).toBe(identify("## Title\nx").id);
+		expect(identify("## Title ##\nx").id).toMatch(/^title-/);
+	});
+
+	it("separates heading and marker namespaces", () => {
+		expect(identify("## Foo\nx").id).not.toBe(identify("<!-- BEGIN foo -->\nx").id);
+	});
+
+	it("ignores an ai-sync:rule marker with an invalid id", () => {
+		expect(identify("<!-- ai-sync:rule Bad_ID -->\nx").via).toBe("hash");
+	});
+
+	it("ignores a marker inside a fence", () => {
+		expect(identify("```\n<!-- BEGIN foo -->\n```\nx").via).toBe("hash");
+	});
+
+	it("keeps an END line that does not pair with the opener", () => {
+		const paired = identify("<!-- BEGIN a -->\nx\n<!-- END a -->");
+		const unpaired = identify("<!-- BEGIN a -->\nx\n<!-- END b -->");
+		expect(unpaired.id).toBe(paired.id);
+		expect(unpaired.contentHash).not.toBe(paired.contentHash);
+		expect(identify("<!-- ai-sync:rule a -->\nx\n<!-- END a -->").contentHash).not.toBe(
+			identify("x").contentHash,
+		);
+	});
+
+	it("treats the rest of an unclosed fence as fenced", () => {
+		const r = identify("```\n## Heading\n<!-- BEGIN foo -->\n");
+		expect(r.via).toBe("hash");
+	});
+
+	it("tombstone throws on invalid input", () => {
+		const good = identify("plain");
+		expect(() => tombstone(good, "")).toThrow();
+		expect(() => tombstone({ id: good.id, contentHash: "xyz" }, "m")).toThrow();
 	});
 });

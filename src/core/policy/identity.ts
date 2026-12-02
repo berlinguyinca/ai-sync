@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { FenceTracker, normalizeText } from "./import-rules.js";
+import { normalizeText } from "./import-rules.js";
 import { Tombstone } from "./schema.js";
 
 /**
@@ -16,19 +16,28 @@ export interface BlockIdentity {
 	via: "marker" | "heading" | "hash";
 }
 
-const OPEN_MARKERS = [
-	/^<!--\s*BEGIN\s+(.+?)\s*-->$/,
-	/^<!--\s*ai-sync:rule\s+(\S+)\s*-->$/,
-] as const;
-const CLOSE_MARKERS = [/^<!--\s*END\b.*-->$/, /^<!--\s*\/ai-sync:rule\s*-->$/] as const;
-const HEADING = /^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/;
+// Copied from import-rules.ts (MARKER_OPEN is not exported there).
+const RULE_OPEN = /^<!--\s*ai-sync:rule\s+([a-z0-9][a-z0-9._-]*)\s*-->$/;
+const RULE_CLOSE = /^<!--\s*\/ai-sync:rule\s*-->$/;
+const BEGIN = /^<!--\s*BEGIN\s+(.+?)\s*-->$/;
+const END = /^<!--\s*END\s+(.+?)\s*-->$/;
+// A closing `#` run counts only after whitespace, so `## C#` keeps `C#`.
+const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const MAX_SLUG = 48;
 const idSchema = Tombstone.shape.id;
 
+/**
+ * Id namespaces: a valid marker id stays bare; heading ids are `<slug>-<hash8>`; unmarked blocks
+ * are `block-<32 hex>`. Residual risk: a user can deliberately name a marker in the
+ * `<slug>-<hash8>` or `block-<hex>` form and collide with a derived id.
+ */
 function sha256(text: string): string {
 	return createHash("sha256").update(text).digest("hex");
 }
 
+// Local on purpose: import-rules.ts does not export its slug helper (and it truncates without
+// a disambiguating suffix, which identity needs).
 function slugOf(text: string): string {
 	return text
 		.toLowerCase()
@@ -36,7 +45,7 @@ function slugOf(text: string): string {
 		.replace(/^-+|-+$/g, "");
 }
 
-/** `slug-<hash8>` so distinct raw text never shares an id; plain `slug` is never used here. */
+/** `slug-<hash8>` so distinct raw text never shares an id. */
 function disambiguated(raw: string, fallback: string): string {
 	const slug = slugOf(raw).slice(0, MAX_SLUG).replace(/-+$/, "");
 	return `${slug === "" ? fallback : slug}-${sha256(raw).slice(0, 8)}`;
@@ -46,37 +55,68 @@ function markerId(raw: string): string {
 	return idSchema.safeParse(raw).success ? raw : disambiguated(raw, "marker");
 }
 
-function headingId(raw: string): string | null {
-	const slug = slugOf(raw);
+/** Heading level and raw text are hashed, so `# Setup`, `## Setup`, `C#` and `C++` all differ. */
+function headingId(level: number, raw: string): string | null {
+	const slug = slugOf(raw).slice(0, MAX_SLUG).replace(/-+$/, "");
 	if (slug === "") return null;
-	return slug.length <= MAX_SLUG ? slug : disambiguated(raw, "heading");
+	return `${slug}-${sha256(`${level}:${raw}`).slice(0, 8)}`;
+}
+
+/** CommonMark fenced-code tracking; an unclosed fence swallows the rest of the block. */
+class Fences {
+	private open: { char: string; len: number } | null = null;
+
+	inFence(line: string): boolean {
+		const run = FENCE.exec(line)?.[1];
+		if (this.open === null) {
+			if (run === undefined) return false;
+			this.open = { char: run.charAt(0), len: run.length };
+			return true;
+		}
+		const closes =
+			run !== undefined &&
+			run.charAt(0) === this.open.char &&
+			run.length >= this.open.len &&
+			line.trim() === run;
+		if (closes) this.open = null;
+		return true;
+	}
+}
+
+interface Opener {
+	raw: string;
+	isClose: (trimmed: string) => boolean;
+}
+
+function openerOf(t: string): Opener | null {
+	const rule = RULE_OPEN.exec(t)?.[1];
+	if (rule !== undefined) return { raw: rule, isClose: (x) => RULE_CLOSE.test(x) };
+	const begin = BEGIN.exec(t)?.[1];
+	if (begin !== undefined) return { raw: begin, isClose: (x) => END.exec(x)?.[1] === begin };
+	return null;
 }
 
 interface Scan {
-	/** Raw id from the first opening marker outside a code fence. */
 	marker: string | null;
-	/** Block text with marker lines removed. */
+	/** Block text with the first opener and its paired closer removed. */
 	body: string;
 }
 
 function scan(block: string): Scan {
-	const fence = new FenceTracker();
+	const fences = new Fences();
 	const kept: string[] = [];
-	let marker: string | null = null;
+	let opener: Opener | null = null;
 	for (const line of block.replace(/\r\n?/g, "\n").split("\n")) {
-		if (fence.inFence(line)) {
-			kept.push(line);
-			continue;
-		}
 		const t = line.trim();
-		const open = OPEN_MARKERS.map((re) => re.exec(t)?.[1]).find((m) => m !== undefined);
-		if (open !== undefined) {
-			marker ??= open;
-		} else if (!CLOSE_MARKERS.some((re) => re.test(t))) {
+		if (fences.inFence(line)) {
+			kept.push(line);
+		} else if (opener === null && openerOf(t) !== null) {
+			opener = openerOf(t);
+		} else if (opener === null || !opener.isClose(t)) {
 			kept.push(line);
 		}
 	}
-	return { marker, body: kept.join("\n") };
+	return { marker: opener?.raw ?? null, body: kept.join("\n") };
 }
 
 /**
@@ -86,11 +126,14 @@ function scan(block: string): Scan {
  */
 export function identify(block: string): BlockIdentity {
 	const { marker, body } = scan(block);
+	// Reuses normalizeText so ingest and import agree on equality. Known trade-off: edits that
+	// differ only in trailing whitespace (e.g. Markdown hard breaks) hash equal.
 	const contentHash = sha256(normalizeText(body));
 	if (marker !== null) return { id: markerId(marker), contentHash, via: "marker" };
 	const first = body.split("\n").find((l) => l.trim() !== "") ?? "";
-	const heading = HEADING.exec(first)?.[1];
-	const hid = heading === undefined ? null : headingId(heading);
+	const m = HEADING.exec(first);
+	const hid =
+		m?.[1] === undefined || m[2] === undefined ? null : headingId(m[1].length, m[2].trim());
 	if (hid !== null) return { id: hid, contentHash, via: "heading" };
 	return { id: `block-${contentHash.slice(0, 32)}`, contentHash, via: "hash" };
 }
@@ -105,5 +148,10 @@ export function tombstone(
 	machine: string,
 	now: Date = new Date(),
 ): Tombstone {
-	return { id: item.id, contentHash: item.contentHash, deletedAt: now.toISOString(), machine };
+	return Tombstone.parse({
+		id: item.id,
+		contentHash: item.contentHash,
+		deletedAt: now.toISOString(),
+		machine,
+	});
 }
