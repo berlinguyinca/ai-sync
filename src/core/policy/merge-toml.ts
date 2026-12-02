@@ -110,8 +110,26 @@ function render(key: string, value: unknown): string[] {
 	}
 }
 
-/** Replaces only owned top-level keys and tables, leaving all other text verbatim. */
+const MAX_SETTLE_PASSES = 6;
+
+/**
+ * Replaces only owned top-level keys and tables, leaving all other text verbatim.
+ * The result is a fixed point of the merge: layout never depends on whether or
+ * where owned content sat before, so writing the same input twice is a no-op.
+ */
 export function mergeToml(cur: string | null, next: PlainObject, owned: string[]): string {
+	let prev = cur;
+	let out = mergeOnce(prev, next, owned);
+	for (let pass = 0; out !== prev; pass++) {
+		if (pass >= MAX_SETTLE_PASSES)
+			throw new WriteError("TOML layout did not settle; refusing to write");
+		prev = out;
+		out = mergeOnce(prev, next, owned);
+	}
+	return out;
+}
+
+function mergeOnce(cur: string | null, next: PlainObject, owned: string[]): string {
 	const text = cur ?? "";
 	if (text.trim() !== "") parseTomlObject(text, "existing file");
 	const eol = text.includes("\r\n") ? "\r\n" : "\n";
@@ -124,8 +142,10 @@ export function mergeToml(cur: string | null, next: PlainObject, owned: string[]
 	const rootLines = present.filter((k) => !isTableLike(next[k])).flatMap((k) => render(k, next[k]));
 	const tableBlocks = present.filter((k) => isTableLike(next[k])).map((k) => render(k, next[k]));
 	const firstTable = ownedSpans.find((s) => s.table)?.start;
-	const fix = (b: string[]) => b.map((l) => (eol === "\r\n" ? `${l}\r` : l));
+	const sep = eol === "\r\n" ? "\r" : "";
+	const fix = (b: string[]) => b.map((l) => `${l}${sep}`);
 	const ins = {
+		sep,
 		rootLines: fix(rootLines),
 		tableBlocks: tableBlocks.map(fix),
 		firstTable,
@@ -165,16 +185,18 @@ interface Insertions {
 	tableBlocks: string[][];
 	firstTable: number | undefined;
 	firstHeader: number;
+	/** Blank-line text: "" for LF files, "\r" for CRLF files. */
+	sep: string;
 }
 
 function assemble(lines: string[], skip: boolean[], ins: Insertions): string[] {
 	let rootAt = ins.firstHeader;
 	while (rootAt > 0 && (lines[rootAt - 1] as string).trim() === "") rootAt--;
-	const tables = ins.tableBlocks.flatMap((b, n) => (n === 0 ? b : ["", ...b]));
+	const tables = ins.tableBlocks.flatMap((b, n) => (n === 0 ? b : [ins.sep, ...b]));
 	const out: string[] = [];
 	const emit = (block: string[], sep: boolean) => {
 		if (block.length === 0) return;
-		if (sep && out.length > 0 && (out[out.length - 1] as string).trim() !== "") out.push("");
+		if (sep && out.length > 0 && (out[out.length - 1] as string).trim() !== "") out.push(ins.sep);
 		out.push(...block);
 	};
 	const tableAt = ins.firstTable ?? lines.length;
@@ -184,19 +206,19 @@ function assemble(lines: string[], skip: boolean[], ins: Insertions): string[] {
 			let j = i;
 			while (skip[j]) j++;
 			const next = lines[j];
-			if (ins.rootLines.length > 0 && next !== undefined && next.trim() !== "") out.push("");
+			if (ins.rootLines.length > 0 && next !== undefined && next.trim() !== "") out.push(ins.sep);
 		}
-		if (i === tableAt) emitTables(out, tables, i < lines.length);
+		if (i === tableAt) emitTables(out, tables, i < lines.length, ins.sep);
 		if (i < lines.length && !skip[i]) out.push(lines[i] as string);
 	}
 	return out;
 }
 
-function emitTables(out: string[], tables: string[], more: boolean): void {
+function emitTables(out: string[], tables: string[], more: boolean, sep: string): void {
 	if (tables.length === 0) return;
-	if (out.length > 0 && (out[out.length - 1] as string).trim() !== "") out.push("");
+	if (out.length > 0 && (out[out.length - 1] as string).trim() !== "") out.push(sep);
 	out.push(...tables);
-	if (more) out.push("");
+	if (more) out.push(sep);
 }
 
 /** Re-parses `merged` and proves every non-owned key is unchanged. */

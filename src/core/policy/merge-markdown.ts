@@ -17,9 +17,9 @@ function splitLines(text: string): string[] {
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
 /** Marks lines inside fenced code blocks (markers there are example text, not markers). */
-function fencedLines(lines: string[]): boolean[] {
+function fencedLines(lines: string[], what: string): boolean[] {
 	let fence: string | null = null;
-	return lines.map((line) => {
+	const marked = lines.map((line) => {
 		const m = FENCE.exec(line);
 		if (fence === null) {
 			if (m) fence = m[1] as string;
@@ -30,6 +30,8 @@ function fencedLines(lines: string[]): boolean[] {
 			fence = null;
 		return true;
 	});
+	if (fence !== null) throw new WriteError(`${what}: unterminated code fence; refusing to write`);
+	return marked;
 }
 
 /**
@@ -39,7 +41,7 @@ function fencedLines(lines: string[]): boolean[] {
  */
 function findBlocks(lines: string[], what: string, owned: string[] | null): Block[] {
 	const blocks: Block[] = [];
-	const fenced = fencedLines(lines);
+	const fenced = fencedLines(lines, what);
 	const mine = (id: string) => owned === null || owned.includes(id);
 	let open: { id: string; start: number } | null = null;
 	lines.forEach((line, i) => {
