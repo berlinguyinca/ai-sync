@@ -145,6 +145,79 @@ describe("policy import", () => {
 	});
 });
 
+describe("policy import symlink safety", () => {
+	let outside: string;
+	beforeEach(async () => {
+		outside = await fs.mkdtemp(path.join(os.tmpdir(), "policy-outside-"));
+	});
+	afterEach(async () => {
+		await fs.rm(outside, { recursive: true, force: true });
+	});
+
+	it("refuses a symlinked policy/rules and writes nothing outside", async () => {
+		await fs.mkdir(path.join(fx.repoDir, "policy"), { recursive: true });
+		await fs.symlink(outside, path.join(fx.repoDir, "policy", "rules"));
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		await runCli("import", "--repo", fx.repoDir);
+		expect(process.exitCode).toBe(1);
+		expect(errs.join("")).toContain("symlink");
+		expect(await fs.readdir(outside)).toEqual([]);
+	});
+
+	it("refuses a symlinked policy dir and writes nothing outside", async () => {
+		await fs.symlink(outside, path.join(fx.repoDir, "policy"));
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		await runCli("import", "--repo", fx.repoDir);
+		expect(process.exitCode).toBe(1);
+		expect(errs.join("")).toContain("symlink");
+		expect(await fs.readdir(outside)).toEqual([]);
+	});
+
+	it("refuses to overwrite a symlinked rule file", async () => {
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		const first = await handlePolicyImport({ repoDir: fx.repoDir });
+		const rule = path.join(fx.repoDir, "policy", "rules", `${first.merged[0]}.md`);
+		const target = path.join(outside, "victim.md");
+		const original = await fs.readFile(rule, "utf8");
+		await fs.writeFile(target, original);
+		await fs.rm(rule);
+		await fs.symlink(target, rule);
+		await fs.writeFile(codexFile(), "## Style\nBe terse.\n");
+		await runCli("import", "--repo", fx.repoDir);
+		expect(process.exitCode).toBe(1);
+		expect(errs.join("")).toContain("symlink");
+		expect(await fs.readFile(target, "utf8")).toBe(original);
+		expect(await fs.readdir(outside)).toEqual(["victim.md"]);
+	});
+
+	it("refuses a symlinked import-report.json", async () => {
+		await fs.mkdir(path.join(fx.repoDir, "policy"), { recursive: true });
+		const target = path.join(outside, "report.json");
+		await fs.writeFile(target, "keep");
+		await fs.symlink(target, path.join(fx.repoDir, "policy", "import-report.json"));
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		await runCli("import", "--repo", fx.repoDir);
+		expect(process.exitCode).toBe(1);
+		expect(await fs.readFile(target, "utf8")).toBe("keep");
+	});
+
+	it("fails when policy/rules is a file (non-ENOENT readdir error)", async () => {
+		await fs.mkdir(path.join(fx.repoDir, "policy"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "policy", "rules"), "not a dir");
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		await runCli("import", "--repo", fx.repoDir);
+		expect(process.exitCode).toBe(1);
+		expect(errs.join("")).toContain("Policy import failed");
+	});
+
+	it("prints unmapped sources in the summary", async () => {
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n\n@missing-include.md\n");
+		await runCli("import", "--repo", fx.repoDir);
+		expect(lines.join("\n")).toContain("unmapped: ");
+		expect(lines.join("\n")).toContain("unresolved include");
+	});
+});
+
 describe("policy diff", () => {
 	it("--json prints only parseable JSON with an items array", async () => {
 		await writeRule("style", "Be terse.");
@@ -180,11 +253,36 @@ describe("policy diff", () => {
 		expect(report.items.length).toBe(1);
 	});
 
-	it("rejects an unknown harness with exit 2 and JSON stays clean", async () => {
+	it("rejects an unknown harness with exit 1 and JSON stays clean", async () => {
 		await runCli("diff", "--harness", "nope", "--json");
-		expect(process.exitCode).toBe(2);
+		expect(process.exitCode).toBe(1);
 		expect(lines).toEqual([]);
 		expect(errs.join("")).toContain("nope");
+	});
+
+	it("accepts a valid --harness through the CLI", async () => {
+		await writeRule("style", "Be terse.");
+		await runCli("diff", "--harness", "codex", "--repo", fx.repoDir);
+		expect(lines.length).toBe(1);
+		expect(lines[0]).toContain("codex");
+		expect(process.exitCode).toBe(1);
+	});
+
+	it("colours in-sync, differs and other statuses", async () => {
+		await writeRule("style", "Be terse.");
+		const block = "<!-- ai-sync:rule style -->\nBe terse.\n<!-- /ai-sync:rule -->\n";
+		await fs.writeFile(claudeFile(), block);
+		await runCli("diff", "--repo", fx.repoDir);
+		expect(lines.join("\n")).toContain("in-sync");
+		expect(lines.join("\n")).toMatch(/missing|differs/);
+	});
+
+	it("shows skipped (yellow status) when the harness config dir is missing", async () => {
+		await writeRule("style", "Be terse.");
+		await fs.rm(path.join(home(), ".codex"), { recursive: true, force: true });
+		await runCli("diff", "--harness", "codex", "--repo", fx.repoDir);
+		expect(lines.join("\n")).toContain("skipped");
+		expect(process.exitCode).toBe(0);
 	});
 
 	it("reports no items and exits 0 when the repo has no policy", async () => {
@@ -193,12 +291,12 @@ describe("policy diff", () => {
 		expect(process.exitCode).toBe(0);
 	});
 
-	it("reports an invalid policy on stderr with exit 2", async () => {
+	it("reports an invalid policy on stderr with exit 1", async () => {
 		const dir = path.join(fx.repoDir, "policy", "rules");
 		await fs.mkdir(dir, { recursive: true });
 		await fs.writeFile(path.join(dir, "bad.md"), "no frontmatter\n");
 		await runCli("diff", "--json", "--repo", fx.repoDir);
-		expect(process.exitCode).toBe(2);
+		expect(process.exitCode).toBe(1);
 		expect(lines).toEqual([]);
 		expect(errs.join("")).toContain("Invalid policy");
 	});

@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { Command } from "commander";
+import { type Command, Option } from "commander";
 import pc from "picocolors";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { getEnabledEnvironments } from "../../core/env-config.js";
@@ -30,7 +30,7 @@ import {
 } from "../../platform/paths.js";
 
 const EXIT_LOCK_BUSY = 75;
-const EXIT_ERROR = 2;
+const EXIT_ERROR = 1;
 const HARNESS_ORDER: readonly HarnessId[] = HarnessId.options;
 
 export interface PolicyIo {
@@ -94,18 +94,51 @@ async function existingRuleFiles(rulesDir: string): Promise<Map<string, string>>
 	return byId;
 }
 
-/** Throws unless `file` resolves strictly inside `<repoDir>/policy`. */
-function assertInsidePolicy(repoDir: string, file: string): void {
-	const rel = path.relative(path.join(repoDir, "policy"), path.resolve(file));
-	if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
-		throw new Error(`Refusing to write outside policy/: ${file}`);
+function isInside(parent: string, child: string): boolean {
+	const rel = path.relative(parent, child);
+	return rel === ".." || rel.startsWith(`..${path.sep}`) ? false : !path.isAbsolute(rel);
+}
+
+async function lstatOrNull(p: string): Promise<import("node:fs").Stats | null> {
+	try {
+		return await fs.lstat(p);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw err;
 	}
 }
 
+/** Refuses symlinked policy/ or policy/rules/ before anything is read or written. */
+async function assertNoSymlinkedPolicyDirs(repoDir: string): Promise<void> {
+	for (const dir of [path.join(repoDir, "policy"), path.join(repoDir, "policy", "rules")]) {
+		if ((await lstatOrNull(dir))?.isSymbolicLink()) {
+			throw new Error(`Refusing to import: ${dir} is a symlink`);
+		}
+	}
+}
+
+/**
+ * Writes `file` only if it resolves strictly inside `<repoDir>/policy` both lexically and
+ * by realpath, and the file itself is not a symlink.
+ */
 async function writeInsidePolicy(repoDir: string, file: string, content: string): Promise<void> {
-	assertInsidePolicy(repoDir, file);
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, content);
+	const policyDir = path.join(repoDir, "policy");
+	const target = path.resolve(file);
+	if (target === policyDir || !isInside(policyDir, target)) {
+		throw new Error(`Refusing to write outside policy/: ${file}`);
+	}
+	await fs.mkdir(path.dirname(target), { recursive: true });
+	const realPolicy = await fs.realpath(policyDir);
+	const realDir = await fs.realpath(path.dirname(target));
+	if (!isInside(realPolicy, path.join(realDir, path.basename(target)))) {
+		throw new Error(`Refusing to write outside policy/ (symlink): ${file}`);
+	}
+	if ((await lstatOrNull(target))?.isSymbolicLink()) {
+		throw new Error(`Refusing to overwrite symlink: ${file}`);
+	}
+	const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
+	await fs.writeFile(tmp, content, { flag: "wx" });
+	await fs.rename(tmp, target);
 }
 
 export interface PolicyImportOptions {
@@ -122,6 +155,7 @@ export async function handlePolicyImport(opts: PolicyImportOptions = {}): Promis
 	return withSyncLock(
 		repoDir,
 		async () => {
+			await assertNoSymlinkedPolicyDirs(repoDir);
 			const loaded = await loadPolicy(repoDir);
 			const existing = loaded.kind === "loaded" ? loaded.policy : null;
 			const { fragments, report } = await importRules(importSources(), existing);
@@ -145,7 +179,6 @@ export async function handlePolicyImport(opts: PolicyImportOptions = {}): Promis
 export interface PolicyDiffOptions {
 	repoDir?: string;
 	harness?: HarnessId;
-	json?: boolean;
 }
 
 /** Renders rules for the enabled harnesses (or just `harness`) and compares them with disk. */
@@ -205,13 +238,17 @@ function parseHarness(value: string | undefined): HarnessId | undefined {
 	return parsed.data;
 }
 
+function repoOption(): Option {
+	return new Option("--repo <dir>", "Sync repo directory (default: ~/.ai-sync)").hideHelp();
+}
+
 export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo): void {
 	const policy = program.command("policy").description("Cross-harness policy commands");
 
 	policy
 		.command("import")
 		.description("Build policy/rules from existing harness rule files and ~/.agent-rules")
-		.option("--repo <dir>", "Sync repo directory (default: ~/.ai-sync)")
+		.addOption(repoOption())
 		.action(async (opts: { repo?: string }) => {
 			try {
 				const report = await handlePolicyImport({
@@ -230,13 +267,12 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 		.description("Show what differs between disk and the rendered policy (exit 1 on difference)")
 		.option("--harness <id>", `Only this harness (${HARNESS_ORDER.join("|")})`)
 		.option("--json", "Print machine-readable JSON to stdout", false)
-		.option("--repo <dir>", "Sync repo directory (default: ~/.ai-sync)")
+		.addOption(repoOption())
 		.action(async (opts: { harness?: string; json: boolean; repo?: string }) => {
 			try {
 				const report = await handlePolicyDiff({
 					repoDir: opts.repo,
 					harness: parseHarness(opts.harness),
-					json: opts.json,
 				});
 				if (opts.json) io.out(JSON.stringify(report, null, 2));
 				else for (const line of formatDiffTable(report)) io.out(line);
