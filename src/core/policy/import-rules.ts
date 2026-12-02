@@ -68,15 +68,27 @@ class FenceTracker {
 	}
 }
 
-/** Comparison key: line endings, trailing spaces and blank-line runs ignored; case kept. */
+/**
+ * Comparison key: line endings, trailing spaces and blank-line runs are ignored outside code
+ * fences (inside them every character is significant); case is kept.
+ * Rendered `{{HOME}}` substitution is not reversed, so text differing only by an expanded
+ * home path stays a separate fragment.
+ */
 export function normalizeText(text: string): string {
-	return text
-		.replace(/\r\n?/g, "\n")
-		.split("\n")
-		.map((l) => l.trimEnd())
-		.join("\n")
-		.replace(/\n{3,}/g, "\n\n")
-		.trim();
+	const fence = new FenceTracker();
+	const out: string[] = [];
+	let blanks = 0;
+	for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+		if (fence.inFence(line)) {
+			blanks = 0;
+			out.push(line);
+			continue;
+		}
+		const t = line.trimEnd();
+		blanks = t === "" ? blanks + 1 : 0;
+		if (blanks <= 1) out.push(t);
+	}
+	return out.join("\n").trim();
 }
 
 function hashOf(key: string, len: number): string {
@@ -101,47 +113,29 @@ interface IncludeState {
 	origin: string;
 }
 
+const MAX_INCLUDE_BYTES = 1024 * 1024;
+
 function resolveIncludePath(token: string, fromFile: string): string {
 	if (token === "~" || token.startsWith("~/")) return path.join(os.homedir(), token.slice(1));
 	return path.resolve(path.dirname(fromFile), token);
 }
 
-async function readFileReal(file: string): Promise<{ real: string; text: string } | null> {
+type IncludeRead =
+	| { kind: "ok"; real: string; text: string }
+	| { kind: "missing" }
+	| { kind: "unusable" };
+
+async function readInclude(file: string): Promise<IncludeRead> {
 	try {
 		const real = await fs.realpath(file);
-		if (!(await fs.stat(real)).isFile()) return null;
-		return { real, text: await fs.readFile(real, "utf8") };
+		const st = await fs.stat(real);
+		if (!st.isFile()) return { kind: "missing" };
+		if (st.size > MAX_INCLUDE_BYTES) return { kind: "unusable" };
+		const text = await fs.readFile(real, "utf8");
+		return text.includes("\u0000") ? { kind: "unusable" } : { kind: "ok", real, text };
 	} catch {
-		return null;
+		return { kind: "missing" };
 	}
-}
-
-/**
- * Expands `@path` include lines (outside code fences) exactly once per source:
- * a file already expanded in this source, including via a cycle, is not expanded again.
- * An include that cannot be resolved stays in the text as a literal line.
- */
-async function expandIncludes(text: string, file: string, st: IncludeState): Promise<string> {
-	const fence = new FenceTracker();
-	const out: string[] = [];
-	for (const line of text.split("\n")) {
-		const token = fence.inFence(line) ? undefined : INCLUDE.exec(line.trim())?.[1];
-		if (token === undefined) {
-			out.push(line);
-			continue;
-		}
-		const target = await readFileReal(resolveIncludePath(token, file));
-		if (target === null) {
-			if (/[/.]/.test(token)) st.unmapped.push(`${st.origin}: unresolved include @${token}`);
-			out.push(line);
-			continue;
-		}
-		if (st.visited.has(target.real)) continue;
-		st.visited.add(target.real);
-		const expanded = await expandIncludes(target.text, target.real, st);
-		if (expanded.trim() !== "") out.push(expanded.replace(/\n+$/, ""));
-	}
-	return out.join("\n");
 }
 
 /** Index of the closing marker for an opening marker at `from`, or -1. */
@@ -155,11 +149,32 @@ function findMarkerClose(lines: string[], from: number): number {
 }
 
 /**
- * Splits on level-2 headings (fence-aware). Text before the first `##` is kept as its own
- * unit, and an `ai-sync:rule` marker block (our own rendered output) is one unit with the
- * marker lines removed.
+ * Resolves one include line to the units of the included file, spliced in place. An expanded
+ * include is a hard unit boundary: it never merges with neighbouring text. A file already
+ * expanded in this source (repeat or cycle) yields no units; an unresolvable, oversized or
+ * binary include yields null so the caller keeps the line as literal text.
  */
-function splitUnits(text: string): Unit[] {
+async function includeUnits(token: string, file: string, st: IncludeState): Promise<Unit[] | null> {
+	const target = await readInclude(resolveIncludePath(token, file));
+	if (target.kind !== "ok") {
+		if (target.kind === "unusable") {
+			st.unmapped.push(`${st.origin}: include @${token} is too large or binary`);
+		} else if (/[/.]/.test(token)) {
+			st.unmapped.push(`${st.origin}: unresolved include @${token}`);
+		}
+		return null;
+	}
+	if (st.visited.has(target.real)) return [];
+	st.visited.add(target.real);
+	return unitsOf(target.text, target.real, st);
+}
+
+/**
+ * Splits a file into units on level-2 headings (fence-aware), expanding `@path` includes once.
+ * Text before the first `##` is its own unit, and an `ai-sync:rule` marker block (our own
+ * rendered output) is one unit with the marker lines removed.
+ */
+async function unitsOf(text: string, file: string, st: IncludeState): Promise<Unit[]> {
 	const lines = text.replace(/\r\n?/g, "\n").split("\n");
 	const units: Unit[] = [];
 	let cur: string[] = [];
@@ -175,11 +190,18 @@ function splitUnits(text: string): Unit[] {
 			continue;
 		}
 		const close = MARKER_OPEN.test(line.trim()) ? findMarkerClose(lines, i) : -1;
+		const token = INCLUDE.exec(line.trim())?.[1];
+		const included = token === undefined ? null : await includeUnits(token, file, st);
 		if (close > 0) {
 			flush();
 			cur = lines.slice(i + 1, close);
 			flush();
 			i = close;
+		} else if (included !== null) {
+			if (included.length > 0) {
+				flush();
+				units.push(...included);
+			}
 		} else if (line.startsWith("## ")) {
 			flush();
 			cur.push(line);
@@ -196,8 +218,13 @@ function harnessesOf(set: Set<HarnessId | "all">): Array<HarnessId | "all"> {
 	return HARNESS_ORDER.filter((h) => set.has(h));
 }
 
-function sameList(a: readonly string[], b: readonly string[]): boolean {
-	return a.length === b.length && a.every((x, i) => x === b[i]);
+/** Existing order is preserved; null when `target` adds nothing. */
+function withTarget(
+	current: ReadonlyArray<HarnessId | "all">,
+	target: HarnessId | "all",
+): Array<HarnessId | "all"> | null {
+	if (current.includes("all") || current.includes(target)) return null;
+	return target === "all" ? ["all"] : [...current, target];
 }
 
 function uniqueId(text: string, key: string, taken: Set<string>): string {
@@ -224,8 +251,8 @@ async function collect(
 			continue;
 		}
 		const visited = new Set<string>([await fs.realpath(src.path)]);
-		const text = await expandIncludes(raw, src.path, { visited, unmapped, origin: src.path });
-		result.push({ src, units: splitUnits(text) });
+		const st = { visited, unmapped, origin: src.path };
+		result.push({ src, units: await unitsOf(raw, src.path, st) });
 	}
 	return result;
 }
@@ -243,9 +270,10 @@ export async function importRules(
 	const report: ImportReport = { merged: [], duplicatesCollapsed: [], unmapped: [] };
 	const prior = existing?.rules ?? [];
 	const byKey = new Map<string, number>();
-	const fragments: RuleFragment[] = prior.map((r, i) => {
-		byKey.set(normalizeText(r.body), i);
-		return r;
+	const fragments: RuleFragment[] = structuredClone(prior);
+	fragments.forEach((r, i) => {
+		const key = normalizeText(r.body);
+		if (!byKey.has(key)) byKey.set(key, i);
 	});
 	const taken = new Set(fragments.map((f) => f.frontmatter.id));
 	const addedAt = (opts.now ?? new Date()).toISOString();
@@ -262,8 +290,8 @@ export async function importRules(
 			if (idx !== undefined) {
 				const fm = fragments[idx]?.frontmatter;
 				if (fm !== undefined) {
-					const next = harnessesOf(new Set([...fm.harnesses, target]));
-					if (!sameList(next, fm.harnesses)) {
+					const next = withTarget(fm.harnesses, target);
+					if (next !== null) {
 						fm.harnesses = next;
 						grown.add(idx);
 					}
