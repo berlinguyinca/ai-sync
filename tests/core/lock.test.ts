@@ -1,7 +1,8 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getLockPath, LockBusyError, withSyncLock } from "../../src/core/lock.js";
 import { getStateDir } from "../../src/platform/paths.js";
@@ -11,19 +12,15 @@ const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-sync-lock-bundle-"))
 const lockBundle = path.join(bundleDir, "lock.cjs");
 
 // Child processes cannot import TypeScript directly, so bundle the real module once.
-beforeAll(() => {
-	execFileSync(
-		path.join(repoRoot, "node_modules", ".bin", "esbuild"),
-		[
-			path.join(repoRoot, "src/core/lock.ts"),
-			"--bundle",
-			"--platform=node",
-			"--format=cjs",
-			`--outfile=${lockBundle}`,
-			"--log-level=error",
-		],
-		{ stdio: "inherit" },
-	);
+beforeAll(async () => {
+	await build({
+		entryPoints: [path.join(repoRoot, "src/core/lock.ts")],
+		bundle: true,
+		platform: "node",
+		format: "cjs",
+		outfile: lockBundle,
+		logLevel: "error",
+	});
 });
 
 afterAll(() => {
@@ -45,6 +42,30 @@ function runChild(script: string, env: NodeJS.ProcessEnv): Promise<{ code: numbe
 		});
 		child.on("error", reject);
 		child.on("close", (code) => resolve({ code: code ?? -1, out }));
+	});
+}
+
+function spawnHolder(repoDir: string, holdMs: number): ReturnType<typeof spawn> {
+	return spawn(
+		process.execPath,
+		[
+			"-e",
+			`const { withSyncLock } = require(${JSON.stringify(lockBundle)});
+withSyncLock(${JSON.stringify(repoDir)}, async () => {
+  console.log("held");
+  await new Promise((r) => setTimeout(r, ${holdMs}));
+});`,
+		],
+		{ env: { ...process.env }, stdio: ["ignore", "pipe", "inherit"] },
+	);
+}
+
+function waitForHeld(holder: ReturnType<typeof spawn>): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		holder.stdout?.on("data", (d) => {
+			if (String(d).includes("held")) resolve();
+		});
+		holder.on("close", () => reject(new Error("holder exited early")));
 	});
 }
 
@@ -167,4 +188,73 @@ withSyncLock(${JSON.stringify(repoDir)}, async () => {
 		expect(lines[1]?.split(" ")[1]).toBe(lines[0]?.split(" ")[1]);
 		expect(lines[3]?.split(" ")[1]).toBe(lines[2]?.split(" ")[1]);
 	}, 30_000);
+
+	it("takes over promptly from a SIGKILLed holder", async () => {
+		const holder = spawnHolder(repoDir, 60_000);
+		await waitForHeld(holder);
+		const closed = new Promise<void>((r) => holder.on("close", () => r()));
+		holder.kill("SIGKILL");
+		await closed;
+		const started = Date.now();
+		const result = await withSyncLock(repoDir, async () => "took over", { timeoutMs: 5000 });
+		expect(result).toBe("took over");
+		expect(Date.now() - started).toBeLessThan(3000);
+		expect(fs.existsSync(getLockPath())).toBe(false);
+	}, 20_000);
+
+	it("times out an in-process queue wait instead of blocking forever", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		const first = withSyncLock(repoDir, () => gate);
+		const err = await withSyncLock(repoDir, async () => "never", { timeoutMs: 200 }).catch(
+			(e: unknown) => e,
+		);
+		expect(err).toBeInstanceOf(LockBusyError);
+		expect((err as LockBusyError).holderPid).toBe(process.pid);
+		release();
+		await first;
+		expect(await withSyncLock(repoDir, async () => "after")).toBe("after");
+	});
+
+	it("writes the pid file atomically with our pid while held", async () => {
+		await withSyncLock(repoDir, async () => {
+			expect(fs.readFileSync(`${getLockPath()}.pid`, "utf-8")).toBe(String(process.pid));
+			const leftovers = fs.readdirSync(getStateDir()).filter((f) => f.endsWith(".tmp"));
+			expect(leftovers).toEqual([]);
+		});
+		expect(fs.existsSync(`${getLockPath()}.pid`)).toBe(false);
+	});
+
+	it("does not remove a new holder's pid file or lock after being compromised", async () => {
+		await withSyncLock(
+			repoDir,
+			async () => {
+				fs.rmSync(getLockPath(), { recursive: true, force: true });
+				fs.mkdirSync(getLockPath());
+				const other = new Date(Date.now() - 30_000);
+				fs.utimesSync(getLockPath(), other, other);
+				fs.writeFileSync(`${getLockPath()}.pid`, String(process.ppid));
+				await new Promise((r) => setTimeout(r, 1500));
+			},
+			{ updateMs: 1000 },
+		);
+		expect(fs.readFileSync(`${getLockPath()}.pid`, "utf-8")).toBe(String(process.ppid));
+		expect(fs.existsSync(getLockPath())).toBe(true);
+	}, 10_000);
+
+	it("removes its own stale lock dir when compromised by a mtime change", async () => {
+		await withSyncLock(
+			repoDir,
+			async () => {
+				const t = new Date(Date.now() - 50_000);
+				fs.utimesSync(getLockPath(), t, t);
+				await new Promise((r) => setTimeout(r, 1500));
+			},
+			{ updateMs: 1000 },
+		);
+		expect(fs.existsSync(getLockPath())).toBe(false);
+		expect(fs.existsSync(`${getLockPath()}.pid`)).toBe(false);
+	}, 10_000);
 });
