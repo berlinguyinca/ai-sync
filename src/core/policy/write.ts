@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
+import { getStateDir } from "../../platform/paths.js";
 import { mergeJson, verifyJson } from "./merge-json.js";
 import { mergeMarkdown, verifyMarkdown } from "./merge-markdown.js";
 import { mergeToml, verifyToml } from "./merge-toml.js";
@@ -91,14 +91,11 @@ const isInside = (child: string, parent: string): boolean => {
 	return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
 
-async function assertBackupRootSafe(target: string, backupRoot: string): Promise<void> {
-	const targetDir = await realish(path.dirname(target));
-	const home = await realish(os.homedir());
-	if (targetDir === home) return; // home-level files: scanned dir is not a subtree of $HOME
-	if (isInside(await realish(backupRoot), targetDir)) {
-		throw new WriteError(
-			`backupRoot ${backupRoot} is inside ${targetDir}, which a harness may scan`,
-		);
+/** Backups hold secret-bearing copies, so they must live under the machine-local state dir. */
+async function assertBackupRootSafe(backupRoot: string): Promise<void> {
+	const allowed = await realish(path.join(getStateDir(), "backups", "policy"));
+	if (!isInside(await realish(backupRoot), allowed)) {
+		throw new WriteError(`backupRoot ${backupRoot} must be inside ${allowed}`);
 	}
 }
 
@@ -111,24 +108,26 @@ async function readIfExists(file: string): Promise<string | null> {
 	}
 }
 
-async function backup(target: string, backupRoot: string): Promise<string> {
+/** Writes the exact bytes that were merged (`content`) to a uniquely named private file. */
+async function backup(target: string, backupRoot: string, content: string): Promise<string> {
 	await fs.mkdir(backupRoot, { recursive: true, mode: 0o700 });
 	await fs.chmod(backupRoot, 0o700);
 	const base = path.basename(target);
-	for (let n = 0; ; n++) {
-		const dest = path.join(backupRoot, n === 0 ? base : `${base}.${n}`);
+	const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
+	for (let n = 0; n < 5; n++) {
+		const dest = path.join(backupRoot, `${base}.${stamp}.${randomBytes(4).toString("hex")}`);
 		try {
-			await fs.copyFile(target, dest, fs.constants.COPYFILE_EXCL);
-			await fs.chmod(dest, 0o600);
+			await fs.writeFile(dest, content, { encoding: "utf-8", flag: "wx", mode: 0o600 });
 			return dest;
 		} catch (err) {
 			if (!isErrno(err, "EEXIST")) throw err;
 		}
 	}
+	throw new WriteError(`could not create a unique backup name for ${base}`);
 }
 
-/** Temp file in the same directory + fsync + re-read check + rename. */
-async function atomicWrite(target: string, content: string): Promise<void> {
+/** Writes `content` to a fsynced temp file next to `target`; returns its path. */
+async function stageTemp(target: string, content: string): Promise<string> {
 	const dir = path.dirname(target);
 	await fs.mkdir(dir, { recursive: true });
 	let mode = DEFAULT_MODE;
@@ -149,7 +148,7 @@ async function atomicWrite(target: string, content: string): Promise<void> {
 		}
 		if ((await fs.readFile(tmp, "utf-8")) !== content)
 			throw new WriteError("temp file verification failed");
-		await fs.rename(tmp, target);
+		return tmp;
 	} catch (err) {
 		await fs.rm(tmp, { force: true });
 		throw err;
@@ -185,6 +184,40 @@ function validate(format: Format, cur: string | null, merged: string, owned: str
 	else if (format === "markdown") verifyMarkdown(cur, merged, owned);
 }
 
+/** Test seam: runs after the merge is staged and before the target is re-checked. */
+export interface WriteOwnedSeams {
+	beforeCommit?: () => Promise<void> | void;
+}
+
+type Attempt = { done: WriteOwnedResult } | { stale: string | null };
+
+async function attempt(
+	opts: WriteOwnedOptions,
+	target: string,
+	cur: string | null,
+	seams: WriteOwnedSeams,
+): Promise<Attempt> {
+	const merged = opts.merge ? opts.merge(cur, opts.next) : defaultMerge(opts, cur);
+	if (cur === null && merged === "") return { done: { changed: false } };
+	validate(opts.format, cur, merged, opts.owned);
+	if (merged === cur) return { done: { changed: false } };
+	const tmp = await stageTemp(target, merged);
+	try {
+		await seams.beforeCommit?.();
+		const live = await readIfExists(target);
+		if (live !== cur) {
+			await fs.rm(tmp, { force: true });
+			return { stale: live };
+		}
+		const backupPath = cur === null ? undefined : await backup(target, opts.backupRoot, cur);
+		await fs.rename(tmp, target);
+		return { done: backupPath === undefined ? { changed: true } : { changed: true, backupPath } };
+	} catch (err) {
+		await fs.rm(tmp, { force: true });
+		throw err;
+	}
+}
+
 /**
  * Writes only the generator-owned part of a config file.
  *
@@ -192,18 +225,23 @@ function validate(format: Format, cur: string | null, merged: string, owned: str
  * invalid merged output fail closed with `WriteError` and leave the original
  * untouched. The write is atomic (same-dir temp + rename), writes through
  * symlinks, keeps the file mode, and backs the previous content up under
- * `backupRoot` first.
+ * `backupRoot` (which must be inside the state dir's `backups/policy`; use a
+ * fresh per-run directory, backups are not pruned). If the file changes
+ * between read and rename it is re-merged once, then the write fails.
  */
-export async function writeOwned(opts: WriteOwnedOptions): Promise<WriteOwnedResult> {
+export async function writeOwned(
+	opts: WriteOwnedOptions,
+	seams: WriteOwnedSeams = {},
+): Promise<WriteOwnedResult> {
 	const target = await resolveTarget(opts.file);
-	await assertBackupRootSafe(target, opts.backupRoot);
-	const cur = await readIfExists(target);
-	const merged = opts.merge ? opts.merge(cur, opts.next) : defaultMerge(opts, cur);
-	validate(opts.format, cur, merged, opts.owned);
-	if (merged === cur) return { changed: false };
-	const backupPath = cur === null ? undefined : await backup(target, opts.backupRoot);
-	await atomicWrite(target, merged);
-	return backupPath === undefined ? { changed: true } : { changed: true, backupPath };
+	await assertBackupRootSafe(opts.backupRoot);
+	let cur = await readIfExists(target);
+	for (let tries = 0; tries < 2; tries++) {
+		const res = await attempt(opts, target, cur, seams);
+		if ("done" in res) return res.done;
+		cur = res.stale;
+	}
+	throw new WriteError(`${opts.file} changed while writing; refusing to overwrite`);
 }
 
 export type { HarnessId };

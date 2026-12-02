@@ -124,10 +124,29 @@ export function mergeToml(cur: string | null, next: PlainObject, owned: string[]
 	const rootLines = present.filter((k) => !isTableLike(next[k])).flatMap((k) => render(k, next[k]));
 	const tableBlocks = present.filter((k) => isTableLike(next[k])).map((k) => render(k, next[k]));
 	const firstTable = ownedSpans.find((s) => s.table)?.start;
-	const out = assemble(lines, skip, { rootLines, tableBlocks, firstTable, firstHeader });
-	const body = out.map((l) => (eol === "\r\n" && !l.endsWith("\r") ? `${l}\r` : l)).join("\n");
+	const fix = (b: string[]) => b.map((l) => (eol === "\r\n" ? `${l}\r` : l));
+	const ins = {
+		rootLines: fix(rootLines),
+		tableBlocks: tableBlocks.map(fix),
+		firstTable,
+		firstHeader,
+	};
+	const out = assemble(lines, skip, ins);
+	if (tailRemoved(lines, skip)) while (isBlank(out[out.length - 1])) out.pop();
 	const inserted = rootLines.length > 0 || tableBlocks.length > 0;
-	return out.length === 0 ? "" : trailing || inserted ? `${body}\n` : body;
+	if (out.length === 0) return "";
+	if (!trailing && !inserted) return out.join("\n");
+	const last = out[out.length - 1] as string;
+	return `${out.join("\n")}${eol === "\r\n" && !last.endsWith("\r") ? "\r" : ""}\n`;
+}
+
+const isBlank = (l: string | undefined): boolean => l !== undefined && l.trim() === "";
+
+/** True when the last non-blank original line was removed, leaving blank lines dangling. */
+function tailRemoved(lines: string[], skip: boolean[]): boolean {
+	let last = lines.length - 1;
+	while (last >= 0 && isBlank(lines[last])) last--;
+	return last >= 0 && skip[last] === true;
 }
 
 function removalMask(lines: string[], ownedSpans: Span[]): boolean[] {

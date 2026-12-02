@@ -4,19 +4,25 @@ import * as path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WriteError, writeOwned } from "../../../src/core/policy/write.js";
+import { getStateDir } from "../../../src/platform/paths.js";
 
 let root: string;
 let dir: string;
 let backupRoot: string;
+let prevXdgState: string | undefined;
 
 beforeEach(async () => {
 	root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ai-sync-write-")));
 	dir = path.join(root, "cfg");
-	backupRoot = path.join(root, "state", "backups", "policy", "ts", "claude");
+	prevXdgState = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = path.join(root, "state");
+	backupRoot = path.join(getStateDir(), "backups", "policy", "ts", "claude");
 	await fs.mkdir(dir, { recursive: true });
 });
 
 afterEach(async () => {
+	if (prevXdgState === undefined) delete process.env.XDG_STATE_HOME;
+	else process.env.XDG_STATE_HOME = prevXdgState;
 	await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -631,5 +637,165 @@ describe("writeOwned safety", () => {
 		await expect(
 			writeOwned({ file, format: "json", owned: ["a"], next: { a: 1 }, backupRoot }),
 		).rejects.toThrow();
+	});
+});
+
+describe("review round 2", () => {
+	const w = (file: string, format: "json" | "toml" | "markdown", owned: string[], next: unknown) =>
+		writeOwned({ file, format, owned, next, backupRoot });
+	const block = (id: string, body: string) =>
+		`<!-- ai-sync:rule ${id} -->\n${body}\n<!-- /ai-sync:rule -->`;
+
+	it("1: rejects a backup root in a harness dir next to a home-level target", async () => {
+		const file = path.join(os.homedir(), ".claude.json");
+		await fs.writeFile(file, `{"a":1}\n`);
+		await expect(
+			writeOwned({
+				file,
+				format: "json",
+				owned: ["a"],
+				next: { a: 2 },
+				backupRoot: path.join(os.homedir(), ".claude", "backups"),
+			}),
+		).rejects.toBeInstanceOf(WriteError);
+		expect(await read(file)).toBe(`{"a":1}\n`);
+	});
+
+	it("1: rejects a backup root in another harness dir and outside the state dir", async () => {
+		const file = path.join(os.homedir(), ".claude", "settings.json");
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, `{"a":1}\n`);
+		await expect(
+			writeOwned({
+				file,
+				format: "json",
+				owned: ["a"],
+				next: { a: 2 },
+				backupRoot: path.join(os.homedir(), ".codex", "backups"),
+			}),
+		).rejects.toBeInstanceOf(WriteError);
+	});
+
+	it("2: absent file with nothing to write creates nothing", async () => {
+		for (const [name, format, owned] of [
+			["c.toml", "toml", ["mcp_servers"]],
+			["s.json", "json", ["permissions"]],
+			["m.md", "markdown", ["r"]],
+		] as const) {
+			const file = path.join(dir, name);
+			const next = format === "markdown" ? "" : {};
+			const res = await w(file, format, [...owned], next);
+			expect(res.changed).toBe(false);
+			await expect(fs.stat(file)).rejects.toThrow();
+		}
+	});
+
+	it("3: re-merges when the harness rewrites the file between read and rename", async () => {
+		const file = path.join(dir, "settings.json");
+		await fs.writeFile(file, `{"model":"opus"}\n`);
+		let calls = 0;
+		const res = await writeOwned(
+			{ file, format: "json", owned: ["hooks"], next: { hooks: { a: 1 } }, backupRoot },
+			{
+				beforeCommit: async () => {
+					if (calls++ === 0) await fs.writeFile(file, `{"model":"opus","theme":"dark"}\n`);
+				},
+			},
+		);
+		expect(JSON.parse(await read(file))).toEqual({ model: "opus", theme: "dark", hooks: { a: 1 } });
+		expect(await read(res.backupPath as string)).toBe(`{"model":"opus","theme":"dark"}\n`);
+	});
+
+	it("3: throws WriteError when the file keeps changing and leaves the live file alone", async () => {
+		const file = path.join(dir, "settings.json");
+		await fs.writeFile(file, `{"n":0}\n`);
+		let n = 0;
+		await expect(
+			writeOwned(
+				{ file, format: "json", owned: ["hooks"], next: { hooks: {} }, backupRoot },
+				{ beforeCommit: () => fs.writeFile(file, `{"n":${++n}}\n`) },
+			),
+		).rejects.toBeInstanceOf(WriteError);
+		expect(await read(file)).toBe(`{"n":${n}}\n`);
+		expect((await fs.readdir(dir)).sort()).toEqual(["settings.json"]);
+	});
+
+	it("4: ignores marker text inside fenced code blocks", async () => {
+		const file = path.join(dir, "AGENTS.md");
+		const fenced = "```md\n<!-- ai-sync:rule x -->\nexample\n```\n";
+		const open = "~~~\n<!-- ai-sync:rule y -->\n~~~\n";
+		await fs.writeFile(file, `${fenced}\n${open}\n${block("a", "old")}\n`);
+		await w(file, "markdown", ["a"], block("a", "new"));
+		expect(await read(file)).toBe(`${fenced}\n${open}\n${block("a", "new")}\n`);
+	});
+
+	it("4: a malformed non-owned marker does not block writing owned blocks", async () => {
+		const file = path.join(dir, "AGENTS.md");
+		const dup = `${block("z", "1")}\n\n${block("z", "2")}\n\n<!-- ai-sync:rule q -->\nnever closed\n`;
+		await fs.writeFile(file, dup.replace("<!-- ai-sync:rule q -->\nnever closed\n", ""));
+		await w(file, "markdown", ["a"], block("a", "new"));
+		expect(await read(file)).toContain(block("a", "new"));
+		expect(await read(file)).toContain(block("z", "2"));
+	});
+
+	it("4: a malformed owned marker still fails closed", async () => {
+		const file = path.join(dir, "AGENTS.md");
+		await fs.writeFile(file, "<!-- ai-sync:rule a -->\nnever closed\n");
+		await expect(w(file, "markdown", ["a"], block("a", "new"))).rejects.toBeInstanceOf(WriteError);
+	});
+
+	it("5: CRLF files get CRLF owned blocks", async () => {
+		const file = path.join(dir, "AGENTS.md");
+		await fs.writeFile(file, "# t\r\n\r\nkeep\r\n");
+		await w(file, "markdown", ["a"], block("a", "new"));
+		const out = await read(file);
+		expect(out.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
+		expect(out).toBe(`# t\r\n\r\nkeep\r\n\r\n${block("a", "new").replace(/\n/g, "\r\n")}\r\n`);
+	});
+
+	it("6: a UTF-8 BOM json file is edited and keeps its BOM", async () => {
+		const file = path.join(dir, "settings.json");
+		await fs.writeFile(file, `\uFEFF{\n  "model": "opus"\n}\n`);
+		await w(file, "json", ["hooks"], { hooks: { a: 1 } });
+		const out = await read(file);
+		expect(out.startsWith("\uFEFF{")).toBe(true);
+		expect(JSON.parse(out.slice(1))).toEqual({ model: "opus", hooks: { a: 1 } });
+	});
+
+	it("7: toml replace and remove keep blank lines tidy and are idempotent", async () => {
+		const file = path.join(dir, "config.toml");
+		const text = `model = "x"\n\n[mcp_servers.a]\ncommand = "a"\n\n[tui]\ntheme = "d"\n\n[mcp_servers.b]\ncommand = "b"\n`;
+		await fs.writeFile(file, text);
+		await w(file, "toml", ["mcp_servers"], {});
+		expect(await read(file)).toBe(`model = "x"\n\n[tui]\ntheme = "d"\n`);
+		await fs.writeFile(file, text);
+		await w(file, "toml", ["mcp_servers"], { mcp_servers: { n: { command: "n" } } });
+		const once = await read(file);
+		expect(once).not.toMatch(/\n\n\n/);
+		expect(once.endsWith("\n\n")).toBe(false);
+		const res = await w(file, "toml", ["mcp_servers"], { mcp_servers: { n: { command: "n" } } });
+		expect(res.changed).toBe(false);
+		expect(await read(file)).toBe(once);
+	});
+
+	it("7: toml CRLF without trailing newline keeps the unchanged last line intact", async () => {
+		const file = path.join(dir, "config.toml");
+		await fs.writeFile(file, `a = 1\r\nb = 2`);
+		await w(file, "toml", ["c"], {});
+		expect(await read(file)).toBe(`a = 1\r\nb = 2`);
+		await fs.writeFile(file, `[x]\r\nk = 1\r\n\r\n[y]\r\nz = 1`);
+		await w(file, "toml", ["x"], {});
+		expect(await read(file)).toBe(`[y]\r\nz = 1`);
+	});
+
+	it("8: backups never collide and use unique names", async () => {
+		const file = path.join(dir, "settings.json");
+		await fs.writeFile(file, `{"a":0}\n`);
+		const paths = new Set<string>();
+		for (let i = 1; i <= 5; i++) {
+			const r = await w(file, "json", ["a"], { a: i });
+			paths.add(r.backupPath as string);
+		}
+		expect(paths.size).toBe(5);
 	});
 });
