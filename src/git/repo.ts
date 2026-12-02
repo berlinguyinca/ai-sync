@@ -123,6 +123,73 @@ export async function fetchRemote(repoPath: string, remote = "origin"): Promise<
 	return simpleGit(repoPath).fetch(remote);
 }
 
+/** Outcome of {@link fetchAndRebase}. */
+export type RebaseOutcome =
+	| { kind: "up-to-date"; head: string }
+	| { kind: "fast-forward" | "rebased"; from: string; to: string }
+	| { kind: "conflict"; files: string[]; head: string };
+
+/**
+ * Fetches `remote/branch` and rebases the current branch onto it.
+ * On a rebase conflict the rebase is aborted so HEAD and the work tree
+ * are exactly as they were before the call.
+ *
+ * @param repoPath - Absolute path to the git repository
+ * @param remote - Remote name (defaults to "origin")
+ * @param branch - Remote branch name (defaults to "main")
+ * @returns A typed outcome; fetch and other non-conflict failures throw
+ */
+export async function fetchAndRebase(
+	repoPath: string,
+	remote = "origin",
+	branch = "main",
+): Promise<RebaseOutcome> {
+	const git = simpleGit(repoPath);
+	const before = (await git.revparse(["HEAD"])).trim();
+	await git.fetch(remote, branch);
+	const upstream = `${remote}/${branch}`;
+
+	if (await isAncestor(git, upstream, "HEAD")) {
+		return { kind: "up-to-date", head: before };
+	}
+	const fastForward = await isAncestor(git, "HEAD", upstream);
+
+	try {
+		await git.rebase([upstream]);
+	} catch (error) {
+		const files = (await git.raw(["diff", "--name-only", "--diff-filter=U"]))
+			.split("\n")
+			.filter((f) => f.length > 0);
+		if (files.length === 0) {
+			await abortRebaseQuietly(git);
+			throw error;
+		}
+		await git.rebase(["--abort"]);
+		return { kind: "conflict", files, head: before };
+	}
+
+	const to = (await git.revparse(["HEAD"])).trim();
+	return { kind: fastForward ? "fast-forward" : "rebased", from: before, to };
+}
+
+/** True when `ancestor` is reachable from `descendant` (simple-git swallows merge-base's exit 1). */
+async function isAncestor(
+	git: ReturnType<typeof simpleGit>,
+	ancestor: string,
+	descendant: string,
+): Promise<boolean> {
+	const ahead = await git.raw(["rev-list", "--count", `${descendant}..${ancestor}`]);
+	return Number.parseInt(ahead.trim(), 10) === 0;
+}
+
+async function abortRebaseQuietly(git: ReturnType<typeof simpleGit>): Promise<void> {
+	try {
+		await git.rebase(["--abort"]);
+	} catch {
+		// no rebase in progress
+	}
+}
+
 /**
  * Gets the current git status of the repository.
  *
