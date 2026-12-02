@@ -145,6 +145,9 @@ export async function fetchAndRebase(
 	branch = "main",
 ): Promise<RebaseOutcome> {
 	const git = simpleGit(repoPath);
+	if (await rebaseInProgress(git)) {
+		throw new Error(`A rebase is already in progress in ${repoPath}; resolve or abort it first`);
+	}
 	const before = (await git.revparse(["HEAD"])).trim();
 	await git.fetch(remote, branch);
 	const upstream = `${remote}/${branch}`;
@@ -180,6 +183,20 @@ async function isAncestor(
 ): Promise<boolean> {
 	const ahead = await git.raw(["rev-list", "--count", `${descendant}..${ancestor}`]);
 	return Number.parseInt(ahead.trim(), 10) === 0;
+}
+
+async function rebaseInProgress(git: ReturnType<typeof simpleGit>): Promise<boolean> {
+	for (const dir of ["rebase-merge", "rebase-apply"]) {
+		const p = (await git.raw(["rev-parse", "--git-path", dir])).trim();
+		const abs = path.resolve(await git.revparse(["--show-toplevel"]), p);
+		try {
+			await fs.access(abs);
+			return true;
+		} catch {
+			// not present
+		}
+	}
+	return false;
 }
 
 async function abortRebaseQuietly(git: ReturnType<typeof simpleGit>): Promise<void> {

@@ -103,4 +103,34 @@ describe("fetchAndRebase", () => {
 	it("propagates errors that are not conflicts", async () => {
 		await expect(fetchAndRebase(fx.repoDir, "nonexistent")).rejects.toThrow();
 	});
+
+	it("rejects without touching uncommitted work when the rebase cannot start", async () => {
+		await commitFile(other, "README.md", "remote edit\n", "remote edit");
+		await git(other, "push", "origin", "main");
+		await commitFile(fx.repoDir, "local.txt", "l\n", "local change");
+		await fs.writeFile(path.join(fx.repoDir, "README.md"), "uncommitted\n");
+		const before = await git(fx.repoDir, "rev-parse", "HEAD");
+
+		await expect(fetchAndRebase(fx.repoDir)).rejects.toThrow();
+
+		expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(before);
+		const gitDir = path.resolve(fx.repoDir, await git(fx.repoDir, "rev-parse", "--git-dir"));
+		await expect(fs.access(path.join(gitDir, "rebase-merge"))).rejects.toThrow();
+		await expect(fs.access(path.join(gitDir, "rebase-apply"))).rejects.toThrow();
+		expect(await fs.readFile(path.join(fx.repoDir, "README.md"), "utf8")).toBe("uncommitted\n");
+	});
+
+	it("refuses to run while a rebase is already in progress and leaves it intact", async () => {
+		await commitFile(other, "README.md", "remote edit\n", "remote edit");
+		await git(other, "push", "origin", "main");
+		await commitFile(fx.repoDir, "README.md", "local edit\n", "local edit");
+		await git(fx.repoDir, "fetch", "origin", "main");
+		await expect(git(fx.repoDir, "rebase", "origin/main")).rejects.toThrow();
+		const gitDir = path.resolve(fx.repoDir, await git(fx.repoDir, "rev-parse", "--git-dir"));
+		await fs.access(path.join(gitDir, "rebase-merge"));
+
+		await expect(fetchAndRebase(fx.repoDir)).rejects.toThrow(/rebase.*in progress/i);
+
+		await fs.access(path.join(gitDir, "rebase-merge"));
+	});
 });
