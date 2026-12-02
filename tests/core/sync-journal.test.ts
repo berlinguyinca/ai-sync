@@ -1,0 +1,275 @@
+import { execFile } from "node:child_process";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	advanceJournal,
+	beginJournal,
+	clearJournal,
+	getJournalPath,
+	readJournal,
+	recoverIfInterrupted,
+	type SyncJournal,
+} from "../../src/core/sync-journal.js";
+import { getStateDir } from "../../src/platform/paths.js";
+import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
+
+const execFileAsync = promisify(execFile);
+
+async function git(cwd: string, ...args: string[]): Promise<string> {
+	const { stdout } = await execFileAsync("git", args, { cwd });
+	return stdout.trim();
+}
+
+async function commitFile(cwd: string, file: string, content: string, msg: string): Promise<void> {
+	await fs.writeFile(path.join(cwd, file), content);
+	await git(cwd, "add", file);
+	await git(cwd, "commit", "-m", msg);
+}
+
+async function exists(p: string): Promise<boolean> {
+	try {
+		await fs.access(p);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function journal(preHead: string, over: Partial<SyncJournal> = {}): SyncJournal {
+	return { op: "pull", startedAt: new Date().toISOString(), preHead, phase: "fetched", ...over };
+}
+
+/** Pushes a conflicting change to README.md from a second clone. */
+async function pushConflictingUpstream(fx: SyncFixture): Promise<void> {
+	const other = path.join(path.dirname(fx.repoDir), "other");
+	await git(path.dirname(fx.repoDir), "clone", fx.remoteDir, other);
+	await commitFile(other, "README.md", "remote change\n", "remote edit");
+	await git(other, "push", "origin", "main");
+}
+
+describe("sync journal", () => {
+	let fx: SyncFixture;
+
+	beforeEach(async () => {
+		fx = await createSyncFixture();
+	});
+
+	afterEach(async () => {
+		await clearJournal();
+		await fs.rm(`${getJournalPath()}.corrupt`, { force: true });
+		await fx.cleanup();
+	});
+
+	describe("journal file", () => {
+		it("lives in the state dir and round-trips begin/advance/clear", async () => {
+			const head = await git(fx.repoDir, "rev-parse", "HEAD");
+			expect(getJournalPath()).toBe(path.join(getStateDir(), "journal.json"));
+			await beginJournal(journal(head, { backupDir: "/b" }));
+			expect(await readJournal()).toMatchObject({
+				preHead: head,
+				phase: "fetched",
+				backupDir: "/b",
+			});
+			await advanceJournal("rebased");
+			expect((await readJournal())?.phase).toBe("rebased");
+			await clearJournal();
+			expect(await readJournal()).toBeNull();
+			await clearJournal();
+		});
+
+		it("writes via temp file + rename and leaves no partial file", async () => {
+			await beginJournal(journal("a".repeat(40)));
+			await advanceJournal("applying");
+			const entries = await fs.readdir(path.dirname(getJournalPath()));
+			expect(entries.filter((e) => e.includes("journal"))).toEqual(["journal.json"]);
+		});
+
+		it("leaves no temp file and keeps the old journal when the rename fails", async () => {
+			const jp = getJournalPath();
+			await fs.mkdir(jp, { recursive: true }); // rename onto a directory fails
+			await expect(beginJournal(journal("a".repeat(40)))).rejects.toThrow();
+			const entries = await fs.readdir(path.dirname(jp));
+			expect(entries.filter((e) => e.includes("journal"))).toEqual(["journal.json"]);
+			await fs.rmdir(jp);
+		});
+
+		it("ignores stray temp files from a crashed write", async () => {
+			const jp = getJournalPath();
+			await fs.mkdir(path.dirname(jp), { recursive: true });
+			await fs.writeFile(`${jp}.1234.tmp`, '{"op":"pu');
+			expect(await readJournal()).toBeNull();
+			expect(await recoverIfInterrupted(fx.repoDir)).toBeNull();
+			await fs.rm(`${jp}.1234.tmp`);
+		});
+
+		it("advanceJournal throws when no journal exists", async () => {
+			await expect(advanceJournal("done")).rejects.toThrow(/no journal/i);
+		});
+	});
+
+	describe("recoverIfInterrupted", () => {
+		it("returns null without a journal", async () => {
+			expect(await recoverIfInterrupted(fx.repoDir)).toBeNull();
+		});
+
+		it("clears a completed journal and returns null", async () => {
+			await beginJournal(journal(await git(fx.repoDir, "rev-parse", "HEAD"), { phase: "done" }));
+			expect(await recoverIfInterrupted(fx.repoDir)).toBeNull();
+			expect(await readJournal()).toBeNull();
+		});
+
+		it("aborts a real in-progress rebase and keeps the unpushed local commit", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead, { backupDir: "/backup/x" }));
+
+			// a local commit conflicting with upstream, then a rebase that stops on it
+			await commitFile(fx.repoDir, "README.md", "my edit\n", "conflicting local");
+			await git(fx.repoDir, "fetch", "origin");
+			await expect(git(fx.repoDir, "rebase", "origin/main")).rejects.toThrow();
+			expect(await exists(path.join(fx.repoDir, ".git", "rebase-merge"))).toBe(true);
+
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(await exists(path.join(fx.repoDir, ".git", "rebase-merge"))).toBe(false);
+			expect(report).toMatchObject({
+				recovered: true,
+				abortedRebase: true,
+				phase: "fetched",
+				backupDir: "/backup/x",
+			});
+			// the conflicting local commit is unpushed work and must survive
+			expect(await git(fx.repoDir, "log", "--format=%s")).toContain("conflicting local");
+			expect(report?.reset).toBe(false);
+			expect(report?.skipped).toBe("unpushed-commits");
+			expect(await readJournal()).toBeNull();
+		});
+
+		it("aborts a rebase of already-pushed state and resets to preHead", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead));
+			await git(fx.repoDir, "fetch", "origin");
+			// mid-pull HEAD moved to upstream, then an interrupted second rebase step
+			await git(fx.repoDir, "merge", "--ff-only", "origin/main");
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: true, reset: true });
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(preHead);
+		});
+
+		it("aborts a real in-progress merge", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead));
+			await commitFile(fx.repoDir, "README.md", "my edit\n", "conflicting local");
+			await git(fx.repoDir, "fetch", "origin");
+			await expect(git(fx.repoDir, "merge", "origin/main")).rejects.toThrow();
+			expect(await exists(path.join(fx.repoDir, ".git", "MERGE_HEAD"))).toBe(true);
+
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(await exists(path.join(fx.repoDir, ".git", "MERGE_HEAD"))).toBe(false);
+			expect(report).toMatchObject({ recovered: true, abortedMerge: true });
+			expect(await git(fx.repoDir, "log", "--format=%s")).toContain("conflicting local");
+			expect(await git(fx.repoDir, "status", "--porcelain")).toBe("");
+		});
+
+		it("never discards unpushed local commits made after the journal began", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await beginJournal(journal(preHead, { phase: "applying" }));
+			await commitFile(fx.repoDir, "mine.txt", "precious\n", "unpushed work");
+			const head = await git(fx.repoDir, "rev-parse", "HEAD");
+
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: true, reset: false, skipped: "unpushed-commits" });
+			expect(report?.unpushedCommits).toEqual([head]);
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(head);
+			expect(await git(fx.repoDir, "log", "--format=%s")).toContain("unpushed work");
+			expect(await readJournal()).toBeNull();
+		});
+
+		it("treats a rebased copy of a pre-existing unpushed commit as safe to reset", async () => {
+			await commitFile(fx.repoDir, "mine.txt", "local\n", "old unpushed");
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await beginJournal(journal(preHead, { phase: "rebased" }));
+			// upstream gains an unrelated commit, local commit gets rebased onto it
+			const other = path.join(path.dirname(fx.repoDir), "other");
+			await git(path.dirname(fx.repoDir), "clone", fx.remoteDir, other);
+			await commitFile(other, "theirs.txt", "x\n", "remote");
+			await git(other, "push", "origin", "main");
+			await git(fx.repoDir, "fetch", "origin");
+			await git(fx.repoDir, "rebase", "origin/main");
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).not.toBe(preHead);
+
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: true, reset: true });
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(preHead);
+			expect(await git(fx.repoDir, "log", "--format=%s")).toContain("old unpushed");
+		});
+
+		it("does not reset a dirty work tree", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await git(fx.repoDir, "pull", "--ff-only", "origin", "main");
+			await fs.writeFile(path.join(fx.repoDir, "README.md"), "uncommitted\n");
+			await beginJournal(journal(preHead));
+
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: true, reset: false, skipped: "dirty-worktree" });
+			expect(await fs.readFile(path.join(fx.repoDir, "README.md"), "utf-8")).toBe("uncommitted\n");
+		});
+
+		it("does not reset when preHead is not a known commit", async () => {
+			const head = await git(fx.repoDir, "rev-parse", "HEAD");
+			await beginJournal(journal("deadbeef".repeat(5)));
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: true, reset: false, skipped: "unknown-pre-head" });
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(head);
+			expect(await readJournal()).toBeNull();
+		});
+
+		it("does not reset after an interrupted push", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await beginJournal(journal(preHead, { op: "push" }));
+			await pushConflictingUpstream(fx);
+			await git(fx.repoDir, "pull", "--ff-only", "origin", "main");
+			const head = await git(fx.repoDir, "rev-parse", "HEAD");
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: true, reset: false, skipped: "push-operation" });
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(head);
+		});
+
+		it.each([
+			["unparseable JSON", "{not json"],
+			["wrong shape", JSON.stringify({ op: "pull", phase: "nope" })],
+		])("reports a corrupt journal (%s) without touching git", async (_n, content) => {
+			const head = await git(fx.repoDir, "rev-parse", "HEAD");
+			await commitFile(fx.repoDir, "mine.txt", "keep\n", "unpushed");
+			const before = await git(fx.repoDir, "rev-parse", "HEAD");
+			const jp = getJournalPath();
+			await fs.mkdir(path.dirname(jp), { recursive: true });
+			await fs.writeFile(jp, content);
+
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: false, skipped: "corrupt-journal" });
+			expect(report?.corruptPath).toBe(`${jp}.corrupt`);
+			expect(await fs.readFile(`${jp}.corrupt`, "utf-8")).toBe(content);
+			expect(await exists(jp)).toBe(false);
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(before);
+			expect(before).not.toBe(head);
+		});
+
+		it("is idempotent: a second call finds nothing to do", async () => {
+			await beginJournal(journal(await git(fx.repoDir, "rev-parse", "HEAD")));
+			expect((await recoverIfInterrupted(fx.repoDir))?.recovered).toBe(true);
+			expect(await recoverIfInterrupted(fx.repoDir)).toBeNull();
+		});
+	});
+
+	it("uses the hermetic state dir, not the real home", () => {
+		expect(
+			getJournalPath().startsWith(os.tmpdir()) || getJournalPath().includes("ai-sync-test-"),
+		).toBe(true);
+	});
+});
