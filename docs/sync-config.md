@@ -121,3 +121,7 @@ A malformed or invalid file is an error, never a silent fallback to
 `plugins: true`. The message names the file and the problem (for example
 `unknown key(s) "plugin"`); fix the JSON or delete the file to restore
 defaults.
+
+## node_modules is never synced
+
+`node_modules` (at any depth) is ignored for every environment regardless of `plugins` or `exclude`. `ai-sync push` stages only allowlisted paths, and untracks any already-committed `node_modules` files with `git rm --cached` (the files stay on disk; past history is not rewritten).
