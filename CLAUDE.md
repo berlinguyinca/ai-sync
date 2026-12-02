@@ -19,6 +19,7 @@ npm run typecheck      # tsc --noEmit
 ai-sync init | push | pull [--auto-apply] | status [--verbose] [--summarize]
 ai-sync verify [--env <id>] [--json]   # read-only config load check; docs/verify.md
 ai-sync bootstrap <repo-url> | update | install-skills | env | migrate
+ai-sync policy import | diff [--harness <id>] [--json]   # cross-harness rules; diff exits 1 on difference
 ai-sync resolve list | diff <path> | accept <path|--all> | reject <path|--all>
 ```
 
