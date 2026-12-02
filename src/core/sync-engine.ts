@@ -80,6 +80,42 @@ async function writeFilePreservingMode(
 }
 
 /**
+ * Thrown when sync cannot proceed safely (unreadable file, unexpected I/O failure).
+ * Messages name paths only, never file contents; the original error is on `cause`.
+ */
+export class SyncError extends Error {
+	override name = "SyncError";
+}
+
+/** Short, content-free description of an fs error (its errno code). */
+function errCode(err: unknown): string {
+	return (err as NodeJS.ErrnoException).code ?? "unknown error";
+}
+
+/**
+ * True if `target` exists. Absence (ENOENT/ENOTDIR) is a normal answer; any other
+ * failure (EACCES, EIO, ...) means we cannot tell, so it throws SyncError.
+ */
+async function pathExists(target: string, what: string): Promise<boolean> {
+	try {
+		await fs.access(target);
+		return true;
+	} catch (err) {
+		if (isNotFound(err)) return false;
+		throw new SyncError(`push: cannot access ${what} ${target} (${errCode(err)})`, { cause: err });
+	}
+}
+
+/** Reads a local file for push; failures throw SyncError naming the path (never contents). */
+async function readLocalFile(srcPath: string): Promise<string> {
+	try {
+		return await fs.readFile(srcPath, "utf-8");
+	} catch (err) {
+		throw new SyncError(`push: cannot read ${srcPath} (${errCode(err)})`, { cause: err });
+	}
+}
+
+/**
  * Records what a real push would change for one repo file, without touching it.
  * Compares the content a push would write against the bytes currently on disk.
  */
@@ -335,10 +371,8 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				const homeDir = options.homeDir ?? path.dirname(configDir);
 				const repoSubdir = getRepoSubdir(syncRepoDir, env.id, 2);
 
-				try {
-					await fs.access(configDir);
-				} catch {
-					// Config dir doesn't exist for this env, skip
+				if (!(await pathExists(configDir, "config dir"))) {
+					// Absent is fine: this harness is not installed on this machine, nothing to push.
 					verboseLog(options, `Config dir not found for ${env.id}, skipping`);
 					perEnvironment[env.id] = { filesUpdated: 0, fileChanges: [] };
 					continue;
@@ -362,7 +396,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 						skippedLinks.push(`${env.id}: ${relativePath}`);
 						continue;
 					}
-					let content = await fs.readFile(srcPath, "utf-8");
+					let content = await readLocalFile(srcPath);
 					if (needsPathRewrite(relativePath, env)) {
 						verboseLog(options, `Rewriting paths in ${relativePath}`);
 						try {
@@ -382,8 +416,10 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 					await writeFilePreservingMode(srcPath, destPath, content);
 				}
 
-				// Delete files from repo subdir that no longer exist locally
-				try {
+				// Delete files from repo subdir that no longer exist locally.
+				// Absent is fine: a first push (or a dry run) has no repo subdir to prune yet.
+				// Any other failure (unreadable dir, failed rm) propagates; it is never swallowed.
+				if (await pathExists(repoSubdir, "repo dir")) {
 					const repoFiles = await scanDirectory(repoSubdir, allowlistFn);
 					const localFileSet = new Set(localFiles);
 					for (const repoFile of repoFiles) {
@@ -402,12 +438,12 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 						}
 						await fs.rm(path.join(repoSubdir, repoFile));
 					}
-				} catch {
-					// Subdir might not exist yet
 				}
 
 				perEnvironment[env.id] = { filesUpdated: 0, fileChanges: [] };
 			} catch (err) {
+				// SyncError means an unsafe/unreadable state: abort the whole push loudly.
+				if (err instanceof SyncError) throw err;
 				errors[env.id] = err instanceof Error ? err.message : String(err);
 				perEnvironment[env.id] = { filesUpdated: 0, fileChanges: [] };
 			}
@@ -423,7 +459,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		for (const relativePath of localFiles) {
 			const srcPath = path.join(claudeDir, relativePath);
 			const destPath = path.join(syncRepoDir, relativePath);
-			let content = await fs.readFile(srcPath, "utf-8");
+			let content = await readLocalFile(srcPath);
 			if (path.basename(relativePath) === "settings.json") {
 				verboseLog(options, "Rewriting paths in settings.json");
 				content = rewritePathsForRepo(content, homeDir);
