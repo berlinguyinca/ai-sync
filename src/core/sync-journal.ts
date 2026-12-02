@@ -77,7 +77,15 @@ async function writeJournal(journal: SyncJournal): Promise<void> {
  * `recoverIfInterrupted` first. A completed ("done") journal is replaced.
  */
 export async function beginJournal(journal: SyncJournal): Promise<void> {
-	const existing = await readJournal();
+	let existing: SyncJournal | null;
+	try {
+		existing = await readJournal();
+	} catch (error) {
+		if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
+		throw new Error(
+			`An invalid sync journal exists at ${getJournalPath()} (${error.name}); run recoverIfInterrupted before starting a new operation`,
+		);
+	}
 	if (existing !== null && existing.phase !== "done") {
 		throw new Error(
 			`An unfinished sync journal exists (op=${existing.op}, phase=${existing.phase}); run recoverIfInterrupted before starting a new operation`,
@@ -131,22 +139,25 @@ async function abortInProgress(git: Git): Promise<{ rebase: boolean; merge: bool
 	return { rebase, merge };
 }
 
-async function commitExists(git: Git, sha: string): Promise<boolean> {
+/**
+ * True when `rev` resolves to an object. simple-git resolves (does not throw) when git
+ * exits non-zero with empty stderr, which `--verify --quiet` does on a miss; so success
+ * is judged by the printed object id, never by the absence of an exception.
+ */
+async function resolves(git: Git, rev: string): Promise<boolean> {
 	try {
-		await git.raw(["cat-file", "-e", `${sha}^{commit}`]);
-		return true;
+		return (await git.raw(["rev-parse", "--verify", "--quiet", rev])).trim().length > 0;
 	} catch {
 		return false;
 	}
 }
 
-async function hasUpstream(git: Git): Promise<boolean> {
-	try {
-		await git.raw(["rev-parse", "--verify", "--quiet", "@{upstream}"]);
-		return true;
-	} catch {
-		return false;
-	}
+function commitExists(git: Git, sha: string): Promise<boolean> {
+	return resolves(git, `${sha}^{commit}`);
+}
+
+function hasUpstream(git: Git): Promise<boolean> {
+	return resolves(git, "@{upstream}");
 }
 
 /**

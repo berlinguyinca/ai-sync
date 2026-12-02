@@ -119,6 +119,20 @@ describe("sync journal", () => {
 			expect((await readJournal())?.phase).toBe("applying");
 		});
 
+		it("beginJournal wraps a corrupt existing journal in the recovery error", async () => {
+			await fs.mkdir(path.dirname(getJournalPath()), { recursive: true });
+			await fs.writeFile(getJournalPath(), "{not json");
+			await expect(beginJournal(journal("a".repeat(40)))).rejects.toThrow(
+				/invalid sync journal.*recoverIfInterrupted/i,
+			);
+			await fs.writeFile(getJournalPath(), JSON.stringify({ op: "bogus" }));
+			await expect(beginJournal(journal("a".repeat(40)))).rejects.toThrow(
+				/invalid sync journal.*recoverIfInterrupted/i,
+			);
+			expect((await recoverIfInterrupted(fx.repoDir))?.skipped).toBe("corrupt-journal");
+			await beginJournal(journal("a".repeat(40)));
+		});
+
 		it("beginJournal may replace a completed journal", async () => {
 			await beginJournal(journal("a".repeat(40), { phase: "done" }));
 			await beginJournal(journal("b".repeat(40)));
@@ -352,6 +366,84 @@ describe("sync journal", () => {
 			const report = await recoverIfInterrupted(sub);
 			expect(report).toMatchObject({ recovered: true, abortedRebase: true });
 			expect(await exists(path.join(fx.repoDir, ".git", "rebase-merge"))).toBe(false);
+		});
+
+		describe("without an upstream", () => {
+			it("keeps a local commit beyond preHead on a branch with no upstream", async () => {
+				const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+				await git(fx.repoDir, "checkout", "-b", "no-upstream");
+				await commitFile(fx.repoDir, "local.txt", "x\n", "local only");
+				const head = await git(fx.repoDir, "rev-parse", "HEAD");
+				await beginJournal(journal(preHead));
+				const report = await recoverIfInterrupted(fx.repoDir);
+				expect(report).toMatchObject({
+					recovered: true,
+					reset: false,
+					skipped: "unpushed-commits",
+				});
+				expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(head);
+				expect(await readJournal()).toBeNull();
+			});
+
+			it("keeps a local commit beyond preHead on a detached HEAD", async () => {
+				const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+				await git(fx.repoDir, "checkout", "--detach");
+				await commitFile(fx.repoDir, "local.txt", "x\n", "detached work");
+				const head = await git(fx.repoDir, "rev-parse", "HEAD");
+				await beginJournal(journal(preHead));
+				const report = await recoverIfInterrupted(fx.repoDir);
+				expect(report).toMatchObject({
+					recovered: true,
+					reset: false,
+					skipped: "unpushed-commits",
+				});
+				expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(head);
+				expect(await readJournal()).toBeNull();
+			});
+
+			it("resets cleanly with no upstream when HEAD equals preHead", async () => {
+				const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+				await git(fx.repoDir, "checkout", "-b", "no-upstream");
+				await beginJournal(journal(preHead));
+				const report = await recoverIfInterrupted(fx.repoDir);
+				expect(report).toMatchObject({ recovered: true, reset: true });
+				expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(preHead);
+				expect(await readJournal()).toBeNull();
+			});
+
+			it("reports a well-formed but absent preHead as unknown without throwing", async () => {
+				const head = await git(fx.repoDir, "rev-parse", "HEAD");
+				await beginJournal(journal("c".repeat(40)));
+				const report = await recoverIfInterrupted(fx.repoDir);
+				expect(report).toMatchObject({ reset: false, skipped: "unknown-pre-head" });
+				expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(head);
+			});
+		});
+
+		it("can be retried after a failure partway and then completes", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await git(fx.repoDir, "fetch", "origin");
+			await pushConflictingUpstream(fx);
+			await git(fx.repoDir, "fetch", "origin");
+			await git(fx.repoDir, "merge", "--ff-only", "origin/main");
+			await beginJournal(journal(preHead));
+			const lock = path.join(fx.repoDir, ".git", "index.lock");
+			await fs.writeFile(lock, "");
+			await expect(recoverIfInterrupted(fx.repoDir)).rejects.toThrow();
+			expect((await readJournal())?.preHead).toBe(preHead);
+			await fs.rm(lock);
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({ recovered: true, reset: true });
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(preHead);
+			expect(await readJournal()).toBeNull();
+		});
+
+		it("allows begin -> recover -> begin again", async () => {
+			const head = await git(fx.repoDir, "rev-parse", "HEAD");
+			await beginJournal(journal(head));
+			await recoverIfInterrupted(fx.repoDir);
+			await beginJournal(journal(head, { op: "push" }));
+			expect(await readJournal()).toMatchObject({ op: "push", preHead: head });
 		});
 
 		it("is idempotent: a second call finds nothing to do", async () => {
