@@ -46,7 +46,7 @@ const MARKER_OPEN = /^<!--\s*ai-sync:rule\s+[a-z0-9][a-z0-9._-]*\s*-->\s*$/;
 const MARKER_CLOSE = /^<!--\s*\/ai-sync:rule\s*-->\s*$/;
 
 /** Tracks fenced code blocks line by line; `## ` or `@x` inside a fence is plain text. */
-class FenceTracker {
+export class FenceTracker {
 	private open: { char: string; len: number } | null = null;
 
 	/** Returns true when `line` is inside (or delimits) a fenced block. */
