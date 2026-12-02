@@ -218,6 +218,46 @@ describe("policy import symlink safety", () => {
 	});
 });
 
+describe("policy import never clobbers other rules", () => {
+	const rulesDir = () => path.join(fx.repoDir, "policy", "rules");
+
+	it("writes to a separate file when <id>.md holds a different id", async () => {
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		const first = await handlePolicyImport({ repoDir: fx.repoDir });
+		const id = first.merged[0] as string;
+		const keep = `---\nid: keep-me\nharnesses: [all]\nprovenance:\n  source: import:claude\n  addedAt: 2026-01-01T00:00:00Z\n---\nUser rule.\n`;
+		await fs.writeFile(path.join(rulesDir(), `${id}.md`), keep);
+		const second = await handlePolicyImport({ repoDir: fx.repoDir });
+		expect(second.merged).toContain(id);
+		expect(await fs.readFile(path.join(rulesDir(), `${id}.md`), "utf8")).toBe(keep);
+		const moved = await fs.readFile(path.join(rulesDir(), `${id}-2.md`), "utf8");
+		expect(moved).toContain(`id: ${id}`);
+		const third = await handlePolicyImport({ repoDir: fx.repoDir });
+		expect(third.merged).toEqual([]);
+		expect(await fs.readFile(path.join(rulesDir(), `${id}.md`), "utf8")).toBe(keep);
+	});
+
+	it("leaves a file without frontmatter or id byte-identical", async () => {
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		const first = await handlePolicyImport({ repoDir: fx.repoDir });
+		const id = first.merged[0] as string;
+		const notes = "just some notes, no frontmatter\n";
+		await fs.writeFile(path.join(rulesDir(), `${id}.md`), notes);
+		await handlePolicyImport({ repoDir: fx.repoDir }).catch(() => undefined);
+		expect(await fs.readFile(path.join(rulesDir(), `${id}.md`), "utf8")).toBe(notes);
+	});
+
+	it("removes the temp file when the write fails", async () => {
+		await fs.mkdir(path.join(fx.repoDir, "policy", "import-report.json"), { recursive: true });
+		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
+		await expect(handlePolicyImport({ repoDir: fx.repoDir })).rejects.toThrow();
+		const left = (await fs.readdir(path.join(fx.repoDir, "policy"))).filter((n) =>
+			n.endsWith(".tmp"),
+		);
+		expect(left).toEqual([]);
+	});
+});
+
 describe("policy diff", () => {
 	it("--json prints only parseable JSON with an items array", async () => {
 		await writeRule("style", "Be terse.");

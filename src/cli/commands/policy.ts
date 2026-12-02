@@ -122,7 +122,7 @@ async function assertNoSymlinkedPolicyDirs(repoDir: string): Promise<void> {
  * by realpath, and the file itself is not a symlink.
  */
 async function writeInsidePolicy(repoDir: string, file: string, content: string): Promise<void> {
-	const policyDir = path.join(repoDir, "policy");
+	const policyDir = path.resolve(repoDir, "policy");
 	const target = path.resolve(file);
 	if (target === policyDir || !isInside(policyDir, target)) {
 		throw new Error(`Refusing to write outside policy/: ${file}`);
@@ -137,8 +137,30 @@ async function writeInsidePolicy(repoDir: string, file: string, content: string)
 		throw new Error(`Refusing to overwrite symlink: ${file}`);
 	}
 	const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
-	await fs.writeFile(tmp, content, { flag: "wx" });
-	await fs.rename(tmp, target);
+	try {
+		await fs.writeFile(tmp, content, { flag: "wx" });
+		await fs.rename(tmp, target);
+	} catch (err) {
+		await fs.rm(tmp, { force: true });
+		throw err;
+	}
+}
+
+/** Picks `<id>.md`, else `<id>-2.md`, ... skipping every name already present in the rules dir. */
+function freeRuleName(id: string, taken: ReadonlySet<string>): string {
+	for (let n = 1; ; n++) {
+		const name = n === 1 ? `${id}.md` : `${id}-${n}.md`;
+		if (!taken.has(name)) return name;
+	}
+}
+
+async function ruleFileNames(rulesDir: string): Promise<Set<string>> {
+	try {
+		return new Set(await fs.readdir(rulesDir));
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+		return new Set();
+	}
 }
 
 export interface PolicyImportOptions {
@@ -161,11 +183,13 @@ export async function handlePolicyImport(opts: PolicyImportOptions = {}): Promis
 			const { fragments, report } = await importRules(importSources(), existing);
 			const rulesDir = path.join(repoDir, "policy", "rules");
 			const files = await existingRuleFiles(rulesDir);
+			const taken = await ruleFileNames(rulesDir);
 			const changed = new Set(report.merged);
 			for (const f of fragments) {
 				const id = f.frontmatter.id;
 				if (!changed.has(id)) continue;
-				const name = files.get(id) ?? `${id}.md`;
+				const name = files.get(id) ?? freeRuleName(id, taken);
+				taken.add(name);
 				await writeInsidePolicy(repoDir, path.join(rulesDir, name), serializeFragment(f));
 			}
 			const reportFile = path.join(repoDir, "policy", "import-report.json");
