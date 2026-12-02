@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import pc from "picocolors";
+import { simpleGit } from "simple-git";
 import {
 	addFiles,
 	commitFiles,
@@ -13,6 +14,7 @@ import {
 import { createBackup } from "./backup.js";
 import { makeAllowlistFn, makeDefaultAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
+import { isPathIgnored } from "./manifest.js";
 import { createAdapter } from "./merge/adapters/index.js";
 import { defaultMergeConfig, loadMergeConfig, type MergeConfig } from "./merge/config.js";
 import { tryAiMerge } from "./merge/index.js";
@@ -233,6 +235,57 @@ async function syncSharedDirectory(syncRepoDir: string): Promise<string[]> {
 }
 
 /**
+ * Builds the predicate deciding which sync-repo paths push may stage. Env
+ * subdirectories (v2) go through that env's allowlist (so `plugins: false` and
+ * `exclude` hold here too); v1 flat `plugins/` paths go through the default
+ * allowlist. Everything else (README, tools/, shared/, ...) is only subject to
+ * the global ignore (node_modules at any depth).
+ */
+function makeRepoStageFilter(
+	envs: readonly Environment[],
+	version: number,
+	syncConfig: SyncConfig,
+): (repoPath: string) => boolean {
+	const envAllow = envs.map((env) => ({
+		prefix: `${env.id}/`,
+		allow: makeAllowlistFn(env, syncConfig),
+	}));
+	const defaultAllow = makeDefaultAllowlistFn(syncConfig);
+	return (repoPath) => {
+		if (isPathIgnored(repoPath, [])) return false;
+		if (version === 2) {
+			const match = envAllow.find((e) => repoPath.startsWith(e.prefix));
+			if (match) return match.allow(repoPath.slice(match.prefix.length));
+			return true;
+		}
+		return repoPath.startsWith("plugins/") ? defaultAllow(repoPath) : true;
+	};
+}
+
+const UNTRACK_CHUNK = 100;
+
+/**
+ * Removes already-tracked node_modules paths from the index (`git rm --cached`),
+ * leaving the working tree untouched. Returns the untracked paths.
+ */
+async function untrackIgnoredPaths(syncRepoDir: string): Promise<string[]> {
+	const git = simpleGit(syncRepoDir);
+	const listed = await git.raw(["ls-files", "-z", "--", ":(glob)**/node_modules/**"]);
+	const tracked = listed.split("\0").filter((p) => p.length > 0);
+	for (let i = 0; i < tracked.length; i += UNTRACK_CHUNK) {
+		await git.raw([
+			"rm",
+			"-r",
+			"--cached",
+			"--quiet",
+			"--",
+			...tracked.slice(i, i + UNTRACK_CHUNK),
+		]);
+	}
+	return tracked;
+}
+
+/**
  * Pushes local config files to the sync repo and remote.
  */
 export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
@@ -427,6 +480,9 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		};
 	}
 
+	// Untrack node_modules trees committed by older versions (index only, disk untouched).
+	await untrackIgnoredPaths(syncRepoDir);
+
 	// Check git status
 	verboseLog(options, "Checking git status...");
 	const status = await getStatus(syncRepoDir);
@@ -456,10 +512,19 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		};
 	}
 
+	// Only allowlisted paths are ever staged; staged deletions (untracking) still count.
+	const isStageable = makeRepoStageFilter(envs, version, syncConfig);
+	const stageFiles = status.files.filter((f) => isStageable(f.path) || f.index === "D");
+
 	// Build file change list from git status
-	const fileChanges: FileChange[] = status.files.map((f) => ({
+	const fileChanges: FileChange[] = stageFiles.map((f) => ({
 		path: f.path,
-		type: f.working_dir === "?" ? "added" : f.working_dir === "D" ? "deleted" : "modified",
+		type:
+			f.working_dir === "?"
+				? "added"
+				: f.working_dir === "D" || f.index === "D"
+					? "deleted"
+					: "modified",
 	}));
 
 	// Update per-environment stats
@@ -480,7 +545,12 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	// Stage, commit, push
 	verboseLog(options, `Staging ${fileChanges.length} file(s)...`);
 	const sharedFiles = await syncSharedDirectory(syncRepoDir);
-	const filesToStage = [...new Set([...status.files.map((f) => f.path), ...sharedFiles])];
+	const filesToStage = [
+		...new Set([
+			...stageFiles.filter((f) => isStageable(f.path)).map((f) => f.path),
+			...sharedFiles,
+		]),
+	];
 
 	// Tool discovery (non-fatal)
 	if (!options.skipDiscovery) {
@@ -527,8 +597,23 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	if (filesToStage.length > 0) {
 		await addFiles(syncRepoDir, filesToStage);
 	}
-	verboseLog(options, "Committing...");
-	await commitFiles(syncRepoDir, "sync: update config");
+	const afterStage = await getStatus(syncRepoDir);
+	if (afterStage.staged.length === 0 && afterStage.ahead === 0) {
+		return {
+			filesUpdated: 0,
+			pushed: false,
+			message: "No changes to push",
+			fileChanges: [],
+			perEnvironment: undefined,
+			errors: errorsResult,
+			skippedLinks: skippedLinks.length > 0 ? skippedLinks : undefined,
+			dryRun: options.dryRun,
+		};
+	}
+	if (afterStage.staged.length > 0) {
+		verboseLog(options, "Committing...");
+		await commitFiles(syncRepoDir, "sync: update config");
+	}
 	verboseLog(options, "Pushing to remote...");
 	await pushToRemote(syncRepoDir);
 

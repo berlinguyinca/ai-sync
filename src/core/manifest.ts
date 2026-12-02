@@ -39,6 +39,13 @@ export const PLUGIN_IGNORE_PATTERNS: readonly string[] = [
 ] as const;
 
 /**
+ * Ignore patterns applied for every environment and every code path, on top of
+ * any env or user ignore list. The sync repo holds config, not dependency trees:
+ * `node_modules` is matched at any depth (see matchesIgnorePattern).
+ */
+export const GLOBAL_IGNORE_PATTERNS: readonly string[] = ["node_modules"] as const;
+
+/**
  * Repo-level sync targets that live outside any environment subdirectory.
  * These paths are relative to the sync repo root, not to any env subdirectory.
  */
@@ -111,9 +118,13 @@ function matchesIgnorePattern(relativePath: string, rawPattern: string): boolean
 /**
  * Checks whether a relative path matches any of the ignore patterns.
  * Unlike isPathAllowed, this ignores the allowlist: it only answers "is this excluded?".
+ * GLOBAL_IGNORE_PATTERNS always apply, whatever list is passed.
  */
 export function isPathIgnored(relativePath: string, ignorePatterns: readonly string[]): boolean {
-	return ignorePatterns.some((pattern) => matchesIgnorePattern(relativePath, pattern));
+	return (
+		GLOBAL_IGNORE_PATTERNS.some((pattern) => matchesIgnorePattern(relativePath, pattern)) ||
+		ignorePatterns.some((pattern) => matchesIgnorePattern(relativePath, pattern))
+	);
 }
 
 /**
