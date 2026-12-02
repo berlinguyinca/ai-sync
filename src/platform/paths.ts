@@ -78,6 +78,30 @@ export function getSyncRepoDir(customPath?: string): string {
 }
 
 /**
+ * Returns the machine-local state directory: `$XDG_STATE_HOME/ai-sync`,
+ * falling back to `~/.local/state/ai-sync`. Holds locks, journals and backups;
+ * never synced. Pure: use `ensureStateDir` to create it.
+ */
+export function getStateDir(): string {
+	const xdgState = process.env.XDG_STATE_HOME;
+	const base = xdgState || path.join(getHomeDir(), ".local", "state");
+	return path.join(base, "ai-sync");
+}
+
+/**
+ * Creates the state directory (and an optional subdirectory) with mode 700
+ * and returns the resulting path.
+ */
+export function ensureStateDir(...sub: string[]): string {
+	const root = getStateDir();
+	fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+	fs.chmodSync(root, 0o700);
+	const target = path.join(root, ...sub);
+	fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+	return target;
+}
+
+/**
  * Resolves the ai-sync install directory by walking up from the
  * currently running script until we find a directory that is both
  * a git repo and contains a package.json with name "ai-sync".
