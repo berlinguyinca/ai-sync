@@ -78,6 +78,27 @@ async function writeFilePreservingMode(
 }
 
 /**
+ * Records what a real push would change for one repo file, without touching it.
+ * Compares the content a push would write against the bytes currently on disk.
+ */
+async function planWrite(
+	planned: FileChange[],
+	repoRelPath: string,
+	destPath: string,
+	content: string,
+): Promise<void> {
+	let existing: Buffer;
+	try {
+		existing = await fs.readFile(destPath);
+	} catch (err) {
+		if (!isNotFound(err)) throw err;
+		planned.push({ path: repoRelPath, type: "added" });
+		return;
+	}
+	if (!existing.equals(Buffer.from(content))) planned.push({ path: repoRelPath, type: "modified" });
+}
+
+/**
  * Result of a syncPush operation.
  */
 export interface SyncPushResult {
@@ -246,6 +267,8 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	const perEnvironment: Record<string, { filesUpdated: number; fileChanges: FileChange[] }> = {};
 	const errors: Record<string, string> = {};
 	const skippedLinks: string[] = [];
+	/** Dry run only: changes a real push would stage, computed without writing. */
+	const planned: FileChange[] = [];
 	const envs = options.filterEnv
 		? (options.environments ?? []).filter((e) => e.id === options.filterEnv)
 		: (options.environments ?? []);
@@ -275,53 +298,59 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				for (const s of skipped) skippedLinks.push(`${env.id}: ${s}`);
 				verboseLog(options, `Found ${localFiles.length} files for ${env.id}`);
 
-				if (!options.dryRun) {
-					// Copy each file from configDir to repoSubdir
-					await fs.mkdir(repoSubdir, { recursive: true });
-					const guardRepo = allowlistFn.followExternalSymlinks === false;
-					const repoRootReal = guardRepo ? await resolveRootReal(repoSubdir) : "";
-					for (const relativePath of localFiles) {
-						const srcPath = path.join(configDir, relativePath);
-						const destPath = path.join(repoSubdir, relativePath);
-						if (guardRepo && (await destEscapesRoot(repoRootReal, destPath))) {
-							skippedLinks.push(`${env.id}: ${relativePath}`);
+				// Dry run plans in memory (planned) and never writes to the sync repo.
+				if (!options.dryRun) await fs.mkdir(repoSubdir, { recursive: true });
+				const guardRepo = allowlistFn.followExternalSymlinks === false;
+				const repoRootReal = guardRepo ? await resolveRootReal(repoSubdir) : "";
+				for (const relativePath of localFiles) {
+					const srcPath = path.join(configDir, relativePath);
+					const destPath = path.join(repoSubdir, relativePath);
+					if (guardRepo && (await destEscapesRoot(repoRootReal, destPath))) {
+						skippedLinks.push(`${env.id}: ${relativePath}`);
+						continue;
+					}
+					let content = await fs.readFile(srcPath, "utf-8");
+					if (needsPathRewrite(relativePath, env)) {
+						verboseLog(options, `Rewriting paths in ${relativePath}`);
+						try {
+							content = rewritePathsForRepo(content, homeDir, relativePath);
+						} catch (err) {
+							if (!(err instanceof PathRewriteError)) throw err;
+							// Leave the existing repo copy untouched and keep going.
+							errors[`${env.id}/${relativePath}`] = err.message;
 							continue;
 						}
-						let content = await fs.readFile(srcPath, "utf-8");
-						if (needsPathRewrite(relativePath, env)) {
-							verboseLog(options, `Rewriting paths in ${relativePath}`);
-							try {
-								content = rewritePathsForRepo(content, homeDir, relativePath);
-							} catch (err) {
-								if (!(err instanceof PathRewriteError)) throw err;
-								// Leave the existing repo copy untouched and keep going.
-								errors[`${env.id}/${relativePath}`] = err.message;
-								continue;
-							}
-						}
-						await fs.mkdir(path.dirname(destPath), { recursive: true });
-						await writeFilePreservingMode(srcPath, destPath, content);
 					}
+					if (options.dryRun) {
+						await planWrite(planned, `${env.id}/${relativePath}`, destPath, content);
+						continue;
+					}
+					await fs.mkdir(path.dirname(destPath), { recursive: true });
+					await writeFilePreservingMode(srcPath, destPath, content);
+				}
 
-					// Delete files from repo subdir that no longer exist locally
-					try {
-						const repoFiles = await scanDirectory(repoSubdir, allowlistFn);
-						const localFileSet = new Set(localFiles);
-						for (const repoFile of repoFiles) {
-							if (localFileSet.has(repoFile)) continue;
-							// Never prune what a skipped external link hides locally.
-							if (skipped.some((sk) => repoFile === sk || repoFile.startsWith(`${sk}/`))) continue;
-							if (
-								guardRepo &&
-								(await destEscapesRoot(repoRootReal, path.join(repoSubdir, repoFile)))
-							) {
-								continue;
-							}
-							await fs.rm(path.join(repoSubdir, repoFile));
+				// Delete files from repo subdir that no longer exist locally
+				try {
+					const repoFiles = await scanDirectory(repoSubdir, allowlistFn);
+					const localFileSet = new Set(localFiles);
+					for (const repoFile of repoFiles) {
+						if (localFileSet.has(repoFile)) continue;
+						// Never prune what a skipped external link hides locally.
+						if (skipped.some((sk) => repoFile === sk || repoFile.startsWith(`${sk}/`))) continue;
+						if (
+							guardRepo &&
+							(await destEscapesRoot(repoRootReal, path.join(repoSubdir, repoFile)))
+						) {
+							continue;
 						}
-					} catch {
-						// Subdir might not exist yet
+						if (options.dryRun) {
+							planned.push({ path: `${env.id}/${repoFile}`, type: "deleted" });
+							continue;
+						}
+						await fs.rm(path.join(repoSubdir, repoFile));
 					}
+				} catch {
+					// Subdir might not exist yet
 				}
 
 				perEnvironment[env.id] = { filesUpdated: 0, fileChanges: [] };
@@ -341,12 +370,16 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		for (const relativePath of localFiles) {
 			const srcPath = path.join(claudeDir, relativePath);
 			const destPath = path.join(syncRepoDir, relativePath);
-			await fs.mkdir(path.dirname(destPath), { recursive: true });
 			let content = await fs.readFile(srcPath, "utf-8");
 			if (path.basename(relativePath) === "settings.json") {
 				verboseLog(options, "Rewriting paths in settings.json");
 				content = rewritePathsForRepo(content, homeDir);
 			}
+			if (options.dryRun) {
+				await planWrite(planned, relativePath, destPath, content);
+				continue;
+			}
+			await fs.mkdir(path.dirname(destPath), { recursive: true });
 			await writeFilePreservingMode(srcPath, destPath, content);
 		}
 
@@ -354,21 +387,51 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		const repoFiles = await scanDirectory(syncRepoDir, makeDefaultAllowlistFn(syncConfig));
 		const localFileSet = new Set(localFiles);
 		for (const repoFile of repoFiles) {
-			if (!localFileSet.has(repoFile)) {
-				verboseLog(options, `Removing deleted file: ${repoFile}`);
-				await fs.rm(path.join(syncRepoDir, repoFile));
+			if (localFileSet.has(repoFile)) continue;
+			if (options.dryRun) {
+				planned.push({ path: repoFile, type: "deleted" });
+				continue;
 			}
+			verboseLog(options, `Removing deleted file: ${repoFile}`);
+			await fs.rm(path.join(syncRepoDir, repoFile));
 		}
 	}
 
 	const hasErrors = Object.keys(errors).length > 0;
 	const errorsResult = hasErrors ? errors : undefined;
 
+	if (options.dryRun) {
+		const fileChanges = planned;
+		if (envs.length > 0 && version === 2) {
+			for (const env of envs) {
+				const prefix = `${env.id}/`;
+				const envChanges = fileChanges.filter((c) => c.path.startsWith(prefix));
+				perEnvironment[env.id] = {
+					filesUpdated: envChanges.length,
+					fileChanges: envChanges.map((c) => ({ ...c, path: c.path.slice(prefix.length) })),
+				};
+			}
+		}
+		return {
+			filesUpdated: fileChanges.length,
+			pushed: false,
+			message:
+				fileChanges.length === 0
+					? "Dry run: no changes detected"
+					: `Dry run: ${fileChanges.length} file(s) would be pushed`,
+			fileChanges,
+			perEnvironment: Object.keys(perEnvironment).length > 0 ? perEnvironment : undefined,
+			errors: errorsResult,
+			skippedLinks: skippedLinks.length > 0 ? skippedLinks : undefined,
+			dryRun: true,
+		};
+	}
+
 	// Check git status
 	verboseLog(options, "Checking git status...");
 	const status = await getStatus(syncRepoDir);
 	if (status.isClean()) {
-		if (status.ahead > 0 && !options.dryRun) {
+		if (status.ahead > 0) {
 			await pushToRemote(syncRepoDir);
 			return {
 				filesUpdated: 0,
@@ -384,7 +447,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		return {
 			filesUpdated: 0,
 			pushed: false,
-			message: options.dryRun ? "Dry run: no changes detected" : "No changes to push",
+			message: "No changes to push",
 			fileChanges: [],
 			perEnvironment: Object.keys(perEnvironment).length > 0 ? perEnvironment : undefined,
 			errors: errorsResult,
@@ -412,27 +475,6 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				})),
 			};
 		}
-	}
-
-	if (options.dryRun) {
-		// Revert working tree changes so dry-run is truly side-effect free.
-		// This only affects the managed sync repo (not user project files).
-		// Any manual edits in the sync repo will be reverted — this is acceptable
-		// because the sync repo is machine-managed and not meant for hand-editing.
-		const git = await import("simple-git").then((m) => m.simpleGit(syncRepoDir));
-		await git.checkout(["."]);
-		// Remove untracked files added during dry-run scan
-		await git.clean("f", ["-d"]);
-		return {
-			filesUpdated: fileChanges.length,
-			pushed: false,
-			message: `Dry run: ${fileChanges.length} file(s) would be pushed`,
-			fileChanges,
-			perEnvironment: Object.keys(perEnvironment).length > 0 ? perEnvironment : undefined,
-			errors: errorsResult,
-			skippedLinks: skippedLinks.length > 0 ? skippedLinks : undefined,
-			dryRun: true,
-		};
 	}
 
 	// Stage, commit, push
