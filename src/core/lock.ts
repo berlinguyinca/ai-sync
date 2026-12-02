@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import lockfile from "proper-lockfile";
 import { ensureStateDir, getStateDir } from "../platform/paths.js";
@@ -42,19 +43,60 @@ function pidPath(lockPath: string): string {
 	return `${lockPath}.pid`;
 }
 
-function readHolderPid(lockPath: string): number | undefined {
+/** Identity of one lock-dir instance; stable across heartbeat utimes, new for every mkdir. */
+interface LockId {
+	ino: string;
+	birth: string;
+}
+
+interface HolderRecord extends Partial<LockId> {
+	pid: number;
+	host?: string;
+}
+
+function statLock(lockPath: string): (LockId & { mtimeMs: number }) | undefined {
 	try {
-		const pid = Number.parseInt(fs.readFileSync(pidPath(lockPath), "utf-8").trim(), 10);
-		return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+		const st = fs.statSync(lockPath, { bigint: true });
+		return { ino: String(st.ino), birth: String(st.birthtimeNs), mtimeMs: Number(st.mtimeMs) };
 	} catch {
 		return undefined;
 	}
 }
 
-/** Writes the holder pid atomically (temp file + rename) so readers never see a partial file. */
-function writeHolderPid(lockPath: string): void {
+const sameId = (a: Partial<LockId>, b: Partial<LockId>): boolean =>
+	a.ino !== undefined && a.ino === b.ino && a.birth === b.birth;
+
+function parseRecord(raw: string): HolderRecord | undefined {
+	const text = raw.trim();
+	try {
+		const rec = JSON.parse(text) as HolderRecord;
+		return Number.isInteger(rec.pid) && rec.pid > 0 ? rec : undefined;
+	} catch {
+		const pid = Number.parseInt(text, 10);
+		return Number.isInteger(pid) && pid > 0 ? { pid } : undefined;
+	}
+}
+
+function readRecord(file: string): HolderRecord | undefined {
+	try {
+		return parseRecord(fs.readFileSync(file, "utf-8"));
+	} catch {
+		return undefined;
+	}
+}
+
+function readHolderPid(lockPath: string): number | undefined {
+	return readRecord(pidPath(lockPath))?.pid;
+}
+
+/**
+ * Writes our holder record (pid, host, lock-dir identity) atomically via temp + rename.
+ * Called synchronously right after acquire, so a previous holder's record never stays
+ * readable next to our lock dir across an await.
+ */
+function writeHolderPid(lockPath: string, id: LockId | undefined): void {
 	const tmp = `${pidPath(lockPath)}.${process.pid}.tmp`;
-	fs.writeFileSync(tmp, String(process.pid));
+	fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, host: os.hostname(), ...id }));
 	fs.renameSync(tmp, pidPath(lockPath));
 }
 
@@ -68,22 +110,47 @@ function isProcessDead(pid: number): boolean {
 }
 
 /**
- * If the recorded holder is dead (e.g. SIGKILLed), removes its lock so the
- * caller can retry immediately. Claiming the pid file by rename lets exactly
- * one racing taker proceed to remove the lock directory.
+ * Invariant (mutual exclusion): a lock dir is only removed here when ALL hold:
+ *  - the pid file is bound to this exact lock-dir instance (ino + birthtime),
+ *  - it names a dead pid on this host,
+ *  - the dir is younger than STALE_MS / 2, so proper-lockfile's own stale takeover
+ *    (only after STALE_MS) cannot be replacing it concurrently,
+ *  - we exclusively claimed the pid file by rename, and after the claim the claimed
+ *    record and the dir identity are unchanged.
+ * A live holder never has a record naming a dead pid bound to its own dir, and a
+ * successor's dir has a different identity. Anything doubtful: do nothing and wait.
  */
 function reapDeadHolder(lockPath: string): boolean {
-	const pid = readHolderPid(lockPath);
-	if (pid === undefined || !isProcessDead(pid)) return false;
+	const before = statLock(lockPath);
+	const rec = readRecord(pidPath(lockPath));
+	if (!before || !rec || rec.host !== os.hostname() || !sameId(rec, before)) return false;
+	if (Date.now() - before.mtimeMs > STALE_MS / 2 || !isProcessDead(rec.pid)) return false;
 	const claimed = `${pidPath(lockPath)}.reap.${process.pid}`;
 	try {
 		fs.renameSync(pidPath(lockPath), claimed);
 	} catch {
 		return false;
 	}
+	const got = readRecord(claimed);
+	const after = statLock(lockPath);
+	if (!got || got.pid !== rec.pid || !sameId(got, rec)) {
+		restoreClaim(claimed, lockPath);
+		return false;
+	}
 	fs.rmSync(claimed, { force: true });
+	if (!after || !sameId(after, before)) return false;
 	fs.rmSync(lockPath, { recursive: true, force: true });
 	return true;
+}
+
+/** Puts a wrongly claimed pid file back, unless a newer one has appeared meanwhile. */
+function restoreClaim(claimed: string, lockPath: string): void {
+	try {
+		if (fs.existsSync(pidPath(lockPath))) fs.rmSync(claimed, { force: true });
+		else fs.renameSync(claimed, pidPath(lockPath));
+	} catch {
+		// Best effort: a leftover record is bound to a dir identity and cannot cause a reap.
+	}
 }
 
 function isLocked(err: unknown): boolean {
@@ -100,25 +167,38 @@ const queues = new Map<string, Promise<void>>();
 interface Held {
 	release: () => Promise<void>;
 	compromised: () => boolean;
+	id: LockId | undefined;
+}
+
+/** Takes the lock dir (throws ELOCKED if busy) and binds our pid file to it, with no await between. */
+async function tryLock(lockPath: string, updateMs: number): Promise<Held> {
+	let compromised = false;
+	const release = await lockfile.lock(lockPath, {
+		stale: STALE_MS,
+		update: updateMs,
+		realpath: false,
+		lockfilePath: lockPath,
+		retries: 0,
+		// Heartbeat failure or lost lock must not crash the process.
+		onCompromised: (err) => {
+			compromised = true;
+			console.warn(`ai-sync: sync lock was compromised: ${err.message}`);
+		},
+	});
+	const id = statLock(lockPath);
+	try {
+		writeHolderPid(lockPath, id);
+	} catch (writeErr) {
+		await release().catch(() => undefined);
+		throw writeErr;
+	}
+	return { release, compromised: () => compromised, id };
 }
 
 async function acquire(lockPath: string, deadline: number, updateMs: number): Promise<Held> {
-	let compromised = false;
 	for (;;) {
 		try {
-			const release = await lockfile.lock(lockPath, {
-				stale: STALE_MS,
-				update: updateMs,
-				realpath: false,
-				lockfilePath: lockPath,
-				retries: 0,
-				// Heartbeat failure or lost lock must not crash the process.
-				onCompromised: (err) => {
-					compromised = true;
-					console.warn(`ai-sync: sync lock was compromised: ${err.message}`);
-				},
-			});
-			return { release, compromised: () => compromised };
+			return await tryLock(lockPath, updateMs);
 		} catch (err) {
 			if (!isLocked(err)) throw err;
 			if (reapDeadHolder(lockPath)) continue;
@@ -128,18 +208,37 @@ async function acquire(lockPath: string, deadline: number, updateMs: number): Pr
 	}
 }
 
-/** Removes our pid file, and the lock dir after a lost lock, only if they are still ours. */
+/** True when the pid file is the one we wrote (pid and lock-dir inode). */
+function pidFileIsOurs(lockPath: string, held: Held): boolean {
+	const rec = readRecord(pidPath(lockPath));
+	return rec?.pid === process.pid && (held.id === undefined || rec.ino === held.id.ino);
+}
+
+/**
+ * Releases the lock dir first, then removes our pid file only if it is still ours (a
+ * leftover file is bound to a dead dir identity and can never cause a reap). After a
+ * lost lock, removes the dir only if it is still the instance we created.
+ */
 async function releaseHeld(lockPath: string, held: Held): Promise<void> {
-	const ours = readHolderPid(lockPath) === process.pid;
-	if (ours) fs.rmSync(pidPath(lockPath), { force: true });
+	let lost = false;
 	try {
 		await held.release();
 	} catch (err) {
-		const erelease = (err as { code?: string }).code === "ERELEASED";
-		if (erelease && ours && held.compromised()) {
-			fs.rmSync(lockPath, { recursive: true, force: true });
-		}
+		lost = (err as { code?: string }).code === "ERELEASED" && held.compromised();
 	}
+	const now = statLock(lockPath);
+	// ino only: some filesystems rewrite birthtime when mtime is set backwards. Also require
+	// the pid file not to name another holder, so a successor's dir is left alone.
+	const owner = readHolderPid(lockPath);
+	if (
+		lost &&
+		held.id &&
+		now?.ino === held.id.ino &&
+		(owner === undefined || owner === process.pid)
+	) {
+		fs.rmSync(lockPath, { recursive: true, force: true });
+	}
+	if (pidFileIsOurs(lockPath, held)) fs.rmSync(pidPath(lockPath), { force: true });
 }
 
 async function runLocked<T>(
@@ -150,7 +249,6 @@ async function runLocked<T>(
 ): Promise<T> {
 	const held = await acquire(lockPath, deadline, updateMs);
 	try {
-		writeHolderPid(lockPath);
 		const paths = new Set(heldPaths.getStore() ?? []).add(lockPath);
 		return await heldPaths.run(paths, fn);
 	} finally {
@@ -201,7 +299,12 @@ export async function withSyncLock<T>(
 	queues.set(lockPath, tail);
 	try {
 		await waitForQueue(previous, deadline);
-		return await runLocked(lockPath, deadline, opts.updateMs ?? UPDATE_MS, fn);
+		return await runLocked(
+			lockPath,
+			deadline,
+			Number.isFinite(opts.updateMs) ? (opts.updateMs as number) : UPDATE_MS,
+			fn,
+		);
 	} finally {
 		done();
 		if (queues.get(lockPath) === tail) queues.delete(lockPath);
