@@ -181,9 +181,10 @@ function assemble(lines: string[], skip: boolean[], ins: Insertions): string[] {
 	for (let i = 0; i <= lines.length; i++) {
 		if (i === rootAt) {
 			emit(ins.rootLines, false);
-			const next = lines[i];
-			if (ins.rootLines.length > 0 && next !== undefined && !skip[i] && next.trim() !== "")
-				out.push("");
+			let j = i;
+			while (skip[j]) j++;
+			const next = lines[j];
+			if (ins.rootLines.length > 0 && next !== undefined && next.trim() !== "") out.push("");
 		}
 		if (i === tableAt) emitTables(out, tables, i < lines.length);
 		if (i < lines.length && !skip[i]) out.push(lines[i] as string);

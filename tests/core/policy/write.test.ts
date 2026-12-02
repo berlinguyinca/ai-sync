@@ -798,4 +798,43 @@ describe("review round 2", () => {
 		}
 		expect(paths.size).toBe(5);
 	});
+
+	it("9: applying the same write twice is idempotent across fixtures", async () => {
+		const cases: [string, "json" | "toml" | "markdown", string[], unknown, string][] = [
+			[
+				"a.toml",
+				"toml",
+				["approval_policy"],
+				{ approval_policy: "never" },
+				`[tui]\ntheme = "dark"\n`,
+			],
+			[
+				"b.toml",
+				"toml",
+				["approval_policy"],
+				{ approval_policy: "never" },
+				`# c\n\n[tui]\ntheme = "d"\n`,
+			],
+			[
+				"c.toml",
+				"toml",
+				["model", "mcp_servers"],
+				{ model: "x", mcp_servers: { a: { command: "a" } } },
+				`[tui]\nt = 1\n\n[mcp_servers.old]\ncommand = "o"\n\n[z]\nq = 1\n`,
+			],
+			["d.toml", "toml", ["a"], { a: 1 }, `b = 1\n\n[t]\nx = 1`],
+			["e.json", "json", ["hooks"], { hooks: { a: [1] } }, `{\n  "model": "x"\n}\n`],
+			["f.md", "markdown", ["r"], block("r", "body"), `# title\n\ntext\n`],
+			["g.md", "markdown", ["r"], block("r", "body"), `${block("r", "old")}\n\ntail\n`],
+		];
+		for (const [name, format, owned, next, text] of cases) {
+			const file = path.join(dir, name);
+			await fs.writeFile(file, text);
+			await w(file, format, owned, next);
+			const once = await read(file);
+			const res = await w(file, format, owned, next);
+			expect(res.changed, name).toBe(false);
+			expect(await read(file), name).toBe(once);
+		}
+	});
 });
