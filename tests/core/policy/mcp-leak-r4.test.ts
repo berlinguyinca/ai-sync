@@ -104,7 +104,7 @@ describe("round-4 scrub leaks", () => {
 		expect(envRefsIn(`${ref("A")} {env:B}`)).toEqual(["A", "B"]);
 	});
 
-	it("preserves ${HOST} case in rebuilt URLs", () => {
+	it("preserves host ref case in rebuilt URLs", () => {
 		const out = scrubUrl(`https://${ref("MyHost")}/mcp?x=1`, ctx());
 		expect(out).toBe(`https://${ref("MyHost")}/mcp`);
 	});

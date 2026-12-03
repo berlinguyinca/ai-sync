@@ -217,7 +217,8 @@ describe("importMcp", () => {
 		expect(text).toContain("claude:weird: unsupported transport websocket");
 		expect(text).toContain("claude:bad: not an object");
 		expect(text).toContain("claude:nocmd: stdio requires command");
-		expect(text).toContain("env name lower-case is not a valid variable name");
+		expect(text).toContain("env name ENTRY0 is not a valid variable name");
+		expect(text).not.toContain("lower-case");
 		expect(text).toContain("opencode:off: disabled in source");
 		expect(text).toContain("opencode:w: unsupported type wasm");
 		expect(text).toContain("opencode:n: not an object");

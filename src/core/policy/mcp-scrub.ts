@@ -22,7 +22,7 @@ export interface SecretCtx {
 }
 
 const SENSITIVE =
-	/(key|token|secret|passw|pwd|auth|credential|cookie|signature|bearer|dsn|connection[-_.]?string|sig$|(^|[-_.])(pw|pat)$)/i;
+	/(key|token|secret|passw|pwd|auth|passphrase|cred|credential|cookie|signature|bearer|dsn|connection[-_.]?string|sig$|(^|[-_.])(pw|pat)$)/i;
 const TOKEN_SOURCE =
 	"(?<![A-Za-z])sk-[A-Za-z0-9_-]{6,}|(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[abps]-|ctx7sk-|glpat-)[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{16}|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+";
 const TOKEN_SHAPE = new RegExp(TOKEN_SOURCE);
@@ -37,7 +37,7 @@ const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
 const URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
 const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
-const ASSIGN_RE = /(^|[\s;&|(,])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s'"]+)/g;
+const ASSIGN_RE = /(^|[\s;&|(,'"`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s'"]+)/g;
 const FLAGVAL_RE = /(^|\s)(--?[A-Za-z][A-Za-z0-9_.-]*)(\s+)("[^"]*"|'[^']*'|[^\s'"-][^\s'"]*)/g;
 const HEADERISH_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)([^\s'"]+)/g;
 
@@ -83,7 +83,9 @@ export function recordSecret(ctx: SecretCtx, key: string): void {
 
 /** Records the secret under `key` and returns `${MCP_<SERVER>_<NAME>}`. */
 function placeholderFor(ctx: SecretCtx, name: string, key: string): string {
-	const full = `MCP_${upperSnake(ctx.id)}_${upperSnake(name) || "VALUE"}`;
+	const base = `MCP_${upperSnake(ctx.id)}_${upperSnake(name) || "VALUE"}`;
+	let full = base;
+	for (let n = 2; ctx.placeholders.includes(full); n++) full = `${base}_${n}`;
 	recordSecret(ctx, key);
 	ctx.placeholders.push(full);
 	return ["$", "{", full, "}"].join("");
@@ -204,7 +206,11 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	out = out.replace(FLAGVAL_RE, (m, lead: string, flag: string, ws: string, val: string) => {
 		const { quote, bare } = unquote(val);
 		const key = flag.replace(/^-+/, "");
-		if (!SENSITIVE.test(key) || bare === "" || refName(bare) !== null) return m;
+		if (!SENSITIVE.test(key)) {
+			// Fail closed: a quoted payload after any flag may itself be a command line.
+			return quote === "" ? m : `${lead}${flag}${ws}${quote}${redactInline(bare, ctx, fb)}${quote}`;
+		}
+		if (bare === "" || refName(bare) !== null) return m;
 		return `${lead}${flag}${ws}${quote}${placeholder(ctx, key, fb)}${quote}`;
 	});
 	out = out.replace(HEADERISH_RE, (m, lead: string, name: string, ws: string, val: string) => {

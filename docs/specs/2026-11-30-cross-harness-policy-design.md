@@ -191,7 +191,14 @@ policy/
     whose name lacks a known term (key, token, secret, passw/pwd/pw, pat, auth,
     bearer, dsn, connection-string, ...) are not detected. Benign flags that
     contain such a term (`--max-tokens`, `--author`) are scrubbed anyway (fail
-    closed). Env references are read from scrubbed text only. Review
+    closed). Quoted payloads (`sh -c '...'`, any `--flag '...'`) are scrubbed
+    recursively. Known limits: attached short flags (`-pSECRET`),
+    `curl -u user:pass`, plain base64 containing `+/=`, URL path parameters
+    (`;jsessionid=...`), and a value that follows a credential flag but itself
+    starts with `--<letter>` (`--password --Hunter2`) are not detected. Repeated
+    credential flags get `_2`, `_3` suffixed placeholders. An env entry that
+    only references another variable (`API_KEY: ${OTHER}`) is listed in
+    `unmapped`. Env references are read from scrubbed text only. Review
     `policy/import-report.json` and `mcp.yaml` before committing.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and

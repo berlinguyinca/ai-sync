@@ -97,7 +97,7 @@ function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[], refs: str
 		const safe = ident(name, "");
 		if (safe !== "" && EnvName.safeParse(safe).success) names.push(safe);
 		else {
-			const shown = ident(name, `ENTRY${n}`);
+			const shown = `${at.startsWith("header") ? "HEADER" : "ENTRY"}${n}`;
 			unmapped.push(`${label}: ${at} ${shown} is not a valid variable name`);
 		}
 	};
@@ -109,6 +109,12 @@ function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[], refs: str
 	});
 	Object.entries(raw.env).forEach(([key, value], i) => {
 		addName(key, "env name", i);
+		const target = refName(value);
+		if (target !== null && target !== key) {
+			unmapped.push(
+				`${label}: env ${ident(key, `ENTRY${i}`)} references ${ident(target, `ENTRY${i}`)}`,
+			);
+		}
 		if (typeof value === "string" && value !== "" && refName(value) === null) {
 			recordSecret(ctx, ident(key, `env:ENTRY${i}`));
 		}
