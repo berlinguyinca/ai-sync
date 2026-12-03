@@ -37,9 +37,22 @@ const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
 const URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
 const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
-const ASSIGN_RE = /(^|[\s;&|(,'"`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s'"]+)/g;
-const FLAGVAL_RE = /(^|\s)(--?[A-Za-z][A-Za-z0-9_.-]*)(\s+)("[^"]*"|'[^']*'|[^\s'"-][^\s'"]*)/g;
-const HEADERISH_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)([^\s'"]+)/g;
+const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+const ASSIGN_RE = new RegExp(
+	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=(${QUOTED}|[^\s'"]+)`,
+	"g",
+);
+const FLAGVAL_RE = new RegExp(
+	String.raw`(^|[\s;&|(,'"\`{])(--?[A-Za-z][A-Za-z0-9_.-]*)(\s+)(${QUOTED}|[^\s'"-][^\s'"]*)`,
+	"g",
+);
+const HEADER_NAME_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)/g;
+const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
+const JSONKV_RE = /(\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|[^\s,}\]"'\\{[]+)/g;
+const placeholderState = new WeakMap<
+	SecretCtx,
+	{ used: Set<string>; next: Map<string, number>; size: number }
+>();
 
 export function refName(value: unknown): string | null {
 	if (typeof value !== "string") return null;
@@ -84,10 +97,19 @@ export function recordSecret(ctx: SecretCtx, key: string): void {
 /** Records the secret under `key` and returns `${MCP_<SERVER>_<NAME>}`. */
 function placeholderFor(ctx: SecretCtx, name: string, key: string): string {
 	const base = `MCP_${upperSnake(ctx.id)}_${upperSnake(name) || "VALUE"}`;
+	let state = placeholderState.get(ctx);
+	if (state === undefined || state.size !== ctx.placeholders.length) {
+		state = { used: new Set(ctx.placeholders), next: new Map(), size: ctx.placeholders.length };
+		placeholderState.set(ctx, state);
+	}
 	let full = base;
-	for (let n = 2; ctx.placeholders.includes(full); n++) full = `${base}_${n}`;
+	let n = state.next.get(base) ?? 2;
+	while (state.used.has(full)) full = `${base}_${n++}`;
+	state.next.set(base, n);
 	recordSecret(ctx, key);
 	ctx.placeholders.push(full);
+	state.used.add(full);
+	state.size = ctx.placeholders.length;
 	return ["$", "{", full, "}"].join("");
 }
 
@@ -121,6 +143,10 @@ function refsHideSecret(body: string, strict: boolean): boolean {
 }
 
 function unquote(v: string): { quote: string; bare: string } {
+	const esc = /^\\["']/.exec(v)?.[0];
+	if (esc !== undefined && v.length >= 4 && v.endsWith(esc)) {
+		return { quote: esc, bare: v.slice(2, -2) };
+	}
 	const q = v[0];
 	return (q === '"' || q === "'") && v.length >= 2 && v.endsWith(q)
 		? { quote: q, bare: v.slice(1, -1) }
@@ -197,6 +223,13 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 			? m
 			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
 	);
+	out = out.replace(JSONKV_RE, (m, head: string, key: string, val: string) => {
+		if (!SENSITIVE.test(key) || refName(val) !== null || val === "") return m;
+		const open = /^\\*"/.exec(val)?.[0] ?? "";
+		const close = open === "" ? "" : (/\\*"$/.exec(val)?.[0] ?? "");
+		if (open !== "" && val.length <= open.length + close.length) return m;
+		return `${head}${open}${placeholder(ctx, key, fb)}${close}`;
+	});
 	out = out.replace(ASSIGN_RE, (m, lead: string, name: string, val: string) => {
 		const { quote, bare } = unquote(val);
 		const key = name.replace(/^-+/, "");
@@ -208,17 +241,33 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 		const key = flag.replace(/^-+/, "");
 		if (!SENSITIVE.test(key)) {
 			// Fail closed: a quoted payload after any flag may itself be a command line.
-			return quote === "" ? m : `${lead}${flag}${ws}${quote}${redactInline(bare, ctx, fb)}${quote}`;
+			return quote === "" ? m : `${lead}${flag}${ws}${quote}${scrubValue(bare, ctx, fb)}${quote}`;
 		}
 		if (bare === "" || refName(bare) !== null) return m;
 		return `${lead}${flag}${ws}${quote}${placeholder(ctx, key, fb)}${quote}`;
 	});
-	out = out.replace(HEADERISH_RE, (m, lead: string, name: string, ws: string, val: string) => {
-		if (!SENSITIVE.test(name) || refName(val) !== null) return m;
-		if (refsIn(val).length > 0 && !refsHideSecret(val, true)) return m;
-		return `${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
-	});
+	out = redactHeaders(out, ctx, fb);
 	return out.replace(new RegExp(TOKEN_SOURCE, "g"), () => placeholder(ctx, "token", fb));
+}
+
+/** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
+function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
+	let out = "";
+	let last = 0;
+	for (const m of text.matchAll(HEADER_NAME_RE)) {
+		const [whole = "", lead = "", name = "", ws = ""] = m;
+		const start = (m.index ?? 0) + whole.length;
+		if (start < last || !SENSITIVE.test(name)) continue;
+		HEADER_VALUE_RE.lastIndex = start;
+		const val = HEADER_VALUE_RE.exec(text)?.[0] ?? "";
+		if (val.trim() === "") continue;
+		const body = val.replace(/^(Bearer|Basic)\s+/i, "");
+		if (refName(body.trim()) !== null) continue;
+		if (refsIn(body).length > 0 && !refsHideSecret(body, true)) continue;
+		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
+		last = start + val.length;
+	}
+	return out + text.slice(last);
 }
 
 // --- JSON -----------------------------------------------------------------------------------

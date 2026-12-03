@@ -195,7 +195,11 @@ policy/
     recursively. Known limits: attached short flags (`-pSECRET`),
     `curl -u user:pass`, plain base64 containing `+/=`, URL path parameters
     (`;jsessionid=...`), and a value that follows a credential flag but itself
-    starts with `--<letter>` (`--password --Hunter2`) are not detected. Repeated
+    starts with `--<letter>` (`--password --Hunter2`) are not detected. PowerShell
+    `$env:X=` assignments, credential flags whose name is not in the sensitive
+    list (`--session`, `--sas`), a secret-looking server id (kept in
+    `servers[].id`), and an upper-case Codex `env_vars` entry that is really a
+    value (treated as an env name) are also not detected. Repeated
     credential flags get `_2`, `_3` suffixed placeholders. An env entry that
     only references another variable (`API_KEY: ${OTHER}`) is listed in
     `unmapped`. Env references are read from scrubbed text only. Review

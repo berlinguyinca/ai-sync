@@ -90,6 +90,12 @@ function slugOf(name: string): string {
  * Env variable NAMES for env entries, headers and text references. Names are never taken from
  * raw text: a key that is not a safe identifier is reported as `env:ENTRY<n>` / `header:HEADER<n>`.
  */
+/** An env name for reports: the name only when it is a valid, non-secret-looking variable name. */
+function envShown(name: string, i: number): string {
+	const safe = ident(name, "");
+	return safe !== "" && EnvName.safeParse(safe).success ? safe : `ENTRY${i}`;
+}
+
 function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[], refs: string[]): string[] {
 	const label = `${raw.harness}:${raw.name}`;
 	const names: string[] = [];
@@ -111,9 +117,7 @@ function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[], refs: str
 		addName(key, "env name", i);
 		const target = refName(value);
 		if (target !== null && target !== key) {
-			unmapped.push(
-				`${label}: env ${ident(key, `ENTRY${i}`)} references ${ident(target, `ENTRY${i}`)}`,
-			);
+			unmapped.push(`${label}: env ${envShown(key, i)} references ${envShown(target, i)}`);
 		}
 		if (typeof value === "string" && value !== "" && refName(value) === null) {
 			recordSecret(ctx, ident(key, `env:ENTRY${i}`));
@@ -125,7 +129,7 @@ function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[], refs: str
 		found.forEach((r) => {
 			addName(r, "header reference", i);
 		});
-		const safe = ident(header, `HEADER${i}`);
+		const safe = `HEADER${i}`;
 		if (text !== "" && found.length === 0) recordSecret(ctx, `header:${safe}`);
 		unmapped.push(`${label}: header ${safe} not mapped`);
 	});

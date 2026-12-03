@@ -91,7 +91,7 @@ describe("importMcp", () => {
 			expect.arrayContaining([
 				{
 					server: "context7",
-					key: "header:CONTEXT7_API_KEY",
+					key: "header:HEADER0",
 					source: ".config/opencode/opencode.json",
 				},
 				{ server: "local", key: "API_KEY", source: ".config/opencode/opencode.json" },
@@ -100,7 +100,7 @@ describe("importMcp", () => {
 		const local = r.servers.find((s) => s.id === "local");
 		expect(local?.env).toEqual(["API_KEY"]);
 		expect(local?.args).toEqual(["-y", "srv"]);
-		expect(r.unmapped.join("\n")).toContain("header CONTEXT7_API_KEY not mapped");
+		expect(r.unmapped.join("\n")).toContain("header HEADER0 not mapped");
 	});
 
 	it("treats variable references as names, not secrets", async () => {
@@ -185,7 +185,7 @@ describe("importMcp", () => {
 		expect(JSON.stringify(r)).not.toContain(KEY);
 		expect(r.servers[0]?.transport).toBe("http");
 		expect(r.servers[0]?.env).toEqual(["EXTRA_VAR", "ORG_ID", "R_TOKEN"]);
-		expect(r.inlineSecrets[0]?.key).toBe("header:X-Static");
+		expect(r.inlineSecrets[0]?.key).toBe("header:HEADER0");
 	});
 
 	it("maps sse and http transports and rewrites home paths", async () => {
