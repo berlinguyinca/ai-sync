@@ -190,3 +190,24 @@ describe("issue #446 review round 2", () => {
 		expect(args([`/password:${S}`])).not.toContain(S);
 	});
 });
+
+describe("issue #446 round 4: equals-form reference names", () => {
+	it("scrubs --token=$HOME_secret in args and commands", () => {
+		expect(args(["--token=$HOME_hunter2x"])).not.toContain("hunter2x");
+		expect(cmd("tool --token=$HOME_hunter2x")).not.toContain("hunter2x");
+		expect(cmd("tool --token=${HOME_hunter2x}")).not.toContain("hunter2x");
+		expect(cmd("tool token=$HOME_hunter2x")).not.toContain("hunter2x");
+	});
+	it("keeps upper-case env references in equals form", () => {
+		expect(args(["--token=$API_TOKEN"])).toContain("$API_TOKEN");
+		expect(cmd(`tool --token=${ref("API_TOKEN")}`)).toContain(ref("API_TOKEN"));
+		expect(cmd("tool token=$API_TOKEN")).toContain("$API_TOKEN");
+	});
+	it("stays linear on adversarial equals-form input", () => {
+		const t0 = performance.now();
+		const big = `--token=$${"A".repeat(100_000)}`;
+		args([big]);
+		cmd(`tool ${big} token=$${"a".repeat(100_000)}`);
+		expect(performance.now() - t0).toBeLessThan(1000);
+	});
+});

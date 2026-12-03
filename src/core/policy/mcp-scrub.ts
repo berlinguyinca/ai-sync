@@ -137,8 +137,9 @@ export function neutral(text: string, ctx: SecretCtx): string {
 }
 
 function needsScrub(key: string, value: string): boolean {
-	if (value === "" || refName(value) !== null) return false;
-	return SENSITIVE.test(key) || secretLike(value);
+	if (value === "") return false;
+	if (SENSITIVE.test(key)) return !safeRef(value);
+	return refName(value) === null && secretLike(value);
 }
 
 function jsonLike(text: string): boolean {
@@ -418,7 +419,7 @@ function scrubFlagArg(arg: string, ctx: SecretCtx, fb: string): string {
 	const value = arg.slice(eq + 1);
 	if (HEADER_FLAGS.has(flag)) return `${flag}=${scrubHeaderValue(value, ctx, fb)}`;
 	const name = flag.replace(/^-+/, "");
-	if (SENSITIVE.test(name) && value !== "" && refName(value) === null) {
+	if (SENSITIVE.test(name) && value !== "" && !safeRef(value)) {
 		return `${flagOut(flag, fb)}=${placeholder(ctx, name, fb)}`;
 	}
 	const assign = ENV_ASSIGN.exec(value);
