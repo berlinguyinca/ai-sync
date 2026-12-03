@@ -55,4 +55,8 @@ describe("gitClient environment allowlist", () => {
 			expect(ALLOWED_GIT_ENV).not.toContain(key);
 		}
 	});
+
+	it("allowlists SSH_ASKPASS so passphrase prompts work without a terminal", () => {
+		expect(ALLOWED_GIT_ENV).toContain("SSH_ASKPASS");
+	});
 });

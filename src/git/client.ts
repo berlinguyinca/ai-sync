@@ -3,8 +3,9 @@ import { type SimpleGit, simpleGit } from "simple-git";
 /**
  * Ambient git environment variables ai-sync deliberately honours.
  *
- * simple-git 4.x strips every `GIT_*` variable from the child environment unless it
- * is named here (hardening against GHSA-hffm-xvc3-vprc and related advisories).
+ * simple-git 4.x strips every `GIT_*` variable (plus SSH_ASKPASS, EDITOR, VISUAL, PAGER
+ * and PREFIX) from the child environment unless it is named here (hardening against
+ * GHSA-hffm-xvc3-vprc and related advisories).
  * These come from the user's own shell, never from repo or network content, and are
  * needed for identity, ssh transport, TLS trust and hermetic configuration to keep working.
  *
@@ -30,6 +31,7 @@ export const ALLOWED_GIT_ENV: readonly string[] = [
 	"GIT_SSL_CAPATH",
 	"GIT_ASKPASS",
 	"GIT_TERMINAL_PROMPT",
+	"SSH_ASKPASS",
 ];
 
 /** Creates a simple-git client rooted at `baseDir` with the ambient env allowlist applied. */

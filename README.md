@@ -528,7 +528,7 @@ You never see the tokens — they exist only in the git repo.
 - **Line endings:** `.gitattributes` enforces LF everywhere — hook scripts won't break when synced from macOS to Linux
 - **Clear errors:** Every operation reports user-friendly success/failure messages. No raw stack traces for expected errors (missing remote, auth failure, etc.)
 - **No secrets:** The allowlist excludes everything except config files. No credentials, tokens, or session data are synced.
-- **Git environment allowlist:** Since the simple-git 4.x upgrade, ai-sync forwards only an allowlist of `GIT_*` variables to git (author/committer identity, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, ssh/askpass settings, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`; see `src/git/client.ts`). Ambient `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, `GIT_EXEC_PATH`, `GIT_TRACE*`, `GIT_DIR` and `GIT_WORK_TREE` are no longer passed through.
+- **Git environment allowlist:** Since the simple-git 4.x upgrade, ai-sync forwards only an allowlist of git-related variables to git (author/committer identity, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`; see `src/git/client.ts`). Ambient `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, `GIT_EXEC_PATH`, `GIT_TRACE*`, `GIT_DIR`, `GIT_WORK_TREE`, `EDITOR`, `VISUAL` and `PAGER` are no longer passed through.
 
 ## How it works
 
