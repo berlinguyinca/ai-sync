@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import pc from "picocolors";
@@ -96,9 +97,13 @@ function errCode(err: unknown): string {
  * True if `target` exists. Absence (ENOENT/ENOTDIR) is a normal answer; any other
  * failure (EACCES, EIO, ...) means we cannot tell, so it throws SyncError.
  */
-async function pathExists(target: string, what: string): Promise<boolean> {
+async function pathExists(
+	target: string,
+	what: string,
+	mode: number = fsConstants.F_OK,
+): Promise<boolean> {
 	try {
-		await fs.access(target);
+		await fs.access(target, mode);
 		return true;
 	} catch (err) {
 		if (isNotFound(err)) return false;
@@ -106,11 +111,16 @@ async function pathExists(target: string, what: string): Promise<boolean> {
 	}
 }
 
-/** Reads a local file for push; failures throw SyncError naming the path (never contents). */
-async function readLocalFile(srcPath: string): Promise<string> {
+/**
+ * Reads a local file for push. Returns null when the file vanished between scan and read
+ * (absent is fine: it was deleted concurrently, so there is nothing to push). Any other
+ * failure throws SyncError naming the path (never contents).
+ */
+export async function readLocalFile(srcPath: string): Promise<string | null> {
 	try {
 		return await fs.readFile(srcPath, "utf-8");
 	} catch (err) {
+		if (isNotFound(err)) return null;
 		throw new SyncError(`push: cannot read ${srcPath} (${errCode(err)})`, { cause: err });
 	}
 }
@@ -257,10 +267,9 @@ function getRepoSubdir(syncRepoDir: string, envId: string, version: 1 | 2): stri
 async function syncSharedDirectory(syncRepoDir: string): Promise<string[]> {
 	const sharedDir = path.join(syncRepoDir, "shared");
 	const changedFiles: string[] = [];
-	try {
-		await fs.access(sharedDir);
-	} catch {
-		return changedFiles; // shared/ doesn't exist yet
+	// Absent is fine: shared/ doesn't exist yet. Unreadable/inaccessible throws SyncError.
+	if (!(await pathExists(sharedDir, "shared dir", fsConstants.R_OK | fsConstants.X_OK))) {
+		return changedFiles;
 	}
 	// Use scanDirectory from scanner.ts to get all files under shared/
 	const sharedFiles = await scanDirectory(sharedDir);
@@ -397,6 +406,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 						continue;
 					}
 					let content = await readLocalFile(srcPath);
+					if (content === null) continue; // vanished since scan
 					if (needsPathRewrite(relativePath, env)) {
 						verboseLog(options, `Rewriting paths in ${relativePath}`);
 						try {
@@ -436,7 +446,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 							planned.push({ path: `${env.id}/${repoFile}`, type: "deleted" });
 							continue;
 						}
-						await fs.rm(path.join(repoSubdir, repoFile));
+						await fs.rm(path.join(repoSubdir, repoFile), { force: true });
 					}
 				}
 
@@ -460,6 +470,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 			const srcPath = path.join(claudeDir, relativePath);
 			const destPath = path.join(syncRepoDir, relativePath);
 			let content = await readLocalFile(srcPath);
+			if (content === null) continue; // vanished since scan
 			if (path.basename(relativePath) === "settings.json") {
 				verboseLog(options, "Rewriting paths in settings.json");
 				content = rewritePathsForRepo(content, homeDir);
@@ -482,7 +493,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				continue;
 			}
 			verboseLog(options, `Removing deleted file: ${repoFile}`);
-			await fs.rm(path.join(syncRepoDir, repoFile));
+			await fs.rm(path.join(syncRepoDir, repoFile), { force: true });
 		}
 	}
 

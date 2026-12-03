@@ -5,7 +5,7 @@ import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handlePush } from "../../src/cli/commands/push.js";
 import { ClaudeEnvironment } from "../../src/core/environment.js";
-import { SyncError, syncPush } from "../../src/core/sync-engine.js";
+import { readLocalFile, SyncError, syncPush } from "../../src/core/sync-engine.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
 
 /** Claude environment rooted in the fixture HOME instead of the process HOME. */
@@ -96,6 +96,42 @@ describe("syncPush error handling", () => {
 		},
 	);
 
+	it.skipIf(isRoot)(
+		"rejects with SyncError when the config dir exists but is inaccessible",
+		async () => {
+			await write(path.join(claudeDir, "CLAUDE.md"), "hello\n");
+			await fs.chmod(fx.home, 0o000);
+			try {
+				const err = await syncPush(opts()).then(
+					() => undefined,
+					(e: unknown) => e,
+				);
+				expect(err).toBeInstanceOf(SyncError);
+				expect((err as SyncError).message).toContain(".claude");
+			} finally {
+				await fs.chmod(fx.home, 0o755);
+			}
+		},
+	);
+
+	it.skipIf(isRoot)("rejects with SyncError when shared/ is inaccessible", async () => {
+		const shared = path.join(fx.repoDir, "shared");
+		await write(path.join(shared, "frag.md"), SECRET);
+		await write(path.join(claudeDir, "CLAUDE.md"), "hello\n"); // dirty repo so push reaches staging
+		await fs.chmod(shared, 0o000);
+		try {
+			const err = await syncPush(opts()).then(
+				() => undefined,
+				(e: unknown) => e,
+			);
+			expect(err).toBeInstanceOf(SyncError);
+			expect((err as SyncError).message).toContain("shared");
+			expect((err as SyncError).message).not.toContain(SECRET);
+		} finally {
+			await fs.chmod(shared, 0o755);
+		}
+	});
+
 	it("pushes normally when the config dir is absent (ENOENT)", async () => {
 		await fs.rm(claudeDir, { recursive: true, force: true });
 		const result = await syncPush(opts());
@@ -139,6 +175,29 @@ describe("handlePush exit code", () => {
 		} finally {
 			await fs.chmod(locked, 0o755);
 			await fs.rm(path.join(home, ".claude"), { recursive: true, force: true });
+		}
+	});
+});
+
+describe("readLocalFile", () => {
+	it("returns null when the file vanished (ENOENT)", async () => {
+		expect(await readLocalFile(path.join(fx.home, "gone.md"))).toBeNull();
+	});
+
+	it("returns the content of a readable file", async () => {
+		const f = path.join(fx.home, "a.md");
+		await write(f, "abc\n");
+		expect(await readLocalFile(f)).toBe("abc\n");
+	});
+
+	it.skipIf(isRoot)("throws SyncError for non-ENOENT failures", async () => {
+		const f = path.join(fx.home, "b.md");
+		await write(f, SECRET);
+		await fs.chmod(f, 0o000);
+		try {
+			await expect(readLocalFile(f)).rejects.toBeInstanceOf(SyncError);
+		} finally {
+			await fs.chmod(f, 0o644);
 		}
 	});
 });
