@@ -17,6 +17,7 @@ import {
 	scrubUrl,
 } from "./mcp-scrub.js";
 import { EnvName, type HarnessId, McpServer } from "./schema.js";
+import { slugify } from "./slug.js";
 
 /**
  * Import of MCP servers from Claude, Codex, OpenCode and Pi into one de-duplicated list
@@ -78,10 +79,7 @@ function toRepo(value: string, home: string): string {
 }
 
 function slugOf(name: string): string {
-	const slug = name
-		.toLowerCase()
-		.replace(/[^a-z0-9._-]+/g, "-")
-		.replace(/^[^a-z0-9]+|-+$/g, "");
+	const slug = slugify(name);
 	if (slug !== "") return slug;
 	return `server-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
 }

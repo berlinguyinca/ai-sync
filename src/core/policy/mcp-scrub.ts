@@ -237,7 +237,10 @@ export function scrubUrl(raw: string, ctx: SecretCtx): string | null {
 function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	let out = text.replace(URL_RE, (m) => scrubUrl(m, ctx) ?? placeholder(ctx, "url", "url"));
 	out = out.replace(BEARER_RE, (m, scheme: string, ws: string, tok: string) =>
-		refName(tok) !== null || (refsIn(tok).length > 0 && !refsHideSecret(tok, true))
+		safeRef(tok) ||
+		(refsIn(tok).length > 0 &&
+			!refsHideSecret(tok, true) &&
+			refsIn(tok).every((n) => /^[A-Z_][A-Z0-9_]*$/.test(n)))
 			? m
 			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
 	);

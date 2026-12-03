@@ -239,3 +239,15 @@ describe("issue #446 round 5: non-env reference names under sensitive keys", () 
 		expect(performance.now() - t0).toBeLessThan(1000);
 	});
 });
+
+describe("issue #455: free-text Bearer keeps only upper-case env refs", () => {
+	it("scrubs a lower-case reference", () => {
+		expect(cmd("curl -H 'Bearer ${my_token}'")).not.toContain("my_token");
+	});
+	it("scrubs a mixed-prefix reference", () => {
+		expect(cmd("x Bearer $HOME_x")).not.toContain("HOME_x");
+	});
+	it("keeps an upper-case reference", () => {
+		expect(cmd("x Bearer ${API_TOKEN}")).toContain("${API_TOKEN}");
+	});
+});

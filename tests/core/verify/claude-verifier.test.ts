@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeEnvironment, CodexEnvironment } from "../../../src/core/environment.js";
+import { extractScripts } from "../../../src/core/verify/claude.js";
 import { verifyEnvironment } from "../../../src/core/verify/index.js";
 import { MAX_ISSUES } from "../../../src/core/verify/types.js";
 
@@ -328,5 +329,45 @@ describe("generic verifier", () => {
 		expect(r.env).toBe("codex");
 		expect(r.errors).toEqual([{ path: "automations/bad.json", problem: "invalid JSON" }]);
 		expect(r.checked).toEqual({ files: 3 });
+	});
+});
+
+describe("issue #452: extractScripts runs in linear time", () => {
+	const shapes: Array<[string, string]> = [
+		["comma run", `/home/u/x${",".repeat(100_000)}!`],
+		["comma-colon-backslash run", `/home/u/x${",:\\".repeat(33_000)}!`],
+		["unclosed config-dir default", "${CLAUDE_CONFIG_DIR:-".repeat(5_000)],
+	];
+	for (const [name, command] of shapes) {
+		it(`handles a ${name} in under 1s`, () => {
+			const t0 = performance.now();
+			extractScripts(command, "/home/u", "/home/u/.claude");
+			expect(performance.now() - t0).toBeLessThan(1000);
+		});
+	}
+});
+
+describe("issue #455: extractScripts many-matches shapes stay linear", () => {
+	for (const [name, sep] of [
+		["space-separated", " "],
+		["semicolon-separated", ";"],
+	] as const) {
+		it(`handles 50k ${name} matches in under 1s`, () => {
+			const t0 = performance.now();
+			const refs = extractScripts(`${sep}/home/u/a`.repeat(50_000), "/home/u", "/home/u/.claude");
+			expect(performance.now() - t0).toBeLessThan(1000);
+			expect(refs).toHaveLength(50_000);
+		});
+	}
+	it("still reports viaShell from the previous token", () => {
+		expect(extractScripts("bash /home/u/a.sh", "/home/u", "/home/u/.claude")[0]?.viaShell).toBe(
+			true,
+		);
+		expect(extractScripts("node /home/u/a.js", "/home/u", "/home/u/.claude")[0]?.viaShell).toBe(
+			false,
+		);
+		expect(
+			extractScripts("/usr/bin/zsh\t/home/u/a.sh", "/home/u", "/home/u/.claude")[0]?.viaShell,
+		).toBe(true);
 	});
 });

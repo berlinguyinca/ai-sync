@@ -1,9 +1,15 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getSyncRepoDir } from "../../platform/paths.js";
+import { trimEndChars } from "../strings/trim-end.js";
 
 export const FABRIC_URL_ENV = "AI_SYNC_FABRIC_URL";
 export const FABRIC_TOKEN_ENV = "AI_SYNC_FABRIC_TOKEN";
+
+/** Strips trailing `/` characters in linear time. */
+export function trimTrailingSlashes(s: string): string {
+	return trimEndChars(s, "/");
+}
 
 /**
  * Validates a fabric endpoint URL: http(s) only, no embedded credentials.
@@ -25,7 +31,7 @@ export function parseFabricUrl(raw: unknown): string {
 	if (u.username || u.password) {
 		throw new Error("fabric url must not contain credentials; use AI_SYNC_FABRIC_TOKEN");
 	}
-	return u.toString().replace(/\/+$/, "");
+	return trimTrailingSlashes(u.toString());
 }
 
 /**
