@@ -170,6 +170,15 @@ policy/
   harness's MCP config. A server that cannot run in a harness (transport it
   doesn't support) is reported as `unsupported` by the check, never silently
   dropped. Secret values are referenced by name (see "Secrets").
+  - **Import:** `importMcp(home)` reads `~/.claude.json` `mcpServers`,
+    Codex `[mcp_servers.*]`, OpenCode `mcp` and Pi `~/.pi/agent/mcp.json`.
+    Servers with the same transport and command/args or URL collapse into one
+    (env names unioned); the same name with a different definition is a
+    `conflict` and the first one wins. Inline env, header, URL-credential and
+    secret-looking CLI-arg values are never stored: they are listed in
+    `inlineSecrets` (server, key, source file) and secret CLI args become a
+    `${MCP_<SERVER>_<KEY>}` placeholder with that name added to `env`. Headers
+    and other fields with no abstract equivalent are listed in `unmapped`.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and
   ucd-hpc is missing from OpenCode. The builder picks the exposure mechanism
