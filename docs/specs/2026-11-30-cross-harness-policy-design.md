@@ -202,7 +202,29 @@ policy/
     value (treated as an env name) are also not detected. Repeated
     credential flags get `_2`, `_3` suffixed placeholders. An env entry that
     only references another variable (`API_KEY: ${OTHER}`) is listed in
-    `unmapped`. Env references are read from scrubbed text only. Review
+    `unmapped`. Env references are read from scrubbed text only. Also
+    scrubbed (fail closed): quoted flag names (`'--token' 'x'`, `--token"x"`),
+    ANSI-C values (`--api-key=$'x'`), Windows switches `/password:x` and
+    `/password=x`, a literal glued to a reference (`${A}<token-like text>`; whitespace-free values only),
+    a value after a credential flag whose reference name is not an upper-case
+    env name (`--token $HOME_secret`), and unquoted nested JSON under a
+    sensitive key in free text (the whole balanced `{...}`/`[...]` span is
+    replaced; an unbalanced span is replaced to the end of the text, which
+    over-scrubs but fails closed). Matching starts only at the beginning of a
+    backslash run (any length), so scrub time stays linear. Remaining known
+    limits: Windows `/password x` (space-separated), a `}`/`]` inside a string
+    value of such unquoted nested JSON ends the replaced span early, and a flag
+    name split by quotes (`--tok'en' x`), `--token= value` (space after `=`), `{"token":${HOME_x}}` in free text (a `${` value is skipped
+    by the JSON scan), a Windows switch value starting with `/`
+    (`/token:/x`, exempt as a Unix path), a reference-plus-literal value under a
+    sensitive JSON key in free text (`"password":${A}literal`), and a URL glued to
+    a preceding digit or letter (`2https://user:pw@host`, not matched as a URL). Name collisions are checked before de-duplication:
+    the first definition seen under a server name (even one merged into a
+    differently named server) is compared with every later definition of that
+    name, and a different one is reported in `conflicts` and dropped. Deferred
+    (not yet handled): env handling of `under()` with an injected home, the
+    `strings2` helper rename, OpenCode JSONC parsing and `projects.*.mcpServers`
+    import. Review
     `policy/import-report.json` and `mcp.yaml` before committing.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and
