@@ -2,9 +2,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleInit, registerInitCommand } from "../../src/cli/commands/init.js";
+import { gitClient } from "../../src/git/client.js";
 import { isGitRepo } from "../../src/git/repo.js";
 
 /**
@@ -80,7 +80,7 @@ describe("init command (integration)", () => {
 		const syncRepoDir = path.join(tmpDir, "sync-repo");
 		await handleInit({ repoPath: syncRepoDir, claudeDir });
 
-		const git = simpleGit(syncRepoDir);
+		const git = gitClient(syncRepoDir);
 		const log = await git.log();
 
 		// The log lists commits newest-first; the first commit is the last in the array
@@ -177,7 +177,7 @@ describe("init command (integration)", () => {
 		const syncRepoDir = path.join(tmpDir, "sync-repo");
 		await handleInit({ repoPath: syncRepoDir, claudeDir });
 
-		const git = simpleGit(syncRepoDir);
+		const git = gitClient(syncRepoDir);
 		const log = await git.log();
 		const commits = log.all;
 

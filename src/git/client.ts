@@ -6,7 +6,14 @@ import { type SimpleGit, simpleGit } from "simple-git";
  * simple-git 4.x strips every `GIT_*` variable from the child environment unless it
  * is named here (hardening against GHSA-hffm-xvc3-vprc and related advisories).
  * These come from the user's own shell, never from repo or network content, and are
- * needed for identity, ssh transport and hermetic configuration to keep working.
+ * needed for identity, ssh transport, TLS trust and hermetic configuration to keep working.
+ *
+ * SECURITY: values here must come only from the user's own process environment. Nothing
+ * derived from repo or network content may ever be forwarded through `.env()`, because
+ * listed variables also bypass simple-git's unsafe-variable checks.
+ *
+ * Deliberately NOT listed (dropped on upgrade to 4.x): GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n /
+ * GIT_CONFIG_VALUE_n, GIT_EXEC_PATH, GIT_TRACE*, GIT_DIR, GIT_WORK_TREE.
  */
 export const ALLOWED_GIT_ENV: readonly string[] = [
 	"GIT_AUTHOR_NAME",
@@ -19,6 +26,8 @@ export const ALLOWED_GIT_ENV: readonly string[] = [
 	"GIT_CONFIG_NOSYSTEM",
 	"GIT_SSH",
 	"GIT_SSH_COMMAND",
+	"GIT_SSL_CAINFO",
+	"GIT_SSL_CAPATH",
 	"GIT_ASKPASS",
 	"GIT_TERMINAL_PROMPT",
 ];

@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	handleFabricJoin,
@@ -11,6 +10,7 @@ import {
 	renderFabricStatus,
 	validateRepoUrl,
 } from "../../src/cli/commands/fabric.js";
+import { gitClient } from "../../src/git/client.js";
 import { json, sampleHost, startServer, type TestServer } from "../core/fabric/helpers.js";
 
 const HOUR = 3600 * 1000;
@@ -193,8 +193,8 @@ describe("fabric commands", () => {
 			const work = path.join(tmp, "work");
 			bare = path.join(tmp, "remote.git");
 			await fsp.mkdir(work);
-			const git = simpleGit(work);
-			await git.init(["--initial-branch=main"]);
+			const git = gitClient(work);
+			await git.init();
 			await git.addConfig("user.email", "t@t.t");
 			await git.addConfig("user.name", "T");
 			await fsp.writeFile(path.join(work, "CLAUDE.md"), "# shared\n");
@@ -239,8 +239,8 @@ describe("fabric commands", () => {
 		it("refuses when an existing sync repo has a different remote", async () => {
 			const env = await sharedConfig();
 			await fsp.mkdir(syncDir);
-			const git = simpleGit(syncDir);
-			await git.init(["--initial-branch=main"]);
+			const git = gitClient(syncDir);
+			await git.init();
 			await git.addRemote("origin", "https://example.com/other/repo.git");
 			await handleFabricJoin({ env, syncRepoDir: syncDir, yes: true });
 			const err = errs.join("\n");

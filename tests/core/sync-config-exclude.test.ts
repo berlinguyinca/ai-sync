@@ -1,7 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { classifyDriftForEnv } from "../../src/core/drift.js";
 import { makeAllowlistFn, makeDefaultAllowlistFn } from "../../src/core/env-helpers.js";
@@ -9,6 +8,7 @@ import { ClaudeEnvironment } from "../../src/core/environment.js";
 import { getLinkableTargets } from "../../src/core/linker.js";
 import { loadSyncConfig, SyncConfigSchema } from "../../src/core/sync-config.js";
 import { syncPull, syncPush, syncStatus } from "../../src/core/sync-engine.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 class TestClaudeEnvironment extends ClaudeEnvironment {
@@ -164,18 +164,18 @@ async function makeFixture(): Promise<Fixture> {
 	const homeDir = path.join(baseDir, "home");
 	const configDir = path.join(homeDir, ".claude");
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+	await gitClient(bareDir).init(["--bare"]);
 	await fs.mkdir(repoDir, { recursive: true });
 	await initRepo(repoDir);
-	await simpleGit(repoDir).addConfig("user.email", "t@t.com");
-	await simpleGit(repoDir).addConfig("user.name", "T");
+	await gitClient(repoDir).addConfig("user.email", "t@t.com");
+	await gitClient(repoDir).addConfig("user.name", "T");
 	await addRemote(repoDir, "origin", bareDir);
 	await write(path.join(repoDir, ".gitkeep"), "");
 	await write(path.join(repoDir, ".sync-version"), "2");
 	await addFiles(repoDir, [".gitkeep", ".sync-version"]);
 	await commitFiles(repoDir, "initial");
-	await simpleGit(repoDir).push("origin", "main");
-	await simpleGit(repoDir).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(repoDir).push("origin", "main");
+	await gitClient(repoDir).branch(["--set-upstream-to=origin/main", "main"]);
 	return { bareDir, repoDir, homeDir, configDir, env: new TestClaudeEnvironment(configDir) };
 }
 
@@ -185,8 +185,8 @@ async function pushFromOtherMachine(
 ): Promise<void> {
 	const other = path.join(baseDir, "other-clone");
 	await fs.rm(other, { recursive: true, force: true });
-	await simpleGit().clone(fx.bareDir, other);
-	const git = simpleGit(other);
+	await gitClient().clone(fx.bareDir, other);
+	const git = gitClient(other);
 	await git.addConfig("user.email", "o@o.com");
 	await git.addConfig("user.name", "O");
 	for (const [rel, content] of Object.entries(changes.write ?? {})) {
@@ -219,7 +219,7 @@ describe("exclude end to end (v2 repo)", () => {
 		expect(await exists(path.join(fx.repoDir, "claude/CLAUDE.md"))).toBe(true);
 		expect(await exists(path.join(fx.repoDir, "claude/skills/autospec-run"))).toBe(false);
 		expect(await exists(path.join(fx.repoDir, "claude/skills/autospec"))).toBe(false);
-		const tracked = await simpleGit(fx.repoDir).raw(["ls-files"]);
+		const tracked = await gitClient(fx.repoDir).raw(["ls-files"]);
 		expect(tracked).not.toContain("autospec");
 	});
 

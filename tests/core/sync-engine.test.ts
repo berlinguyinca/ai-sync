@@ -1,11 +1,11 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Environment } from "../../src/core/environment.js";
 import type { SyncOptions } from "../../src/core/sync-engine.js";
 import { syncPull, syncPush, syncStatus } from "../../src/core/sync-engine.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 /**
@@ -21,22 +21,22 @@ async function createTestEnv(baseDir: string) {
 
 	// Create bare remote repo
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+	await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	// Create sync repo with remote
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);
-	await simpleGit(syncRepoDir).addConfig("user.email", "test@test.com");
-	await simpleGit(syncRepoDir).addConfig("user.name", "Test");
+	await gitClient(syncRepoDir).addConfig("user.email", "test@test.com");
+	await gitClient(syncRepoDir).addConfig("user.name", "Test");
 	await addRemote(syncRepoDir, "origin", bareDir);
 
 	// Create an initial commit and push so main branch exists on remote
 	await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 	await addFiles(syncRepoDir, [".gitkeep"]);
 	await commitFiles(syncRepoDir, "initial commit");
-	await simpleGit(syncRepoDir).push("origin", "main");
+	await gitClient(syncRepoDir).push("origin", "main");
 	// Set upstream tracking
-	await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 	// Create claudeDir with allowlisted files
 	await fs.mkdir(claudeDir, { recursive: true });
@@ -102,13 +102,13 @@ async function createV2TestEnv(baseDir: string) {
 
 	// Create bare remote repo
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+	await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	// Create sync repo with remote
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);
-	await simpleGit(syncRepoDir).addConfig("user.email", "test@test.com");
-	await simpleGit(syncRepoDir).addConfig("user.name", "Test");
+	await gitClient(syncRepoDir).addConfig("user.email", "test@test.com");
+	await gitClient(syncRepoDir).addConfig("user.name", "Test");
 	await addRemote(syncRepoDir, "origin", bareDir);
 
 	// Write .sync-version = 2
@@ -118,8 +118,8 @@ async function createV2TestEnv(baseDir: string) {
 	await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 	await addFiles(syncRepoDir, [".gitkeep", ".sync-version"]);
 	await commitFiles(syncRepoDir, "initial commit");
-	await simpleGit(syncRepoDir).push("origin", "main");
-	await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(syncRepoDir).push("origin", "main");
+	await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 	// Create claude config dir with files
 	await fs.mkdir(claudeConfigDir, { recursive: true });
@@ -288,8 +288,8 @@ describe("core/sync-engine", () => {
 			const newContent = "# Updated everywhere";
 			await fs.writeFile(path.join(claudeDir, "CLAUDE.md"), newContent);
 			await fs.writeFile(path.join(syncRepoDir, "CLAUDE.md"), newContent);
-			await simpleGit(syncRepoDir).add("CLAUDE.md");
-			await simpleGit(syncRepoDir).commit("direct commit");
+			await gitClient(syncRepoDir).add("CLAUDE.md");
+			await gitClient(syncRepoDir).commit("direct commit");
 
 			// syncPush copies local files (same content), isClean() is true, but ahead > 0
 			const result = await syncPush(options);
@@ -303,8 +303,8 @@ describe("core/sync-engine", () => {
 			const noRemoteDir = path.join(tmpDir, "no-remote-repo");
 			await fs.mkdir(noRemoteDir, { recursive: true });
 			await initRepo(noRemoteDir);
-			await simpleGit(noRemoteDir).addConfig("user.email", "test@test.com");
-			await simpleGit(noRemoteDir).addConfig("user.name", "Test");
+			await gitClient(noRemoteDir).addConfig("user.email", "test@test.com");
+			await gitClient(noRemoteDir).addConfig("user.name", "Test");
 			// Initial commit so repo is valid
 			await fs.writeFile(path.join(noRemoteDir, ".gitkeep"), "");
 			await addFiles(noRemoteDir, [".gitkeep"]);
@@ -330,13 +330,13 @@ describe("core/sync-engine", () => {
 			// Clone, modify, and push from another location
 			const cloneDir = path.join(tmpDir, "clone-for-ahead");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "extra.md"), "extra");
-			await simpleGit(cloneDir).add("extra.md");
-			await simpleGit(cloneDir).commit("add extra from clone");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).add("extra.md");
+			await gitClient(cloneDir).commit("add extra from clone");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Now syncPush should detect remote is ahead and throw
 			// Need to add a local change so push is attempted
@@ -428,13 +428,13 @@ describe("core/sync-engine", () => {
 			// Simulate deletion on another machine: clone, delete, push
 			const cloneDir = path.join(tmpDir, "clone-for-delete");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.rm(path.join(cloneDir, "agents", "default.md"));
-			await simpleGit(cloneDir).add("agents/default.md");
-			await simpleGit(cloneDir).commit("delete agent config");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).add("agents/default.md");
+			await gitClient(cloneDir).commit("delete agent config");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Pull should remove the deleted file locally
 			const result = await syncPull(options);
@@ -478,13 +478,13 @@ describe("core/sync-engine", () => {
 			// Simulate a change on another machine
 			const cloneDir = path.join(tmpDir, "clone-for-modify");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "CLAUDE.md"), "# Modified remotely");
-			await simpleGit(cloneDir).add("CLAUDE.md");
-			await simpleGit(cloneDir).commit("modify CLAUDE.md");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).add("CLAUDE.md");
+			await gitClient(cloneDir).commit("modify CLAUDE.md");
+			await gitClient(cloneDir).push("origin", "main");
 
 			const result = await syncPull(options);
 
@@ -517,13 +517,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote change: clone, modify, push
 			const cloneDir = path.join(tmpDir, "clone-for-merge");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "CLAUDE.md"), "# Remote version");
 			await addFiles(cloneDir, ["CLAUDE.md"]);
 			await commitFiles(cloneDir, "remote change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Modify the same file locally
 			await fs.writeFile(path.join(claudeDir, "CLAUDE.md"), "# Local version");
@@ -547,13 +547,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote change
 			const cloneDir = path.join(tmpDir, "clone-for-apply");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "CLAUDE.md"), "# Updated remotely");
 			await addFiles(cloneDir, ["CLAUDE.md"]);
 			await commitFiles(cloneDir, "remote update");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Pull without local modifications — should apply remote
 			const result = await syncPull(options);
@@ -590,13 +590,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote change
 			const cloneDir = path.join(tmpDir, "clone-for-force");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "CLAUDE.md"), "# Force remote");
 			await addFiles(cloneDir, ["CLAUDE.md"]);
 			await commitFiles(cloneDir, "force change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Modify locally
 			await fs.writeFile(path.join(claudeDir, "CLAUDE.md"), "# My local edit");
@@ -688,13 +688,13 @@ describe("core/sync-engine", () => {
 			// Push from a clone to create "behind" state
 			const cloneDir = path.join(tmpDir, "clone-for-status");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "extra.md"), "extra");
-			await simpleGit(cloneDir).add("extra.md");
-			await simpleGit(cloneDir).commit("add extra");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).add("extra.md");
+			await gitClient(cloneDir).commit("add extra");
+			await gitClient(cloneDir).push("origin", "main");
 
 			const status = await syncStatus(options);
 
@@ -723,8 +723,8 @@ describe("core/sync-engine", () => {
 			const noRemoteDir = path.join(tmpDir, "no-remote-status");
 			await fs.mkdir(noRemoteDir, { recursive: true });
 			await initRepo(noRemoteDir);
-			await simpleGit(noRemoteDir).addConfig("user.email", "test@test.com");
-			await simpleGit(noRemoteDir).addConfig("user.name", "Test");
+			await gitClient(noRemoteDir).addConfig("user.email", "test@test.com");
+			await gitClient(noRemoteDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(noRemoteDir, ".gitkeep"), "");
 			await addFiles(noRemoteDir, [".gitkeep"]);
 			await commitFiles(noRemoteDir, "initial");
@@ -843,7 +843,7 @@ describe("core/sync-engine", () => {
 			await syncPush({ ...options, dryRun: true });
 
 			// The sync repo should be clean after dry-run reverts
-			const git = simpleGit(syncRepoDir);
+			const git = gitClient(syncRepoDir);
 			const status = await git.status();
 			expect(status.isClean()).toBe(true);
 		});
@@ -874,13 +874,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote change
 			const cloneDir = path.join(tmpDir, "clone-for-dry-pull");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "claude", "CLAUDE.md"), "# Remote dry-run change");
 			await addFiles(cloneDir, ["claude/CLAUDE.md"]);
 			await commitFiles(cloneDir, "remote dry-run change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Save current local content
 			const localBefore = await fs.readFile(path.join(claudeConfigDir, "CLAUDE.md"), "utf-8");
@@ -923,8 +923,8 @@ describe("core/sync-engine", () => {
 			const noRemoteDir = path.join(tmpDir, "no-remote-pull");
 			await fs.mkdir(noRemoteDir, { recursive: true });
 			await initRepo(noRemoteDir);
-			await simpleGit(noRemoteDir).addConfig("user.email", "test@test.com");
-			await simpleGit(noRemoteDir).addConfig("user.name", "Test");
+			await gitClient(noRemoteDir).addConfig("user.email", "test@test.com");
+			await gitClient(noRemoteDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(noRemoteDir, ".gitkeep"), "");
 			await addFiles(noRemoteDir, [".gitkeep"]);
 			await commitFiles(noRemoteDir, "initial");
@@ -1199,13 +1199,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote change: clone, modify claude/CLAUDE.md, push
 			const cloneDir = path.join(tmpDir, "clone-v2-conflict");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "claude", "CLAUDE.md"), "# Remote V2 version");
 			await addFiles(cloneDir, ["claude/CLAUDE.md"]);
 			await commitFiles(cloneDir, "remote v2 change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Modify the same file locally
 			await fs.writeFile(path.join(claudeConfigDir, "CLAUDE.md"), "# Local V2 version");
@@ -1234,13 +1234,13 @@ describe("core/sync-engine", () => {
 
 			const cloneDir = path.join(tmpDir, "clone-v2-merge-off");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "claude", "CLAUDE.md"), "# Remote off");
 			await addFiles(cloneDir, ["claude/CLAUDE.md"]);
 			await commitFiles(cloneDir, "remote off");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			await fs.writeFile(path.join(claudeConfigDir, "CLAUDE.md"), "# Local off");
 
@@ -1281,13 +1281,13 @@ describe("core/sync-engine", () => {
 
 			const cloneDir = path.join(tmpDir, "clone-v2-merge-on");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "claude", "CLAUDE.md"), "# Remote on");
 			await addFiles(cloneDir, ["claude/CLAUDE.md"]);
 			await commitFiles(cloneDir, "remote on");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			await fs.writeFile(path.join(claudeConfigDir, "CLAUDE.md"), "# Local on");
 
@@ -1326,13 +1326,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote change
 			const cloneDir = path.join(tmpDir, "clone-v2-force");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "claude", "CLAUDE.md"), "# Force Remote V2");
 			await addFiles(cloneDir, ["claude/CLAUDE.md"]);
 			await commitFiles(cloneDir, "force remote v2 change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Modify locally
 			await fs.writeFile(path.join(claudeConfigDir, "CLAUDE.md"), "# Local stays?");
@@ -1367,13 +1367,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote deletion
 			const cloneDir = path.join(tmpDir, "clone-v2-delete");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.rm(path.join(cloneDir, "claude", "commands", "test.md"));
-			await simpleGit(cloneDir).add("claude/commands/test.md");
-			await simpleGit(cloneDir).commit("delete command");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).add("claude/commands/test.md");
+			await gitClient(cloneDir).commit("delete command");
+			await gitClient(cloneDir).push("origin", "main");
 
 			const result = await syncPull(options);
 
@@ -1394,13 +1394,13 @@ describe("core/sync-engine", () => {
 			// Simulate remote change
 			const cloneDir = path.join(tmpDir, "clone-v2-dryrun");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "claude", "CLAUDE.md"), "# Dry run remote");
 			await addFiles(cloneDir, ["claude/CLAUDE.md"]);
 			await commitFiles(cloneDir, "dry run remote change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			const localBefore = await fs.readFile(path.join(claudeConfigDir, "CLAUDE.md"), "utf-8");
 
@@ -1507,13 +1507,13 @@ describe("core/sync-engine", () => {
 			// Remote change
 			const cloneDir = path.join(tmpDir, "clone-conflict-both");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "CLAUDE.md"), "# Remote conflict version");
 			await addFiles(cloneDir, ["CLAUDE.md"]);
 			await commitFiles(cloneDir, "remote conflict change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Local change
 			await fs.writeFile(path.join(claudeDir, "CLAUDE.md"), "# Local conflict version");
@@ -1543,13 +1543,13 @@ describe("core/sync-engine", () => {
 			// Remote deletion
 			const cloneDir = path.join(tmpDir, "clone-del-conflict");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.rm(path.join(cloneDir, "agents", "default.md"));
-			await simpleGit(cloneDir).add("agents/default.md");
-			await simpleGit(cloneDir).commit("delete agent");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).add("agents/default.md");
+			await gitClient(cloneDir).commit("delete agent");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Modify the same file locally
 			await fs.writeFile(path.join(claudeDir, "agents", "default.md"), "modified locally");
@@ -1576,13 +1576,13 @@ describe("core/sync-engine", () => {
 			// Remote deletion
 			const cloneDir = path.join(tmpDir, "clone-force-del");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.rm(path.join(cloneDir, "agents", "default.md"));
-			await simpleGit(cloneDir).add("agents/default.md");
-			await simpleGit(cloneDir).commit("delete agent force");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).add("agents/default.md");
+			await gitClient(cloneDir).commit("delete agent force");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Modify locally
 			await fs.writeFile(path.join(claudeDir, "agents", "default.md"), "modified");
@@ -1602,13 +1602,13 @@ describe("core/sync-engine", () => {
 			// Remote change
 			const cloneDir = path.join(tmpDir, "clone-verbose-conflict");
 			await fs.mkdir(cloneDir, { recursive: true });
-			await simpleGit(cloneDir).clone(bareDir, ".");
-			await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-			await simpleGit(cloneDir).addConfig("user.name", "Test");
+			await gitClient(cloneDir).clone(bareDir, ".");
+			await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+			await gitClient(cloneDir).addConfig("user.name", "Test");
 			await fs.writeFile(path.join(cloneDir, "CLAUDE.md"), "# Remote verbose conflict");
 			await addFiles(cloneDir, ["CLAUDE.md"]);
 			await commitFiles(cloneDir, "verbose conflict change");
-			await simpleGit(cloneDir).push("origin", "main");
+			await gitClient(cloneDir).push("origin", "main");
 
 			// Local change
 			await fs.writeFile(path.join(claudeDir, "CLAUDE.md"), "# Local verbose conflict");

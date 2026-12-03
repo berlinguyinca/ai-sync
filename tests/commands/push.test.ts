@@ -2,9 +2,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handlePush, registerPushCommand } from "../../src/cli/commands/push.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 /**
@@ -20,22 +20,22 @@ async function createTestEnv(baseDir: string) {
 
 	// Create bare remote repo
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+	await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	// Create sync repo with remote
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);
-	await simpleGit(syncRepoDir).addConfig("user.email", "test@test.com");
-	await simpleGit(syncRepoDir).addConfig("user.name", "Test");
+	await gitClient(syncRepoDir).addConfig("user.email", "test@test.com");
+	await gitClient(syncRepoDir).addConfig("user.name", "Test");
 	await addRemote(syncRepoDir, "origin", bareDir);
 
 	// Create an initial commit and push so main branch exists on remote
 	await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 	await addFiles(syncRepoDir, [".gitkeep"]);
 	await commitFiles(syncRepoDir, "initial commit");
-	await simpleGit(syncRepoDir).push("origin", "main");
+	await gitClient(syncRepoDir).push("origin", "main");
 	// Set upstream tracking
-	await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 	// Create claudeDir with allowlisted files
 	await fs.mkdir(claudeDir, { recursive: true });
@@ -98,8 +98,8 @@ describe("push command (integration)", () => {
 		const noRemoteDir = path.join(tmpDir, "no-remote-repo");
 		await fs.mkdir(noRemoteDir, { recursive: true });
 		await initRepo(noRemoteDir);
-		await simpleGit(noRemoteDir).addConfig("user.email", "test@test.com");
-		await simpleGit(noRemoteDir).addConfig("user.name", "Test");
+		await gitClient(noRemoteDir).addConfig("user.email", "test@test.com");
+		await gitClient(noRemoteDir).addConfig("user.name", "Test");
 		await fs.writeFile(path.join(noRemoteDir, ".gitkeep"), "");
 		await addFiles(noRemoteDir, [".gitkeep"]);
 		await commitFiles(noRemoteDir, "initial");
@@ -248,8 +248,8 @@ describe("push CLI action (integration)", () => {
 		const noRemoteDir = path.join(tmpDir, "no-remote-repo");
 		await fs.mkdir(noRemoteDir, { recursive: true });
 		await initRepo(noRemoteDir);
-		await simpleGit(noRemoteDir).addConfig("user.email", "test@test.com");
-		await simpleGit(noRemoteDir).addConfig("user.name", "Test");
+		await gitClient(noRemoteDir).addConfig("user.email", "test@test.com");
+		await gitClient(noRemoteDir).addConfig("user.name", "Test");
 		await fs.writeFile(path.join(noRemoteDir, ".gitkeep"), "");
 		await addFiles(noRemoteDir, [".gitkeep"]);
 		await commitFiles(noRemoteDir, "initial");

@@ -2,11 +2,11 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeEnvironment } from "../../src/core/environment.js";
 import { GLOBAL_IGNORE_PATTERNS, isPathAllowed, isPathIgnored } from "../../src/core/manifest.js";
 import { syncPush } from "../../src/core/sync-engine.js";
+import { gitClient } from "../../src/git/client.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
 
 const execFileAsync = promisify(execFile);
@@ -50,7 +50,7 @@ async function remotePaths(): Promise<string[]> {
 
 async function setVersion2(): Promise<void> {
 	await write(path.join(fx.repoDir, ".sync-version"), "2\n");
-	const git = simpleGit(fx.repoDir);
+	const git = gitClient(fx.repoDir);
 	await git.add(".sync-version");
 	await git.commit("v2");
 	await git.push("origin", "main");
@@ -58,7 +58,7 @@ async function setVersion2(): Promise<void> {
 
 async function writeSyncConfig(json: string): Promise<void> {
 	await write(path.join(fx.repoDir, "tools", "sync-config.json"), json);
-	const git = simpleGit(fx.repoDir);
+	const git = gitClient(fx.repoDir);
 	await git.add("tools/sync-config.json");
 	await git.commit("config");
 	await git.push("origin", "main");
@@ -134,7 +134,7 @@ describe("syncPush staging", () => {
 	});
 
 	it("untracks committed node_modules with git rm --cached and leaves files on disk", async () => {
-		const git = simpleGit(fx.repoDir);
+		const git = gitClient(fx.repoDir);
 		const tracked = path.join(fx.repoDir, "claude", "skills", "s", "node_modules", "dep", "i.js");
 		const topLevel = path.join(fx.repoDir, "node_modules", "top.js");
 		await write(tracked, "tracked\n");
@@ -162,7 +162,7 @@ describe("syncPush staging", () => {
 	});
 
 	it("untracks node_modules even when nothing else changed", async () => {
-		const git = simpleGit(fx.repoDir);
+		const git = gitClient(fx.repoDir);
 		const file = path.join(fx.repoDir, "claude", "skills", "s", "node_modules", "i.js");
 		await write(file, "keep\n");
 		await git.add("claude/skills/s/node_modules/i.js");
@@ -187,7 +187,7 @@ describe("syncPush staging", () => {
 	});
 
 	it("pushes an earlier local commit even when nothing new is stageable", async () => {
-		const git = simpleGit(fx.repoDir);
+		const git = gitClient(fx.repoDir);
 		await write(path.join(fx.repoDir, "tools", "a.json"), "{}\n");
 		await git.add("tools/a.json");
 		await git.commit("local only");
@@ -203,7 +203,7 @@ describe("syncPush staging", () => {
 describe("syncPush staging, v1 flat repo", () => {
 	it("never stages plugins/ when plugins is false", async () => {
 		await fs.rm(path.join(fx.repoDir, ".sync-version"));
-		const git = simpleGit(fx.repoDir);
+		const git = gitClient(fx.repoDir);
 		await git.add(".sync-version");
 		await git.commit("back to v1");
 		await git.push("origin", "main");

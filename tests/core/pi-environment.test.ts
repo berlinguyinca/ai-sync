@@ -1,7 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeAllowlistFn } from "../../src/core/env-helpers.js";
 import {
@@ -12,6 +11,7 @@ import {
 } from "../../src/core/environment.js";
 import { scanDirectory } from "../../src/core/scanner.js";
 import { syncPull, syncPush } from "../../src/core/sync-engine.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 describe("PiEnvironment", () => {
@@ -182,32 +182,32 @@ describe("PiEnvironment", () => {
 			const syncRepoDir = path.join(tmpDir, "sync-repo");
 			const otherDir = path.join(tmpDir, "other");
 			await fs.mkdir(bareDir, { recursive: true });
-			await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+			await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 			await fs.mkdir(otherDir, { recursive: true });
 			await initRepo(otherDir);
-			await simpleGit(otherDir).addConfig("user.email", "t@t.com");
-			await simpleGit(otherDir).addConfig("user.name", "T");
-			await simpleGit(otherDir).addConfig("commit.gpgsign", "false");
+			await gitClient(otherDir).addConfig("user.email", "t@t.com");
+			await gitClient(otherDir).addConfig("user.name", "T");
+			await gitClient(otherDir).addConfig("commit.gpgsign", "false");
 			await addRemote(otherDir, "origin", bareDir);
 			await fs.writeFile(path.join(otherDir, ".sync-version"), "2");
 			await commitAll(otherDir, "initial");
-			await simpleGit(otherDir).push("origin", "main");
-			await simpleGit(bareDir).raw(["symbolic-ref", "HEAD", "refs/heads/main"]);
-			await simpleGit(tmpDir).clone(bareDir, syncRepoDir);
-			await simpleGit(syncRepoDir).addConfig("user.email", "t@t.com");
-			await simpleGit(syncRepoDir).addConfig("user.name", "T");
+			await gitClient(otherDir).push("origin", "main");
+			await gitClient(bareDir).raw(["symbolic-ref", "HEAD", "refs/heads/main"]);
+			await gitClient(tmpDir).clone(bareDir, syncRepoDir);
+			await gitClient(syncRepoDir).addConfig("user.email", "t@t.com");
+			await gitClient(syncRepoDir).addConfig("user.name", "T");
 			// remote gains a file under skills/outdir/
 			await fs.mkdir(path.join(otherDir, envId, "skills", "outdir"), { recursive: true });
 			await fs.writeFile(path.join(otherDir, envId, "skills", "outdir", "evil"), "EVIL");
 			await commitAll(otherDir, "add evil");
-			await simpleGit(otherDir).push("origin", "main");
+			await gitClient(otherDir).push("origin", "main");
 			const outside = path.join(tmpDir, "outside");
 			await fs.mkdir(outside, { recursive: true });
 			return { syncRepoDir, outside };
 		}
 
 		async function commitAll(dir: string, msg: string): Promise<void> {
-			await simpleGit(dir).add(["-A"]);
+			await gitClient(dir).add(["-A"]);
 			await commitFiles(dir, msg);
 		}
 
@@ -272,19 +272,19 @@ describe("PiEnvironment", () => {
 			const homeDir = path.join(tmpDir, "home");
 			const piDir = path.join(homeDir, ".pi", "agent");
 			await fs.mkdir(bareDir, { recursive: true });
-			await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+			await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 			await fs.mkdir(syncRepoDir, { recursive: true });
 			await initRepo(syncRepoDir);
-			await simpleGit(syncRepoDir).addConfig("user.email", "t@t.com");
-			await simpleGit(syncRepoDir).addConfig("user.name", "T");
-			await simpleGit(syncRepoDir).addConfig("commit.gpgsign", "false");
+			await gitClient(syncRepoDir).addConfig("user.email", "t@t.com");
+			await gitClient(syncRepoDir).addConfig("user.name", "T");
+			await gitClient(syncRepoDir).addConfig("commit.gpgsign", "false");
 			await addRemote(syncRepoDir, "origin", bareDir);
 			await fs.writeFile(path.join(syncRepoDir, ".sync-version"), "2");
 			await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 			await addFiles(syncRepoDir, [".gitkeep", ".sync-version"]);
 			await commitFiles(syncRepoDir, "initial");
-			await simpleGit(syncRepoDir).push("origin", "main");
-			await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+			await gitClient(syncRepoDir).push("origin", "main");
+			await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 			return { syncRepoDir, homeDir, piDir };
 		}
 
@@ -373,19 +373,19 @@ describe("PiEnvironment", () => {
 			const homeDir = path.join(tmpDir, "home");
 			const piDir = path.join(homeDir, ".pi", "agent");
 			await fs.mkdir(bareDir, { recursive: true });
-			await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+			await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 			await fs.mkdir(syncRepoDir, { recursive: true });
 			await initRepo(syncRepoDir);
-			await simpleGit(syncRepoDir).addConfig("user.email", "t@t.com");
-			await simpleGit(syncRepoDir).addConfig("user.name", "T");
-			await simpleGit(syncRepoDir).addConfig("commit.gpgsign", "false");
+			await gitClient(syncRepoDir).addConfig("user.email", "t@t.com");
+			await gitClient(syncRepoDir).addConfig("user.name", "T");
+			await gitClient(syncRepoDir).addConfig("commit.gpgsign", "false");
 			await addRemote(syncRepoDir, "origin", bareDir);
 			await fs.writeFile(path.join(syncRepoDir, ".sync-version"), "2");
 			await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 			await addFiles(syncRepoDir, [".gitkeep", ".sync-version"]);
 			await commitFiles(syncRepoDir, "initial");
-			await simpleGit(syncRepoDir).push("origin", "main");
-			await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+			await gitClient(syncRepoDir).push("origin", "main");
+			await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 			await fs.mkdir(path.join(piDir, "extensions"), { recursive: true });
 			await fs.writeFile(path.join(piDir, "extensions", "x.ts"), "export {}");
@@ -409,7 +409,7 @@ describe("PiEnvironment", () => {
 			for (const p of ["auth.json", "models.json", "extensions/auth.json"]) {
 				await expect(fs.access(path.join(syncRepoDir, "pi", p))).rejects.toThrow();
 			}
-			const tracked = await simpleGit(syncRepoDir).raw(["ls-files"]);
+			const tracked = await gitClient(syncRepoDir).raw(["ls-files"]);
 			expect(tracked).not.toContain("auth.json");
 			expect(tracked).not.toContain("models.json");
 		});
@@ -422,19 +422,19 @@ describe("PiEnvironment", () => {
 				const homeDir = path.join(tmpDir, "home");
 				const piDir = path.join(homeDir, ".pi", "agent");
 				await fs.mkdir(bareDir, { recursive: true });
-				await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
+				await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 				await fs.mkdir(syncRepoDir, { recursive: true });
 				await initRepo(syncRepoDir);
-				await simpleGit(syncRepoDir).addConfig("user.email", "t@t.com");
-				await simpleGit(syncRepoDir).addConfig("user.name", "T");
-				await simpleGit(syncRepoDir).addConfig("commit.gpgsign", "false");
+				await gitClient(syncRepoDir).addConfig("user.email", "t@t.com");
+				await gitClient(syncRepoDir).addConfig("user.name", "T");
+				await gitClient(syncRepoDir).addConfig("commit.gpgsign", "false");
 				await addRemote(syncRepoDir, "origin", bareDir);
 				await fs.writeFile(path.join(syncRepoDir, ".sync-version"), "2");
 				await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 				await addFiles(syncRepoDir, [".gitkeep", ".sync-version"]);
 				await commitFiles(syncRepoDir, "initial");
-				await simpleGit(syncRepoDir).push("origin", "main");
-				await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+				await gitClient(syncRepoDir).push("origin", "main");
+				await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 				await fs.mkdir(path.join(piDir, "extensions"), { recursive: true });
 				await fs.writeFile(path.join(piDir, "extensions", "x.ts"), "export {}");
@@ -461,7 +461,7 @@ describe("PiEnvironment", () => {
 				await expect(
 					fs.access(path.join(syncRepoDir, "pi", "extensions", "key.ts")),
 				).rejects.toThrow();
-				expect(await simpleGit(syncRepoDir).raw(["ls-files"])).not.toContain("key.ts");
+				expect(await gitClient(syncRepoDir).raw(["ls-files"])).not.toContain("key.ts");
 			},
 		);
 	});

@@ -1,9 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Environment } from "../../src/core/environment.js";
 import { syncPull, syncPush, syncStatus } from "../../src/core/sync-engine.js";
+import { gitClient } from "../../src/git/client.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
 
 let fx: SyncFixture;
@@ -27,7 +27,7 @@ beforeEach(async () => {
 		getSkillsSubdir: () => null,
 	};
 	await fs.writeFile(path.join(fx.repoDir, ".sync-version"), "2\n");
-	const git = simpleGit(fx.repoDir);
+	const git = gitClient(fx.repoDir);
 	await git.add(".sync-version");
 	await git.commit("v2");
 	await git.push("origin", "main");
@@ -52,7 +52,7 @@ describe("Codex config.toml sync round trip", () => {
 		const repoCopy = await fs.readFile(path.join(fx.repoDir, "codex", "config.toml"), "utf-8");
 		expect(repoCopy).toBe(CONFIG("{{HOME}}"));
 		expect(
-			await simpleGit(fx.repoDir).raw("ls-tree", "-r", "origin/main", "--name-only"),
+			await gitClient(fx.repoDir).raw("ls-tree", "-r", "origin/main", "--name-only"),
 		).toContain("codex/config.toml");
 
 		await fs.rm(path.join(codexDir, "config.toml"));
@@ -76,7 +76,7 @@ describe("Codex config.toml sync round trip", () => {
 		await syncPush(opts);
 		// A literal string expands into invalid TOML when the home contains a quote.
 		await fs.writeFile(path.join(fx.repoDir, "codex", "bad.toml"), "b = '{{HOME}}/x'\n");
-		const git = simpleGit(fx.repoDir);
+		const git = gitClient(fx.repoDir);
 		await git.add("codex/bad.toml");
 		await git.commit("bad");
 		await git.push("origin", "main");
@@ -102,7 +102,7 @@ describe("Codex config.toml sync round trip", () => {
 			path.join(fx.repoDir, "codex", "config.toml"),
 			'[projects."{{HOME}}/code/app"]\ntrust_level = "trusted"\n',
 		);
-		const git = simpleGit(fx.repoDir);
+		const git = gitClient(fx.repoDir);
 		await git.add("codex/config.toml");
 		await git.commit("old format");
 		await git.push("origin", "main");
