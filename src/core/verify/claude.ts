@@ -83,6 +83,30 @@ function escapeRegExp(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Linear-time `s.replace(/[\\,:]+$/, "")`; the regex is quadratic on long non-trailing runs. */
+function stripTrailingPunct(s: string): string {
+	let end = s.length;
+	while (end > 0 && "\\,:".includes(s.charAt(end - 1))) end--;
+	return s.slice(0, end);
+}
+
+const CONFIG_DIR_DEFAULT = "${CLAUDE_CONFIG_DIR:-";
+
+/** Linear-time `s.replace(/\$\{CLAUDE_CONFIG_DIR:-[^}]*\}/g, configDir)`. */
+function expandConfigDirDefault(s: string, configDir: string): string {
+	let out = "";
+	let from = 0;
+	for (;;) {
+		const start = s.indexOf(CONFIG_DIR_DEFAULT, from);
+		if (start < 0) break;
+		const close = s.indexOf("}", start + CONFIG_DIR_DEFAULT.length);
+		if (close < 0) break;
+		out += s.slice(from, start) + configDir;
+		from = close + 1;
+	}
+	return out + s.slice(from);
+}
+
 interface ScriptRef {
 	file: string;
 	/** True when invoked through an interpreter such as `bash file.sh`. */
@@ -90,9 +114,8 @@ interface ScriptRef {
 }
 
 /** Extracts script paths under the home dir or config dir from a hook command. */
-function extractScripts(command: string, home: string, configDir: string): ScriptRef[] {
-	const expanded = command
-		.replace(/\$\{CLAUDE_CONFIG_DIR:-[^}]*\}/g, configDir)
+export function extractScripts(command: string, home: string, configDir: string): ScriptRef[] {
+	const expanded = expandConfigDirDefault(command, configDir)
 		.replace(/\$\{HOME\}|\$HOME|\{\{HOME\}\}/g, home)
 		.replace(/(^|[\s"'=:])~\//g, (_m, p: string) => `${p}${home}/`);
 	const prefixes = [...new Set([home, configDir])]
@@ -102,7 +125,7 @@ function extractScripts(command: string, home: string, configDir: string): Scrip
 	const re = new RegExp(`(?<![\\w/.~-])((?:${prefixes})/[^\\s"'|;&<>()\`$]+)`, "g");
 	const refs: ScriptRef[] = [];
 	for (const m of expanded.matchAll(re)) {
-		const file = (m[1] as string).replace(/[\\,:]+$/, "");
+		const file = stripTrailingPunct(m[1] as string);
 		const before = expanded.slice(0, m.index).trim().split(/\s+/).pop() ?? "";
 		refs.push({ file, viaShell: /^(?:ba|z|da)?sh$/.test(path.basename(before)) });
 	}

@@ -19,10 +19,10 @@ export interface BlockIdentity {
 // Copied from import-rules.ts (MARKER_OPEN is not exported there).
 const RULE_OPEN = /^<!--\s*ai-sync:rule\s+([a-z0-9][a-z0-9._-]*)\s*-->$/;
 const RULE_CLOSE = /^<!--\s*\/ai-sync:rule\s*-->$/;
-const BEGIN = /^<!--\s*BEGIN\s+(.+?)\s*-->$/;
-const END = /^<!--\s*END\s+(.+?)\s*-->$/;
+const BEGIN = /^<!--\s*BEGIN\s+(\S(?:.*\S)?)\s*-->$/;
+const END = /^<!--\s*END\s+(\S(?:.*\S)?)\s*-->$/;
 // A closing `#` run counts only after whitespace, so `## C#` keeps `C#`.
-const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+const HEADING = /^ {0,3}(#{1,6})\s+(\S(?:.*?\S)?)(?:\s+#+)?\s*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const MAX_SLUG = 48;
 const idSchema = Tombstone.shape.id;

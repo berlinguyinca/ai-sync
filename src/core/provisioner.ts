@@ -231,7 +231,7 @@ export async function extractToolReferences(configDir: string): Promise<string[]
 				const content = await fs.readFile(path.join(hooksDir, hookFile), "utf-8");
 				// Extract binary references: lines starting with a binary call
 				// Match words at the start of lines (common shell binary invocations)
-				const matches = content.matchAll(/^\s*([a-zA-Z][a-zA-Z0-9_-]*)\s/gm);
+				const matches = content.matchAll(/^[ \t]*([a-zA-Z][a-zA-Z0-9_-]*)\s/gm);
 				for (const match of matches) {
 					const candidate = match[1];
 					// Filter out common shell keywords and builtins

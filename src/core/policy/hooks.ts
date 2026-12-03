@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { rewritePathsForRepo } from "../path-rewriter.js";
 import type { HookDef, HookEvent, MachineFile, Policy } from "./schema.js";
+import { slugify } from "./slug.js";
 
 /** Import of Claude hooks into abstract policy hooks, plus per-machine gating (spec §Hooks). */
 
@@ -42,11 +43,7 @@ function isObject(v: unknown): v is Json {
 function slugOf(command: string): string {
 	const tokens = command.split(/\s+/).filter((t) => t !== "");
 	const token = tokens.find((t) => !INTERPRETERS.has(t) && !t.startsWith("-")) ?? tokens[0] ?? "";
-	const slug = path
-		.basename(token)
-		.toLowerCase()
-		.replace(/[^a-z0-9._-]+/g, "-")
-		.replace(/^[^a-z0-9]+|-+$/g, "");
+	const slug = slugify(path.basename(token));
 	if (slug !== "") return slug;
 	return INTERPRETERS.has(token) ? token : "hook";
 }

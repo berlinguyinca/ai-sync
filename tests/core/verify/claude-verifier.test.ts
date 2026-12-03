@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeEnvironment, CodexEnvironment } from "../../../src/core/environment.js";
+import { extractScripts } from "../../../src/core/verify/claude.js";
 import { verifyEnvironment } from "../../../src/core/verify/index.js";
 import { MAX_ISSUES } from "../../../src/core/verify/types.js";
 
@@ -329,4 +330,19 @@ describe("generic verifier", () => {
 		expect(r.errors).toEqual([{ path: "automations/bad.json", problem: "invalid JSON" }]);
 		expect(r.checked).toEqual({ files: 3 });
 	});
+});
+
+describe("issue #452: extractScripts runs in linear time", () => {
+	const shapes: Array<[string, string]> = [
+		["comma run", `/home/u/x${",".repeat(100_000)}!`],
+		["comma-colon-backslash run", `/home/u/x${",:\\".repeat(33_000)}!`],
+		["unclosed config-dir default", "${CLAUDE_CONFIG_DIR:-".repeat(5_000)],
+	];
+	for (const [name, command] of shapes) {
+		it(`handles a ${name} in under 1s`, () => {
+			const t0 = performance.now();
+			extractScripts(command, "/home/u", "/home/u/.claude");
+			expect(performance.now() - t0).toBeLessThan(1000);
+		});
+	}
 });

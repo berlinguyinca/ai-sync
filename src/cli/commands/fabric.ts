@@ -15,7 +15,7 @@ import {
 	fetchFabricConfig,
 	fetchFabricHosts,
 } from "../../core/fabric/client.js";
-import { loadFabricConfig } from "../../core/fabric/config.js";
+import { loadFabricConfig, trimTrailingSlashes } from "../../core/fabric/config.js";
 import { getRemotes, isGitRepo } from "../../git/repo.js";
 import { getSyncRepoDir } from "../../platform/paths.js";
 import { handleBootstrap } from "./bootstrap.js";
@@ -124,9 +124,7 @@ function validateBranch(branch: string): string | null {
 }
 
 function normalizeRemote(url: string): string {
-	return url
-		.trim()
-		.replace(/\/+$/, "")
+	return trimTrailingSlashes(url.trim())
 		.replace(/\.git$/, "")
 		.toLowerCase();
 }

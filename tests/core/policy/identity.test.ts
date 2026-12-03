@@ -198,3 +198,21 @@ describe("round-2 identity rules", () => {
 		expect(() => tombstone({ id: good.id, contentHash: "xyz" }, "m")).toThrow();
 	});
 });
+
+describe("issue #452: marker and heading scans run in linear time", () => {
+	const ws = " ".repeat(100_000);
+	const shapes: Array<[string, string]> = [
+		["BEGIN marker with trailing spaces", `<!-- BEGIN a${ws}x`],
+		["BEGIN marker of spaces", `<!-- BEGIN ${ws}x`],
+		["heading with trailing spaces", `# a${ws}x`],
+		["heading of spaces", `# ${ws}x`],
+		["heading with hash runs", `# ${" #".repeat(50_000)}x`],
+	];
+	for (const [name, block] of shapes) {
+		it(`identifies a ${name} in under 1s`, () => {
+			const t0 = performance.now();
+			identify(block);
+			expect(performance.now() - t0).toBeLessThan(1000);
+		});
+	}
+});

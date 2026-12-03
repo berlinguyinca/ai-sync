@@ -5,6 +5,13 @@ import { getSyncRepoDir } from "../../platform/paths.js";
 export const FABRIC_URL_ENV = "AI_SYNC_FABRIC_URL";
 export const FABRIC_TOKEN_ENV = "AI_SYNC_FABRIC_TOKEN";
 
+/** Linear-time `s.replace(/\/+$/, "")`; the regex is quadratic on long non-trailing slash runs. */
+export function trimTrailingSlashes(s: string): string {
+	let end = s.length;
+	while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+	return s.slice(0, end);
+}
+
 /**
  * Validates a fabric endpoint URL: http(s) only, no embedded credentials.
  * Returns the normalized URL without a trailing slash.
@@ -25,7 +32,7 @@ export function parseFabricUrl(raw: unknown): string {
 	if (u.username || u.password) {
 		throw new Error("fabric url must not contain credentials; use AI_SYNC_FABRIC_TOKEN");
 	}
-	return u.toString().replace(/\/+$/, "");
+	return trimTrailingSlashes(u.toString());
 }
 
 /**

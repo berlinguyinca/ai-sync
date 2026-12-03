@@ -207,7 +207,15 @@ policy/
     ANSI-C values (`--api-key=$'x'`), Windows switches `/password:x` and
     `/password=x`, a literal glued to a reference (`${A}<token-like text>`; whitespace-free values only),
     a value after a credential flag whose reference name is not an upper-case
-    env name (`--token $HOME_secret`), and unquoted nested JSON under a
+    env name (`--token $HOME_secret`). The upper-case env-name rule (`safeRef`)
+    applies to credential flags, sensitive JSON keys and sensitive header
+    values alike. Deliberate fail-closed over-scrub: a lower- or mixed-case
+    reference under a sensitive key, flag or header (`--token $Path`,
+    `--token=$api_key`, `Bearer ${my_token}`, `{"password":"${low}"}`) is
+    replaced with a placeholder and reported as an inline secret, and an
+    unquoted nested JSON span under a sensitive key in free text
+    (`--cfg {"auth":{"p":"${API_TOKEN}"}}`) is replaced whole even when it
+    holds only a reference. Also scrubbed: unquoted nested JSON under a
     sensitive key in free text (the whole balanced `{...}`/`[...]` span is
     replaced; an unbalanced span is replaced to the end of the text, which
     over-scrubs but fails closed). Matching starts only at the beginning of a
