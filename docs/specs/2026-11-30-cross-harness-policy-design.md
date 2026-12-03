@@ -215,8 +215,7 @@ policy/
     replaced with a placeholder and reported as an inline secret, and an
     unquoted nested JSON span under a sensitive key in free text
     (`--cfg {"auth":{"p":"${API_TOKEN}"}}`) is replaced whole even when it
-    holds only a reference. Also scrubbed: unquoted nested JSON under a
-    sensitive key in free text (the whole balanced `{...}`/`[...]` span is
+    holds only a reference (the whole balanced `{...}`/`[...]` span is
     replaced; an unbalanced span is replaced to the end of the text, which
     over-scrubs but fails closed). Matching starts only at the beginning of a
     backslash run (any length), so scrub time stays linear. Remaining known

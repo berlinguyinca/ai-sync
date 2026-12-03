@@ -346,3 +346,28 @@ describe("issue #452: extractScripts runs in linear time", () => {
 		});
 	}
 });
+
+describe("issue #455: extractScripts many-matches shapes stay linear", () => {
+	for (const [name, sep] of [
+		["space-separated", " "],
+		["semicolon-separated", ";"],
+	] as const) {
+		it(`handles 50k ${name} matches in under 1s`, () => {
+			const t0 = performance.now();
+			const refs = extractScripts(`${sep}/home/u/a`.repeat(50_000), "/home/u", "/home/u/.claude");
+			expect(performance.now() - t0).toBeLessThan(1000);
+			expect(refs).toHaveLength(50_000);
+		});
+	}
+	it("still reports viaShell from the previous token", () => {
+		expect(extractScripts("bash /home/u/a.sh", "/home/u", "/home/u/.claude")[0]?.viaShell).toBe(
+			true,
+		);
+		expect(extractScripts("node /home/u/a.js", "/home/u", "/home/u/.claude")[0]?.viaShell).toBe(
+			false,
+		);
+		expect(
+			extractScripts("/usr/bin/zsh\t/home/u/a.sh", "/home/u", "/home/u/.claude")[0]?.viaShell,
+		).toBe(true);
+	});
+});

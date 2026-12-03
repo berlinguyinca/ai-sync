@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import type { Environment } from "../environment.js";
 import { BACKUP_DIR_RE } from "../skill-backups.js";
+import { trimEndChars } from "../strings/trim-end.js";
 import { LENIENT_WARNING, parseFrontmatter } from "./frontmatter.js";
 import { exists, isBrokenSymlink, listDir, rel, walk } from "./fs-utils.js";
 import { IssueCollector, type Verifier, type VerifyOptions, type VerifyResult } from "./types.js";
@@ -83,13 +84,6 @@ function escapeRegExp(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Linear-time `s.replace(/[\\,:]+$/, "")`; the regex is quadratic on long non-trailing runs. */
-function stripTrailingPunct(s: string): string {
-	let end = s.length;
-	while (end > 0 && "\\,:".includes(s.charAt(end - 1))) end--;
-	return s.slice(0, end);
-}
-
 const CONFIG_DIR_DEFAULT = "${CLAUDE_CONFIG_DIR:-";
 
 /** Linear-time `s.replace(/\$\{CLAUDE_CONFIG_DIR:-[^}]*\}/g, configDir)`. */
@@ -124,9 +118,15 @@ export function extractScripts(command: string, home: string, configDir: string)
 		.join("|");
 	const re = new RegExp(`(?<![\\w/.~-])((?:${prefixes})/[^\\s"'|;&<>()\`$]+)`, "g");
 	const refs: ScriptRef[] = [];
+	// Carry the last whitespace-separated token before each match forward (single pass).
+	let scanned = 0;
+	let before = "";
 	for (const m of expanded.matchAll(re)) {
-		const file = stripTrailingPunct(m[1] as string);
-		const before = expanded.slice(0, m.index).trim().split(/\s+/).pop() ?? "";
+		const file = trimEndChars(m[1] as string, "\\,:");
+		const idx = m.index ?? 0;
+		for (const t of expanded.slice(scanned, idx).split(/\s+/)) if (t !== "") before = t;
+		// A match glued to the previous token (no whitespace between) leaves `before` as that token.
+		scanned = idx;
 		refs.push({ file, viaShell: /^(?:ba|z|da)?sh$/.test(path.basename(before)) });
 	}
 	return refs;

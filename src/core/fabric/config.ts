@@ -1,15 +1,14 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getSyncRepoDir } from "../../platform/paths.js";
+import { trimEndChars } from "../strings/trim-end.js";
 
 export const FABRIC_URL_ENV = "AI_SYNC_FABRIC_URL";
 export const FABRIC_TOKEN_ENV = "AI_SYNC_FABRIC_TOKEN";
 
-/** Linear-time `s.replace(/\/+$/, "")`; the regex is quadratic on long non-trailing slash runs. */
+/** Strips trailing `/` characters in linear time. */
 export function trimTrailingSlashes(s: string): string {
-	let end = s.length;
-	while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
-	return s.slice(0, end);
+	return trimEndChars(s, "/");
 }
 
 /**

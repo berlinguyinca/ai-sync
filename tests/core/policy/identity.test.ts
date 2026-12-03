@@ -216,3 +216,32 @@ describe("issue #452: marker and heading scans run in linear time", () => {
 		});
 	}
 });
+
+describe("issue #455: heading ids ignore closing hashes like the pre-#452 regex", () => {
+	const OLD = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+	it("`# a #` and `# a` share an id", () => {
+		expect(identify("# a #").id).toBe(identify("# a").id);
+	});
+	it("`## C ##` and `## C` share an id", () => {
+		expect(identify("## C ##").id).toBe(identify("## C").id);
+	});
+	const table = [
+		"# Setup",
+		"## Setup ##",
+		"### C# ###",
+		"# a b c #",
+		"#   spaced   title   #  ",
+		"# x",
+		"#### a # b",
+		"# C++",
+		"## a ## b ##",
+	];
+	for (const line of table) {
+		it(`matches the old capture for ${JSON.stringify(line)}`, () => {
+			const m = OLD.exec(line);
+			const raw = (m?.[2] ?? "").trim();
+			const expected = identify(`${m?.[1]} ${raw}`).id;
+			expect(identify(line).id).toBe(expected);
+		});
+	}
+});
