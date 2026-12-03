@@ -166,7 +166,13 @@ describe("update staging", () => {
 		});
 
 		it("rolls back when the staged dir cannot be moved", async () => {
-			await expect(swapInstall(fx.installDir, path.join(fx.root, "missing"))).rejects.toThrow();
+			const staged = path.join(fx.root, "staged");
+			fs.mkdirSync(staged);
+			await expect(
+				swapInstall(fx.installDir, staged, {
+					afterBackup: () => fs.rmSync(staged, { recursive: true }),
+				}),
+			).rejects.toThrow();
 			expect(installedVersion()).toBe("1");
 			expect(fs.existsSync(path.join(fx.installDir, ".git"))).toBe(true);
 		});
@@ -242,25 +248,43 @@ describe("update staging", () => {
 	});
 
 	describe("startupUpdateCheck", () => {
-		it("returns a message after a successful update", async () => {
+		it("only notifies; never stages or swaps", async () => {
+			const before = git(fx.installDir, "rev-parse", "HEAD");
 			const sha = fx.publish({ version: "2" });
-			const msg = await startupUpdateCheck();
-			expect(msg).toContain(sha.slice(0, 7));
-			expect(installedVersion()).toBe("2");
+			const res = await startupUpdateCheck();
+			expect(res?.notice).toBe(
+				`ai-sync: update available (${sha.slice(0, 7)}) \u2014 run \`ai-sync update\``,
+			);
+			expect(res?.warning).toBeUndefined();
+			expect(git(fx.installDir, "rev-parse", "HEAD")).toBe(before);
+			expect(installedVersion()).toBe("1");
+			expect(fs.existsSync(prevDirFor(fx.installDir))).toBe(false);
+			expect(fs.readdirSync(fx.root).some((n) => n.includes(".staging-"))).toBe(false);
 		});
 
-		it("returns null and records the failure for a bad update", async () => {
+		it("warns when the available sha already failed", async () => {
+			const bad = fx.publish({ version: "2", failing: "test" });
+			await performUpdate(true);
+			fs.rmSync(path.join(fx.installDir, ".last-update-check"), { force: true });
+			const res = await startupUpdateCheck();
+			expect(res?.notice).toContain(bad.slice(0, 7));
+			expect(res?.warning).toContain("test");
+			expect(res?.warning).toContain(bad.slice(0, 7));
+		});
+
+		it("does not warn about a failure for a different sha", async () => {
 			fx.publish({ version: "2", failing: "build" });
-			expect(await startupUpdateCheck()).toBeNull();
-			expect(installedVersion()).toBe("1");
-			expect(failureRecord().step).toBe("build");
+			await performUpdate(true);
+			fx.publish({ version: "3" });
+			fs.rmSync(path.join(fx.installDir, ".last-update-check"), { force: true });
+			const res = await startupUpdateCheck();
+			expect(res?.warning).toBeUndefined();
 		});
 
 		it("returns null when checked recently", async () => {
 			fs.writeFileSync(path.join(fx.installDir, ".last-update-check"), String(Date.now()));
 			fx.publish({ version: "2" });
 			expect(await startupUpdateCheck()).toBeNull();
-			expect(installedVersion()).toBe("1");
 		});
 
 		it("never throws when the remote is unreachable", async () => {
@@ -271,6 +295,88 @@ describe("update staging", () => {
 
 		it("returns null when already up to date", async () => {
 			expect(await startupUpdateCheck()).toBeNull();
+		});
+	});
+
+	describe("review fixes", () => {
+		it("carries untracked and allowlisted machine-local state across the swap", async () => {
+			fs.writeFileSync(path.join(fx.installDir, ".gitignore"), ".environments.json\n");
+			fs.writeFileSync(path.join(fx.installDir, ".environments.json"), '{"a":1}');
+			fs.writeFileSync(path.join(fx.installDir, "local-note.txt"), "keep me");
+			fs.mkdirSync(path.join(fx.installDir, "sub"));
+			fs.writeFileSync(path.join(fx.installDir, "sub", "x.txt"), "nested");
+			fs.writeFileSync(path.join(fx.installDir, ".last-update-check"), "1");
+			fx.publish({ version: "2" });
+			expect((await performUpdate(true)).updated).toBe(true);
+			const read = (f: string): string => fs.readFileSync(path.join(fx.installDir, f), "utf-8");
+			expect(read(".environments.json")).toBe('{"a":1}');
+			expect(read("local-note.txt")).toBe("keep me");
+			expect(read("sub/x.txt")).toBe("nested");
+			expect(installedVersion()).toBe("2");
+		});
+
+		it("does not copy node_modules or dist from the old install", async () => {
+			fs.mkdirSync(path.join(fx.installDir, "node_modules", "old"), { recursive: true });
+			fs.writeFileSync(path.join(fx.installDir, "node_modules", "old", "f"), "x");
+			fx.publish({ version: "2" });
+			await performUpdate(true);
+			expect(fs.existsSync(path.join(fx.installDir, "node_modules", "old"))).toBe(false);
+		});
+
+		it("survives two consecutive updates", async () => {
+			fx.publish({ version: "2" });
+			expect((await performUpdate(true)).updated).toBe(true);
+			const v3 = fx.publish({ version: "3" });
+			const res = await performUpdate(true);
+			expect(res.updated).toBe(true);
+			expect(git(fx.installDir, "rev-parse", "HEAD")).toBe(v3);
+			expect(fs.readFileSync(path.join(prevDirFor(fx.installDir), "VERSION"), "utf-8")).toBe("2");
+		});
+
+		it("still succeeds when the state dir is unwritable", async () => {
+			fx.publish({ version: "2" });
+			process.env.XDG_STATE_HOME = path.join(fx.installDir, "VERSION", "nope");
+			const res = await performUpdate(true);
+			expect(res.updated).toBe(true);
+		});
+
+		it("clears a stale failure record when already up to date", async () => {
+			writeFailure("test", "old", "abc1234");
+			await performUpdate(true);
+			expect(fs.existsSync(failureFilePath())).toBe(false);
+		});
+
+		it("sweeps stale staging dirs before staging", async () => {
+			const stale = `${fx.installDir}.staging-deadbeef`;
+			fs.mkdirSync(stale);
+			const sha = fx.publish({ version: "2" });
+			await stageCandidate(fx.installDir, sha);
+			expect(fs.existsSync(stale)).toBe(false);
+		});
+
+		it("names the .prev path and restore command when rollback fails", async () => {
+			const staged = path.join(fx.root, "staged");
+			fs.mkdirSync(staged);
+			// A non-empty directory at installDir after the first rename makes both the
+			// forward rename and the rollback fail.
+			const err = await swapInstall(fx.installDir, staged, {
+				afterBackup: () => {
+					fs.mkdirSync(fx.installDir);
+					fs.writeFileSync(path.join(fx.installDir, "blocker"), "x");
+					fs.rmSync(staged, { recursive: true });
+				},
+			}).catch((e: Error) => e);
+			expect(err).toBeInstanceOf(Error);
+			expect((err as Error).message).toContain(prevDirFor(fx.installDir));
+			expect((err as Error).message).toContain(`mv ${prevDirFor(fx.installDir)} ${fx.installDir}`);
+			expect(failureRecord().step).toBe("swap");
+		});
+
+		it("records a rev-parse failure after fetch as step fetch", async () => {
+			fs.writeFileSync(path.join(fx.installDir, ".git", "refs", "remotes", "origin", "main"), "");
+			git(fx.installDir, "remote", "set-url", "origin", path.join(fx.root, "nope.git"));
+			await expect(performUpdate(true)).rejects.toThrow();
+			expect(failureRecord().step).toBe("fetch");
 		});
 	});
 });

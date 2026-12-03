@@ -35,8 +35,25 @@ export function prevDirFor(installDir: string): string {
 	return `${installDir}.prev`;
 }
 
+const IS_WINDOWS = process.platform === "win32";
+
 async function run(cwd: string, cmd: string, args: string[], timeout: number): Promise<void> {
-	await execFileAsync(cmd, args, { cwd, timeout, maxBuffer: 16 * 1024 * 1024 });
+	const isNpm = cmd === "npm";
+	await execFileAsync(isNpm && IS_WINDOWS ? "npm.cmd" : cmd, args, {
+		cwd,
+		timeout,
+		maxBuffer: 16 * 1024 * 1024,
+		shell: isNpm && IS_WINDOWS,
+	});
+}
+
+function sweepStaleStaging(installDir: string): void {
+	const parent = path.dirname(installDir);
+	const prefix = `${path.basename(installDir)}.staging-`;
+	for (const name of fs.readdirSync(parent)) {
+		if (name.startsWith(prefix))
+			fs.rmSync(path.join(parent, name), { recursive: true, force: true });
+	}
 }
 
 function describeError(err: unknown): string {
@@ -81,12 +98,12 @@ export async function stageCandidate(installDir: string, sha: string): Promise<S
 		return { ok: false, step: "clone", detail: `invalid commit id: ${sha}` };
 	}
 	const dir = stagingDirFor(installDir, sha);
-	fs.rmSync(dir, { recursive: true, force: true });
 
 	const steps: [StageStep, () => Promise<void>][] = [
 		[
 			"clone",
 			async () => {
+				sweepStaleStaging(installDir);
 				const url = await originUrl(installDir);
 				fs.mkdirSync(dir, { recursive: true });
 				await fetchCommit(dir, url, sha);
@@ -107,18 +124,60 @@ export async function stageCandidate(installDir: string, sha: string): Promise<S
 	return { ok: true, dir, sha };
 }
 
+/** Machine-local files that may be git-ignored but must survive an update. */
+const CARRY_ALLOWLIST = [".environments.json", ".last-update-check"];
+const CARRY_SKIP_PREFIXES = ["node_modules/", "dist/"];
+
+/** Copies untracked and allowlisted machine-local state from the old install into the staged dir. */
+async function carryLocalState(installDir: string, stagedDir: string): Promise<void> {
+	const { stdout } = await execFileAsync(
+		"git",
+		["ls-files", "--others", "--exclude-standard", "-z"],
+		{ cwd: installDir, maxBuffer: 64 * 1024 * 1024 },
+	);
+	const untracked = stdout
+		.split("\0")
+		.filter((f) => f && !CARRY_SKIP_PREFIXES.some((p) => f.startsWith(p)));
+	for (const rel of [...untracked, ...CARRY_ALLOWLIST]) {
+		const from = path.join(installDir, rel);
+		const to = path.join(stagedDir, rel);
+		if (!fs.existsSync(from)) continue;
+		if (untracked.includes(rel) && fs.existsSync(to)) continue;
+		fs.mkdirSync(path.dirname(to), { recursive: true });
+		fs.cpSync(from, to, { recursive: true });
+	}
+}
+
+export interface SwapOptions {
+	/** Runs between the backup rename and the install rename (fault-injection point). */
+	afterBackup?: () => void;
+}
+
 /**
  * Swaps `stagedDir` into `installDir`, keeping the old install at `<installDir>.prev`.
- * If the second rename fails the original install is restored and the error rethrown.
+ * Machine-local state is copied across first. If the install rename fails the original is
+ * restored; if that also fails the error names the manual restore command.
  */
-export async function swapInstall(installDir: string, stagedDir: string): Promise<void> {
+export async function swapInstall(
+	installDir: string,
+	stagedDir: string,
+	opts: SwapOptions = {},
+): Promise<void> {
+	await carryLocalState(installDir, stagedDir);
 	const prev = prevDirFor(installDir);
 	fs.rmSync(prev, { recursive: true, force: true });
 	fs.renameSync(installDir, prev);
 	try {
+		opts.afterBackup?.();
 		fs.renameSync(stagedDir, installDir);
 	} catch (err) {
-		fs.renameSync(prev, installDir);
+		try {
+			fs.renameSync(prev, installDir);
+		} catch (rollbackErr) {
+			const detail = `swap failed and rollback failed; restore manually with: mv ${prev} ${installDir} (${String(rollbackErr)})`;
+			writeFailure("swap", detail);
+			throw new Error(detail);
+		}
 		throw err;
 	}
 }
@@ -144,5 +203,18 @@ export function writeFailure(step: FailureStep, detail: string, sha?: string): v
 
 /** Removes a stale failure record after a successful update. */
 export function clearFailure(): void {
-	fs.rmSync(failureFilePath(), { force: true });
+	try {
+		fs.rmSync(failureFilePath(), { force: true });
+	} catch {
+		// best effort; a stale record is only informational
+	}
+}
+
+/** Reads the last failure record, or null when absent or unreadable. */
+export function readFailure(): UpdateFailure | null {
+	try {
+		return JSON.parse(fs.readFileSync(failureFilePath(), "utf-8")) as UpdateFailure;
+	} catch {
+		return null;
+	}
 }

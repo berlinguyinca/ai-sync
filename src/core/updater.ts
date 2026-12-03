@@ -2,7 +2,13 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getInstallDir } from "../platform/paths.js";
-import { clearFailure, stageCandidate, swapInstall, writeFailure } from "./update-staging.js";
+import {
+	clearFailure,
+	readFailure,
+	stageCandidate,
+	swapInstall,
+	writeFailure,
+} from "./update-staging.js";
 
 const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const FETCH_TIMEOUT_MS = 10_000;
@@ -42,18 +48,18 @@ function git(installDir: string, ...args: string[]): string {
 	}).trim();
 }
 
-/** Fetches origin/main and returns the local and remote commit ids. */
+/** Fetches origin/main and returns the local and remote commit ids; failures are recorded as step "fetch". */
 function fetchHeads(installDir: string): { localHead: string; remoteHead: string } {
 	try {
 		git(installDir, "fetch", "--depth", "1", "origin", "main");
+		return {
+			localHead: git(installDir, "rev-parse", "HEAD"),
+			remoteHead: git(installDir, "rev-parse", "origin/main"),
+		};
 	} catch (err) {
 		writeFailure("fetch", err instanceof Error ? err.message : String(err));
 		throw err;
 	}
-	return {
-		localHead: git(installDir, "rev-parse", "HEAD"),
-		remoteHead: git(installDir, "rev-parse", "origin/main"),
-	};
 }
 
 /**
@@ -62,7 +68,10 @@ function fetchHeads(installDir: string): { localHead: string; remoteHead: string
  */
 async function applyUpdate(installDir: string): Promise<UpdateResult> {
 	const { localHead, remoteHead } = fetchHeads(installDir);
-	if (localHead === remoteHead) return { updated: false, message: "Already up to date" };
+	if (localHead === remoteHead) {
+		clearFailure();
+		return { updated: false, message: "Already up to date" };
+	}
 
 	const fromRef = localHead.slice(0, 7);
 	const toRef = remoteHead.slice(0, 7);
@@ -91,8 +100,8 @@ async function applyUpdate(installDir: string): Promise<UpdateResult> {
 		};
 	}
 
-	clearFailure();
 	recordCheck(installDir);
+	clearFailure();
 	return { updated: true, message: `Updated ${fromRef} → ${toRef}`, fromRef, toRef };
 }
 
@@ -111,21 +120,34 @@ export async function performUpdate(force = false): Promise<UpdateResult> {
 	return applyUpdate(installDir);
 }
 
+export interface StartupNotice {
+	notice: string;
+	warning?: string;
+}
+
 /**
- * Silent startup check — runs on every CLI invocation but only
- * actually checks the remote once per CHECK_INTERVAL_MS.
- * Auto-updates if a new version is found; failures are recorded in
- * update-failure.json. Never throws.
+ * Silent startup check: fetches at most once per CHECK_INTERVAL_MS and reports when a newer
+ * main exists. It never stages or swaps (that is `ai-sync update`) and never throws.
  */
-export async function startupUpdateCheck(): Promise<string | null> {
+export async function startupUpdateCheck(): Promise<StartupNotice | null> {
 	try {
 		const installDir = getInstallDir();
 		if (!shouldCheck(installDir)) return null;
 
 		recordCheck(installDir);
-		const result = await applyUpdate(installDir);
-		return result.updated ? `ai-sync updated: ${result.fromRef} → ${result.toRef}` : null;
+		const { localHead, remoteHead } = fetchHeads(installDir);
+		if (localHead === remoteHead) return null;
+
+		const short = remoteHead.slice(0, 7);
+		const failure = readFailure();
+		const failedHere = failure?.sha === remoteHead;
+		return {
+			notice: `ai-sync: update available (${short}) \u2014 run \`ai-sync update\``,
+			...(failedHere
+				? { warning: `ai-sync: update ${short} previously failed at ${failure?.step}` }
+				: {}),
+		};
 	} catch {
-		return null; // failure already recorded by applyUpdate where it has a step
+		return null; // fetch failures are already recorded
 	}
 }
