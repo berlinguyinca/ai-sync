@@ -2,9 +2,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleBootstrap, registerBootstrapCommand } from "../../src/cli/commands/bootstrap.js";
+import { gitClient } from "../../src/git/client.js";
 import { isGitRepo } from "../../src/git/repo.js";
 
 /**
@@ -15,7 +15,7 @@ async function createRemoteRepo(baseDir: string): Promise<string> {
 	const repoDir = path.join(baseDir, "remote-repo");
 	await fs.mkdir(repoDir, { recursive: true });
 
-	const git = simpleGit(repoDir);
+	const git = gitClient(repoDir);
 	await git.init();
 	await git.addConfig("user.email", "test@test.com");
 	await git.addConfig("user.name", "Test");
@@ -154,7 +154,7 @@ describe("bootstrap command (integration)", () => {
 
 		// Create an existing sync repo
 		await fs.mkdir(syncRepoDir, { recursive: true });
-		const git = simpleGit(syncRepoDir);
+		const git = gitClient(syncRepoDir);
 		await git.init();
 
 		await expect(
@@ -172,7 +172,7 @@ describe("bootstrap command (integration)", () => {
 
 		// Create an existing sync repo
 		await fs.mkdir(syncRepoDir, { recursive: true });
-		const git = simpleGit(syncRepoDir);
+		const git = gitClient(syncRepoDir);
 		await git.init();
 
 		const result = await handleBootstrap({
@@ -238,7 +238,7 @@ describe("bootstrap command (integration)", () => {
 		// Create a v2 remote repo
 		const v2RemoteDir = path.join(tmpDir, "v2-remote");
 		await fs.mkdir(v2RemoteDir, { recursive: true });
-		const git = simpleGit(v2RemoteDir);
+		const git = gitClient(v2RemoteDir);
 		await git.init();
 		await git.addConfig("user.email", "test@test.com");
 		await git.addConfig("user.name", "Test");

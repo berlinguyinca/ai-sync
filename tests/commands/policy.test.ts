@@ -107,8 +107,8 @@ describe("policy import", () => {
 	it("does not commit", async () => {
 		await fs.writeFile(claudeFile(), "## Style\nBe terse.\n");
 		await handlePolicyImport({ repoDir: fx.repoDir });
-		const { simpleGit } = await import("simple-git");
-		const log = await simpleGit(fx.repoDir).log();
+		const { gitClient } = await import("../../src/git/client.js");
+		const log = await gitClient(fx.repoDir).log();
 		expect(log.total).toBe(1);
 	});
 

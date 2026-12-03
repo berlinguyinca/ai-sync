@@ -2,10 +2,10 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMigrateCommand } from "../../src/cli/commands/migrate.js";
 import { detectRepoVersion, migrateToV2 } from "../../src/core/migration.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 /**
@@ -17,20 +17,20 @@ async function setupV1SyncRepo(baseDir: string) {
 	const syncRepoDir = path.join(baseDir, "sync-repo");
 
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);
-	await simpleGit(syncRepoDir).addConfig("user.email", "test@test.com");
-	await simpleGit(syncRepoDir).addConfig("user.name", "Test");
+	await gitClient(syncRepoDir).addConfig("user.email", "test@test.com");
+	await gitClient(syncRepoDir).addConfig("user.name", "Test");
 	await addRemote(syncRepoDir, "origin", bareDir);
 
 	// Initial commit
 	await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 	await addFiles(syncRepoDir, [".gitkeep"]);
 	await commitFiles(syncRepoDir, "initial commit");
-	await simpleGit(syncRepoDir).push("origin", "main");
-	await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(syncRepoDir).push("origin", "main");
+	await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 	return { bareDir, syncRepoDir };
 }
@@ -46,7 +46,7 @@ async function setupV2SyncRepo(baseDir: string) {
 	await fs.writeFile(path.join(syncRepoDir, ".sync-version"), "2\n");
 	await addFiles(syncRepoDir, [".sync-version"]);
 	await commitFiles(syncRepoDir, "mark v2");
-	await simpleGit(syncRepoDir).push("origin", "main");
+	await gitClient(syncRepoDir).push("origin", "main");
 
 	return result;
 }
@@ -92,7 +92,7 @@ describe("migrate command (integration)", () => {
 			await fs.writeFile(path.join(syncRepoDir, "settings.json"), JSON.stringify({ key: "value" }));
 			await addFiles(syncRepoDir, ["CLAUDE.md", "settings.json"]);
 			await commitFiles(syncRepoDir, "add config files");
-			await simpleGit(syncRepoDir).push("origin", "main");
+			await gitClient(syncRepoDir).push("origin", "main");
 
 			// Migrate
 			const result = await migrateToV2(syncRepoDir);
@@ -142,7 +142,7 @@ describe("migrate command (integration)", () => {
 			await fs.writeFile(path.join(syncRepoDir, "commands", "test.md"), "test cmd");
 			await addFiles(syncRepoDir, ["commands/test.md"]);
 			await commitFiles(syncRepoDir, "add commands");
-			await simpleGit(syncRepoDir).push("origin", "main");
+			await gitClient(syncRepoDir).push("origin", "main");
 
 			const result = await migrateToV2(syncRepoDir);
 
@@ -162,12 +162,12 @@ describe("migrate command (integration)", () => {
 			await fs.writeFile(path.join(syncRepoDir, "CLAUDE.md"), "# Config");
 			await addFiles(syncRepoDir, ["CLAUDE.md"]);
 			await commitFiles(syncRepoDir, "add file");
-			await simpleGit(syncRepoDir).push("origin", "main");
+			await gitClient(syncRepoDir).push("origin", "main");
 
 			await migrateToV2(syncRepoDir);
 
 			// Verify the repo is clean after migration
-			const git = simpleGit(syncRepoDir);
+			const git = gitClient(syncRepoDir);
 			const status = await git.status();
 			expect(status.isClean()).toBe(true);
 
@@ -222,7 +222,7 @@ describe("migrate CLI action (integration)", () => {
 		await fs.writeFile(path.join(syncRepoDir, "CLAUDE.md"), "# Config");
 		await addFiles(syncRepoDir, ["CLAUDE.md"]);
 		await commitFiles(syncRepoDir, "add file");
-		await simpleGit(syncRepoDir).push("origin", "main");
+		await gitClient(syncRepoDir).push("origin", "main");
 
 		const program = createProgram();
 		await program.parseAsync(["node", "test", "migrate", "--repo-path", syncRepoDir]);

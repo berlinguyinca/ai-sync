@@ -1,7 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	checkVersionCompatibility,
@@ -9,6 +8,7 @@ import {
 	migrateToV2,
 	migrateToV3,
 } from "../../src/core/migration.js";
+import { gitClient } from "../../src/git/client.js";
 import {
 	addFiles,
 	addRemote,
@@ -34,21 +34,21 @@ describe("migration", () => {
 
 		// Create bare remote
 		await fs.mkdir(bareDir, { recursive: true });
-		await simpleGit(bareDir).init(true);
+		await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 
 		// Create sync repo
 		await fs.mkdir(syncRepoDir, { recursive: true });
 		await initRepo(syncRepoDir);
-		await simpleGit(syncRepoDir).addConfig("user.email", "test@test.com");
-		await simpleGit(syncRepoDir).addConfig("user.name", "Test");
+		await gitClient(syncRepoDir).addConfig("user.email", "test@test.com");
+		await gitClient(syncRepoDir).addConfig("user.name", "Test");
 		await addRemote(syncRepoDir, "origin", bareDir);
 
 		// Write .gitattributes
 		await writeGitattributes(syncRepoDir);
 		await addFiles(syncRepoDir, [".gitattributes"]);
 		await commitFiles(syncRepoDir, "chore: init");
-		await simpleGit(syncRepoDir).push("origin", "main");
-		await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+		await gitClient(syncRepoDir).push("origin", "main");
+		await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 		// Add some allowlisted files at root (v1 format)
 		await fs.writeFile(path.join(syncRepoDir, "CLAUDE.md"), "# Config");
@@ -58,7 +58,7 @@ describe("migration", () => {
 
 		await addFiles(syncRepoDir, ["CLAUDE.md", "settings.json", "agents/default.md"]);
 		await commitFiles(syncRepoDir, "feat: initial sync");
-		await simpleGit(syncRepoDir).push("origin", "main");
+		await gitClient(syncRepoDir).push("origin", "main");
 
 		return syncRepoDir;
 	}
@@ -137,7 +137,7 @@ describe("migration", () => {
 			const repoDir = await createV1Repo();
 			await migrateToV2(repoDir);
 
-			const git = simpleGit(repoDir);
+			const git = gitClient(repoDir);
 			const log = await git.log();
 			expect(log.latest?.message).toBe("chore: migrate to v2 multi-environment repo structure");
 		});
@@ -155,7 +155,7 @@ describe("migration", () => {
 			const repoDir = await createV1Repo();
 			// Create an uncommitted file
 			await fs.writeFile(path.join(repoDir, "uncommitted.txt"), "dirty");
-			await simpleGit(repoDir).add("uncommitted.txt");
+			await gitClient(repoDir).add("uncommitted.txt");
 
 			await expect(migrateToV2(repoDir)).rejects.toThrow(/uncommitted changes/i);
 		});
@@ -200,7 +200,7 @@ describe("migration", () => {
 			const repoDir = await createV2Repo();
 			await migrateToV3(repoDir);
 
-			const git = simpleGit(repoDir);
+			const git = gitClient(repoDir);
 			const log = await git.log();
 			expect(log.latest?.message).toBe("chore: migrate sync repo to v3 format");
 		});

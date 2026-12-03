@@ -2,11 +2,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerPullCommand } from "../../src/cli/commands/pull.js";
 import { handlePush } from "../../src/cli/commands/push.js";
 import { registerVerifyCommand } from "../../src/cli/commands/verify.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 // The hermetic setup points HOME at a throwaway dir, so ~/.claude is safe to use.
@@ -108,7 +108,7 @@ async function setupPullRepo(verify: boolean | undefined) {
 	const bare = path.join(tmp, "bare.git");
 	const repo = path.join(tmp, "sync-repo");
 	await fs.mkdir(bare, { recursive: true });
-	await simpleGit(bare).init(true);
+	await gitClient(bare).init(["--bare", "--initial-branch=main"]);
 	await fs.mkdir(repo, { recursive: true });
 	await initRepo(repo);
 	await addRemote(repo, "origin", bare);
@@ -121,8 +121,8 @@ async function setupPullRepo(verify: boolean | undefined) {
 	}
 	await addFiles(repo, files);
 	await commitFiles(repo, "initial");
-	await simpleGit(repo).push("origin", "main");
-	await simpleGit(repo).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(repo).push("origin", "main");
+	await gitClient(repo).branch(["--set-upstream-to=origin/main", "main"]);
 	await handlePush({ repoPath: repo, claudeDir: claudeDir() });
 	return repo;
 }

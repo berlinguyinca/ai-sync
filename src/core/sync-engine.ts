@@ -2,7 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import pc from "picocolors";
-import { simpleGit } from "simple-git";
+import { gitClient } from "../git/client.js";
 import {
 	addFiles,
 	commitFiles,
@@ -314,7 +314,7 @@ const UNTRACK_CHUNK = 100;
  * leaving the working tree untouched. Returns the untracked paths.
  */
 async function untrackIgnoredPaths(syncRepoDir: string): Promise<string[]> {
-	const git = simpleGit(syncRepoDir);
+	const git = gitClient(syncRepoDir);
 	const listed = await git.raw(["ls-files", "-z", "--", ":(glob)**/node_modules/**"]);
 	const tracked = listed.split("\0").filter((p) => p.length > 0);
 	for (let i = 0; i < tracked.length; i += UNTRACK_CHUNK) {

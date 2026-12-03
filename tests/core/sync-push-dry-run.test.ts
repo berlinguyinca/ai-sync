@@ -1,9 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Environment } from "../../src/core/environment.js";
 import { type FileChange, syncPush } from "../../src/core/sync-engine.js";
+import { gitClient } from "../../src/git/client.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
 
 let fx: SyncFixture;
@@ -24,7 +24,7 @@ function opts(extra: { dryRun?: boolean } = {}) {
 }
 
 async function porcelain(): Promise<string> {
-	return simpleGit(fx.repoDir).raw("status", "--porcelain", "-uall");
+	return gitClient(fx.repoDir).raw("status", "--porcelain", "-uall");
 }
 
 function sorted(changes: FileChange[]): FileChange[] {
@@ -45,7 +45,7 @@ beforeEach(async () => {
 		getSkillsSubdir: () => null,
 	};
 	await fs.writeFile(path.join(fx.repoDir, ".sync-version"), "2\n");
-	const git = simpleGit(fx.repoDir);
+	const git = gitClient(fx.repoDir);
 	await git.add(".sync-version");
 	await git.commit("v2");
 	await git.push("origin", "main");
@@ -67,7 +67,7 @@ describe("syncPush dry run is side-effect free", () => {
 		await fs.mkdir(path.join(fx.repoDir, ".ai-sync-staging"), { recursive: true });
 		await fs.writeFile(path.join(fx.repoDir, ".ai-sync-staging", "merge.json"), "{}\n");
 		await fs.writeFile(path.join(fx.repoDir, "staged.txt"), "staged\n");
-		await simpleGit(fx.repoDir).add("staged.txt");
+		await gitClient(fx.repoDir).add("staged.txt");
 		await fs.writeFile(path.join(fx.repoDir, "codex", "same.toml"), "hand edit\n");
 		await fs.writeFile(path.join(codexDir, "config.toml"), `a = "${fx.home}/y"\n`);
 		await fs.writeFile(path.join(codexDir, "new.toml"), "n = 1\n");

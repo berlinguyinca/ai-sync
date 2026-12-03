@@ -1,8 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { gitClient } from "../../src/git/client.js";
 import {
 	addFiles,
 	addRemote,
@@ -64,8 +64,8 @@ describe("git/repo", () => {
 			await addFiles(tmpDir, [testFile]);
 
 			// Verify file is staged by checking git status
-			const simpleGit = (await import("simple-git")).default;
-			const git = simpleGit(tmpDir);
+			const { gitClient } = await import("../../src/git/client.js");
+			const git = gitClient(tmpDir);
 			const status = await git.status();
 			expect(status.staged).toContain(testFile);
 		});
@@ -79,8 +79,8 @@ describe("git/repo", () => {
 			await addFiles(tmpDir, [testFile]);
 			await commitFiles(tmpDir, "test commit message");
 
-			const simpleGit = (await import("simple-git")).default;
-			const git = simpleGit(tmpDir);
+			const { gitClient } = await import("../../src/git/client.js");
+			const git = gitClient(tmpDir);
 			const log = await git.log();
 			expect(log.latest?.message).toBe("test commit message");
 		});
@@ -103,11 +103,11 @@ describe("git/repo", () => {
 
 		beforeEach(async () => {
 			bareDir = await fs.mkdtemp(path.join(os.tmpdir(), "bare-repo-"));
-			await simpleGit(bareDir).init(true);
+			await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 			await initRepo(tmpDir);
 			// Configure git user for commits in tmpDir
-			await simpleGit(tmpDir).addConfig("user.email", "test@test.com");
-			await simpleGit(tmpDir).addConfig("user.name", "Test");
+			await gitClient(tmpDir).addConfig("user.email", "test@test.com");
+			await gitClient(tmpDir).addConfig("user.name", "Test");
 		});
 
 		afterEach(async () => {
@@ -184,7 +184,7 @@ describe("git/repo", () => {
 
 				// Verify content is in bare repo by cloning
 				const cloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "clone-test-"));
-				await simpleGit(cloneDir).clone(bareDir, ".");
+				await gitClient(cloneDir).clone(bareDir, ".");
 				const content = await fs.readFile(path.join(cloneDir, "file.txt"), "utf-8");
 				expect(content).toBe("content");
 				await fs.rm(cloneDir, { recursive: true, force: true });
@@ -201,13 +201,13 @@ describe("git/repo", () => {
 
 				// Clone, modify, and push from clone
 				const cloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "clone-pull-"));
-				await simpleGit(cloneDir).clone(bareDir, ".");
-				await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-				await simpleGit(cloneDir).addConfig("user.name", "Test");
+				await gitClient(cloneDir).clone(bareDir, ".");
+				await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+				await gitClient(cloneDir).addConfig("user.name", "Test");
 				await fs.writeFile(path.join(cloneDir, "file.txt"), "updated");
-				await simpleGit(cloneDir).add("file.txt");
-				await simpleGit(cloneDir).commit("update from clone");
-				await simpleGit(cloneDir).push("origin", "main");
+				await gitClient(cloneDir).add("file.txt");
+				await gitClient(cloneDir).commit("update from clone");
+				await gitClient(cloneDir).push("origin", "main");
 
 				// Pull in original repo
 				const result = await pullFromRemote(tmpDir);
@@ -228,17 +228,17 @@ describe("git/repo", () => {
 				await pushToRemote(tmpDir);
 
 				// Set up upstream tracking so status reports ahead/behind
-				await simpleGit(tmpDir).branch(["--set-upstream-to=origin/main", "main"]);
+				await gitClient(tmpDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 				// Clone, modify, and push from clone
 				const cloneDir = await fs.mkdtemp(path.join(os.tmpdir(), "clone-fetch-"));
-				await simpleGit(cloneDir).clone(bareDir, ".");
-				await simpleGit(cloneDir).addConfig("user.email", "test@test.com");
-				await simpleGit(cloneDir).addConfig("user.name", "Test");
+				await gitClient(cloneDir).clone(bareDir, ".");
+				await gitClient(cloneDir).addConfig("user.email", "test@test.com");
+				await gitClient(cloneDir).addConfig("user.name", "Test");
 				await fs.writeFile(path.join(cloneDir, "new.txt"), "new content");
-				await simpleGit(cloneDir).add("new.txt");
-				await simpleGit(cloneDir).commit("add new file");
-				await simpleGit(cloneDir).push("origin", "main");
+				await gitClient(cloneDir).add("new.txt");
+				await gitClient(cloneDir).commit("add new file");
+				await gitClient(cloneDir).push("origin", "main");
 
 				// Fetch in original repo (should NOT merge)
 				const result = await fetchRemote(tmpDir);

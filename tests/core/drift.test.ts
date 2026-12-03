@@ -1,11 +1,11 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { classifyDrift, classifyDriftForEnv } from "../../src/core/drift.js";
 import type { Environment } from "../../src/core/environment.js";
 import { stage } from "../../src/core/merge/staging.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 function mockEnv(id: string, configDir: string): Environment {
@@ -41,12 +41,12 @@ async function makeV2Fixture(): Promise<V2Fixture> {
 	const opencodeConfigDir = path.join(homeDir, ".config", "opencode");
 
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);
-	await simpleGit(syncRepoDir).addConfig("user.email", "test@test.com");
-	await simpleGit(syncRepoDir).addConfig("user.name", "Test");
+	await gitClient(syncRepoDir).addConfig("user.email", "test@test.com");
+	await gitClient(syncRepoDir).addConfig("user.name", "Test");
 	await addRemote(syncRepoDir, "origin", bareDir);
 	await fs.writeFile(path.join(syncRepoDir, ".sync-version"), "2");
 	await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
@@ -68,8 +68,8 @@ async function makeV2Fixture(): Promise<V2Fixture> {
 		"opencode/settings.json",
 	]);
 	await commitFiles(syncRepoDir, "initial");
-	await simpleGit(syncRepoDir).push("origin", "main");
-	await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(syncRepoDir).push("origin", "main");
+	await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 	// Mirror committed content into local config dirs so the baseline is clean.
 	await fs.mkdir(path.join(claudeConfigDir, "commands"), { recursive: true });
@@ -103,16 +103,16 @@ async function pushRemoteChange(
 		fx.baseDir,
 		`clone-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 	);
-	await simpleGit().clone(fx.bareDir, cloneDir);
-	await simpleGit(cloneDir).addConfig("user.email", "remote@test.com");
-	await simpleGit(cloneDir).addConfig("user.name", "Remote");
+	await gitClient().clone(fx.bareDir, cloneDir);
+	await gitClient(cloneDir).addConfig("user.email", "remote@test.com");
+	await gitClient(cloneDir).addConfig("user.name", "Remote");
 	const target = path.join(cloneDir, relPathInRepo);
 	await fs.mkdir(path.dirname(target), { recursive: true });
 	await fs.writeFile(target, newContent);
 	await addFiles(cloneDir, [relPathInRepo]);
 	await commitFiles(cloneDir, `remote: change ${relPathInRepo}`);
-	await simpleGit(cloneDir).push("origin", "main");
-	await simpleGit(fx.syncRepoDir).fetch("origin");
+	await gitClient(cloneDir).push("origin", "main");
+	await gitClient(fx.syncRepoDir).fetch("origin");
 }
 
 let fx: V2Fixture;

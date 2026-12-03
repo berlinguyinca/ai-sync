@@ -3,7 +3,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { simpleGit } from "simple-git";
 import { createBackup } from "../../core/backup.js";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import {
@@ -19,6 +18,7 @@ import { scanDirectory } from "../../core/scanner.js";
 import { installSkills } from "../../core/skills.js";
 import { loadSyncConfig } from "../../core/sync-config.js";
 import { ToolManifestSchema } from "../../core/tool-manifest.js";
+import { gitClient } from "../../git/client.js";
 import { isGitRepo } from "../../git/repo.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
 
@@ -115,7 +115,7 @@ export async function handleBootstrap(options: BootstrapOptions): Promise<Bootst
 	// Clone the remote repo
 	log(`Cloning ${options.repoUrl}...`);
 	try {
-		await simpleGit().clone(
+		await gitClient().clone(
 			options.repoUrl,
 			syncRepoDir,
 			options.branch ? ["--branch", options.branch] : [],

@@ -1,11 +1,11 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handlePush } from "../../src/cli/commands/push.js";
 import { ClaudeEnvironment } from "../../src/core/environment.js";
 import { readLocalFile, SyncError, syncPush } from "../../src/core/sync-engine.js";
+import { gitClient } from "../../src/git/client.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
 
 /** Claude environment rooted in the fixture HOME instead of the process HOME. */
@@ -46,7 +46,7 @@ function opts(extra: { dryRun?: boolean } = {}) {
 
 async function setVersion2(): Promise<void> {
 	await write(path.join(fx.repoDir, ".sync-version"), "2\n");
-	const git = simpleGit(fx.repoDir);
+	const git = gitClient(fx.repoDir);
 	await git.add(".sync-version");
 	await git.commit("v2");
 	await git.push("origin", "main");

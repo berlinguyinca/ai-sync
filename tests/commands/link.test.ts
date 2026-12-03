@@ -2,12 +2,12 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
-import { simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerLinkCommand } from "../../src/cli/commands/link.js";
 import type { Environment } from "../../src/core/environment.js";
 import { linkEnvironment, unlinkEnvironment } from "../../src/core/linker.js";
 import { detectRepoVersion } from "../../src/core/migration.js";
+import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
 /**
@@ -34,20 +34,20 @@ async function setupV2SyncRepo(baseDir: string) {
 	const syncRepoDir = path.join(baseDir, "sync-repo");
 
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await gitClient(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);
-	await simpleGit(syncRepoDir).addConfig("user.email", "test@test.com");
-	await simpleGit(syncRepoDir).addConfig("user.name", "Test");
+	await gitClient(syncRepoDir).addConfig("user.email", "test@test.com");
+	await gitClient(syncRepoDir).addConfig("user.name", "Test");
 	await addRemote(syncRepoDir, "origin", bareDir);
 
 	// Initial commit
 	await fs.writeFile(path.join(syncRepoDir, ".gitkeep"), "");
 	await addFiles(syncRepoDir, [".gitkeep"]);
 	await commitFiles(syncRepoDir, "initial commit");
-	await simpleGit(syncRepoDir).push("origin", "main");
-	await simpleGit(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
+	await gitClient(syncRepoDir).push("origin", "main");
+	await gitClient(syncRepoDir).branch(["--set-upstream-to=origin/main", "main"]);
 
 	// Mark as v2
 	await fs.writeFile(path.join(syncRepoDir, ".sync-version"), "2\n");
