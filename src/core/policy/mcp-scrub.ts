@@ -37,18 +37,25 @@ const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
 const URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
 const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
-const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|\$?'(?:[^'\\]|\\.)*'`;
 const ASSIGN_RE = new RegExp(
 	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=(${QUOTED}|[^\s'"]+)`,
 	"g",
 );
 const FLAGVAL_RE = new RegExp(
-	String.raw`(^|[\s;&|(,'"\`{])(--?[A-Za-z][A-Za-z0-9_.-]*)(\s+)(${QUOTED}|[^\s'"-][^\s'"]*)`,
+	String.raw`(^|[\s;&|(,'"\`{])(--?[A-Za-z][A-Za-z0-9_.-]*)(['"]?)(\s+|(?=['"]))(${QUOTED}|[^\s'"-][^\s'"]*)`,
+	"g",
+);
+const WINSWITCH_RE = new RegExp(
+	String.raw`(^|[\s;&|(,'"\`{])(\/[A-Za-z][A-Za-z0-9_.-]*)([:=])(${QUOTED}|[^\s'"]+)`,
 	"g",
 );
 const HEADER_NAME_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)/g;
 const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
-const JSONKV_RE = /(\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|[^\s,}\]"'\\{[]+)/g;
+// Backslash runs are capped and anchored (lookbehind) so long runs cannot cause quadratic scans.
+const JSONKV_RE =
+	/((?<!\\)\\{0,8}"([A-Za-z0-9_.-]+)\\{0,8}"\s*:\s*)(\\{0,8}"[^"\\]*\\{0,8}"|[^\s,}\]"'\\{[]+)/g;
+const SENSITIVE_OPEN_RE = /(?<!\\)\\{0,8}"([A-Za-z0-9_.-]+)\\{0,8}"\s*:\s*(?=[{[])/g;
 const placeholderState = new WeakMap<
 	SecretCtx,
 	{ used: Set<string>; next: Map<string, number>; size: number }
@@ -58,6 +65,12 @@ export function refName(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const m = REF.exec(value.trim());
 	return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
+}
+
+/** A reference whose variable name looks like an env name; `$HOME_secret` does not qualify. */
+function safeRef(value: string): boolean {
+	const name = refName(value);
+	return name !== null && /^[A-Z_][A-Z0-9_]*$/.test(name);
 }
 
 export function refsIn(value: string): string[] {
@@ -147,6 +160,9 @@ function unquote(v: string): { quote: string; bare: string } {
 	if (esc !== undefined && v.length >= 4 && v.endsWith(esc)) {
 		return { quote: esc, bare: v.slice(2, -2) };
 	}
+	if (v.startsWith("$'") && v.length >= 3 && v.endsWith("'")) {
+		return { quote: "'", bare: v.slice(2, -1) };
+	}
 	const q = v[0];
 	return (q === '"' || q === "'") && v.length >= 2 && v.endsWith(q)
 		? { quote: q, bare: v.slice(1, -1) }
@@ -223,6 +239,7 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 			? m
 			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
 	);
+	out = redactSensitiveOpen(out, ctx, fb);
 	out = out.replace(JSONKV_RE, (m, head: string, key: string, val: string) => {
 		if (!SENSITIVE.test(key) || refName(val) !== null || val === "") return m;
 		const open = /^\\*"/.exec(val)?.[0] ?? "";
@@ -236,18 +253,54 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 		if (!needsScrub(key, bare)) return m;
 		return `${lead}${name}=${quote}${placeholder(ctx, key, fb)}${quote}`;
 	});
-	out = out.replace(FLAGVAL_RE, (m, lead: string, flag: string, ws: string, val: string) => {
+	out = out.replace(WINSWITCH_RE, (m, lead: string, name: string, sep: string, val: string) => {
 		const { quote, bare } = unquote(val);
-		const key = flag.replace(/^-+/, "");
-		if (!SENSITIVE.test(key)) {
-			// Fail closed: a quoted payload after any flag may itself be a command line.
-			return quote === "" ? m : `${lead}${flag}${ws}${quote}${scrubValue(bare, ctx, fb)}${quote}`;
-		}
-		if (bare === "" || refName(bare) !== null) return m;
-		return `${lead}${flag}${ws}${quote}${placeholder(ctx, key, fb)}${quote}`;
+		const key = name.slice(1);
+		if (!SENSITIVE.test(key) || bare === "" || safeRef(bare)) return m;
+		return `${lead}${name}${sep}${quote}${placeholder(ctx, key, fb)}${quote}`;
 	});
+	out = out.replace(
+		FLAGVAL_RE,
+		(m, lead: string, flag: string, cq: string, ws: string, val: string) => {
+			const { quote, bare } = unquote(val);
+			const key = flag.replace(/^-+/, "");
+			const head = `${lead}${flag}${cq}${ws}`;
+			if (!SENSITIVE.test(key)) {
+				// Fail closed: a quoted payload after any flag may itself be a command line.
+				return quote === "" ? m : `${head}${quote}${scrubValue(bare, ctx, fb)}${quote}`;
+			}
+			if (bare === "" || safeRef(bare)) return m;
+			return `${head}${quote}${placeholder(ctx, key, fb)}${quote}`;
+		},
+	);
 	out = redactHeaders(out, ctx, fb);
 	return out.replace(new RegExp(TOKEN_SOURCE, "g"), () => placeholder(ctx, "token", fb));
+}
+
+/**
+ * `"key": {…}` / `"key": […]` under a sensitive key in free text: the whole balanced span goes
+ * (to the end of the text when unbalanced).
+ */
+function redactSensitiveOpen(text: string, ctx: SecretCtx, fb: string): string {
+	let out = "";
+	let last = 0;
+	for (const m of text.matchAll(SENSITIVE_OPEN_RE)) {
+		const start = (m.index ?? 0) + m[0].length;
+		if (start < last || !SENSITIVE.test(m[1] ?? "")) continue;
+		let depth = 0;
+		let end = text.length;
+		for (let i = start; i < text.length; i++) {
+			const c = text[i];
+			if (c === "{" || c === "[") depth++;
+			else if ((c === "}" || c === "]") && --depth === 0) {
+				end = i + 1;
+				break;
+			}
+		}
+		out += `${text.slice(last, start)}${placeholder(ctx, m[1] ?? "", fb)}`;
+		last = end;
+	}
+	return out + text.slice(last);
 }
 
 /** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
@@ -304,6 +357,9 @@ function scrubValue(value: string, ctx: SecretCtx, fb: string): string {
 	const t = value.trim();
 	if (jsonLike(t)) return scrubJson(t, ctx, fb);
 	if (secretLike(value) && ENTROPY.test(value)) return placeholder(ctx, fb, fb);
+	if (!/\s/.test(value) && refsIn(value).length > 0 && refsHideSecret(value, false)) {
+		return placeholder(ctx, fb, fb);
+	}
 	return redactInline(value, ctx, fb);
 }
 
@@ -338,7 +394,7 @@ function scrubArg(arg: string, prev: string | undefined, index: number, ctx: Sec
 	if (prev !== undefined && FLAG.test(prev) && !/^--[A-Za-z]/.test(arg)) {
 		const flag = prev.replace(/^-+/, "");
 		if (SENSITIVE.test(flag) && !HEADER_FLAGS.has(prev)) {
-			return refName(arg) !== null ? arg : placeholder(ctx, flag, fb);
+			return safeRef(arg) ? arg : placeholder(ctx, flag, fb);
 		}
 	}
 	if (arg.startsWith("-")) return scrubFlagArg(arg, ctx, fb);

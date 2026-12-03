@@ -202,7 +202,24 @@ policy/
     value (treated as an env name) are also not detected. Repeated
     credential flags get `_2`, `_3` suffixed placeholders. An env entry that
     only references another variable (`API_KEY: ${OTHER}`) is listed in
-    `unmapped`. Env references are read from scrubbed text only. Review
+    `unmapped`. Env references are read from scrubbed text only. Also
+    scrubbed (fail closed): quoted flag names (`'--token' 'x'`, `--token"x"`),
+    ANSI-C values (`--api-key=$'x'`), Windows switches `/password:x` and
+    `/password=x`, a literal glued to a reference (`${A}<token-like text>`),
+    a value after a credential flag whose reference name is not an upper-case
+    env name (`--token $HOME_secret`), and unquoted nested JSON under a
+    sensitive key in free text (the whole balanced `{...}`/`[...]` span is
+    replaced). Remaining known limits: Windows `/password x` (space-separated),
+    a `}`/`]` inside a string value of such unquoted nested JSON ends the
+    replaced span early, and the escape/backslash handling is capped at 8
+    consecutive backslashes per quote (longer runs are not matched, which
+    keeps scrub time linear). Name collisions are checked before de-duplication:
+    the first definition seen under a server name (even one merged into a
+    differently named server) is compared with every later definition of that
+    name, and a different one is reported in `conflicts` and dropped. Deferred
+    (not yet handled): env handling of `under()` with an injected home, the
+    `strings2` helper rename, OpenCode JSONC parsing and `projects.*.mcpServers`
+    import. Review
     `policy/import-report.json` and `mcp.yaml` before committing.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and

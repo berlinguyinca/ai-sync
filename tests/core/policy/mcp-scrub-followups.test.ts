@@ -1,0 +1,104 @@
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { importMcp } from "../../../src/core/policy/mcp.js";
+import { type SecretCtx, scrubArgs, scrubCommand } from "../../../src/core/policy/mcp-scrub.js";
+
+const ctx = (): SecretCtx => ({ id: "srv", source: "s", secrets: [], placeholders: [] });
+const args = (a: string[]): string => JSON.stringify(scrubArgs(a, ctx()).args);
+const cmd = (c: string): string => scrubCommand(c, ctx());
+const S = "hunter2x";
+const ref = (n: string): string => ["$", "{", n, "}"].join("");
+
+describe("issue #446: bounded time on backslash runs", () => {
+	const run = "\\".repeat(100_000);
+	const shapes: Array<[string, string]> = [
+		["bare run", run],
+		["run then quote", `${run}"`],
+		["run then json key", `${run}"apiKey${run}":`],
+		["quote then run", `"${run}`],
+		["assign then run", `--x=${run}"`],
+		["escaped quote run", `x ${run}"a${run}"`],
+		["flag then run", `--token ${run}`],
+	];
+	for (const [name, text] of shapes) {
+		it(`scrubs ${name} in well under 1s`, () => {
+			const t0 = performance.now();
+			args([text]);
+			cmd(text);
+			expect(performance.now() - t0).toBeLessThan(1000);
+		});
+	}
+});
+
+describe("issue #446: leak forms", () => {
+	const cases: Array<[string, () => string]> = [
+		["quoted flag, quoted value", () => cmd(`tool '--token' '${S}'`)],
+		["quoted flag, bare value", () => cmd(`tool "--token" ${S}`)],
+		["flag with attached quoted value", () => cmd(`tool --token"${S}"`)],
+		["flag with attached quoted value (arg)", () => args([`--token"${S}"`])],
+		["ANSI-C value in text", () => cmd(`tool --api-key=$'${S}'`)],
+		["ANSI-C value in arg", () => args([`--api-key=$'${S}'`])],
+		["Windows switch in text", () => cmd(`tool /password:${S}`)],
+		["Windows switch as arg", () => args([`/password:${S}`])],
+		["ref plus literal arg", () => args([`\${A}${S}${S}${S}1`])],
+		["flag then $VAR_suffix", () => args(["--token", `$HOME_${S}`])],
+		["flag then $VAR_suffix in text", () => cmd(`tool --token $HOME_${S}`)],
+		["unquoted nested JSON", () => cmd(`run --cfg {"auth":{"p":"${S}"}}`)],
+		["unquoted nested JSON array", () => cmd(`run --cfg {"tokens":["${S}"]}`)],
+	];
+	for (const [name, f] of cases) {
+		it(`scrubs ${name}`, () => {
+			expect(f()).not.toContain(S);
+		});
+	}
+
+	it("keeps benign look-alikes", () => {
+		expect(cmd("tool --port 80 --name x")).toBe("tool --port 80 --name x");
+		expect(args([`${ref("HOME")}/projects/app`])).toContain(`${ref("HOME")}/projects/app`);
+		expect(args(["--token", ref("MY_TOKEN")])).toContain(ref("MY_TOKEN"));
+		expect(cmd("cd /usr/local/bin")).toBe("cd /usr/local/bin");
+		expect(cmd(`run --cfg {"port":{"n":1}}`)).toContain(`"port":{"n":1}`);
+	});
+});
+
+describe("issue #446: reporting and ordering", () => {
+	const saved = { ...process.env };
+	afterEach(() => {
+		for (const k of ["CODEX_HOME", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR"]) {
+			if (saved[k] === undefined) delete process.env[k];
+			else process.env[k] = saved[k];
+		}
+	});
+	const mk = async (files: Record<string, unknown>): Promise<string> => {
+		const home = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-446-"));
+		for (const [f, v] of Object.entries(files)) {
+			await fs.mkdir(path.dirname(path.join(home, f)), { recursive: true });
+			await fs.writeFile(path.join(home, f), JSON.stringify(v));
+		}
+		process.env.CODEX_HOME = path.join(home, ".codex");
+		process.env.XDG_CONFIG_HOME = path.join(home, ".config");
+		process.env.PI_CODING_AGENT_DIR = path.join(home, ".pi", "agent");
+		return home;
+	};
+
+	it("reports an env key that fails EnvName by its safe form, not the raw key", async () => {
+		const home = await mk({
+			".claude.json": { mcpServers: { s: { command: "srv", env: { "my-key": "fake-value" } } } },
+		});
+		const r = await importMcp(home);
+		expect(r.inlineSecrets.map((x) => x.key)).toEqual(["env:ENTRY0"]);
+	});
+
+	it("reports a same-name conflict even when the first definition merged elsewhere", async () => {
+		const home = await mk({
+			".claude.json": { mcpServers: { foo: { command: "srv" } } },
+			".config/opencode/opencode.json": { mcp: { bar: { type: "local", command: ["srv"] } } },
+			".pi/agent/mcp.json": { mcpServers: { bar: { command: "other" } } },
+		});
+		const r = await importMcp(home);
+		expect(r.servers.map((s) => s.id)).toEqual(["foo"]);
+		expect(r.conflicts.some((c) => c.startsWith("bar:"))).toBe(true);
+	});
+});

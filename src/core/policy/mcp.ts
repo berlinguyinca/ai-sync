@@ -120,7 +120,8 @@ function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[], refs: str
 			unmapped.push(`${label}: env ${envShown(key, i)} references ${envShown(target, i)}`);
 		}
 		if (typeof value === "string" && value !== "" && refName(value) === null) {
-			recordSecret(ctx, ident(key, `env:ENTRY${i}`));
+			const shown = envShown(key, i);
+			recordSecret(ctx, shown === `ENTRY${i}` ? `env:${shown}` : shown);
 		}
 	});
 	Object.entries(raw.headers).forEach(([header, value], i) => {
@@ -144,6 +145,8 @@ interface Entry {
 
 interface Collected {
 	byId: Map<string, Entry>;
+	/** First definition seen under each server id, including ones merged into another server. */
+	names: Map<string, { identity: string; harness: HarnessId; text: string }>;
 	secrets: InlineSecret[];
 	conflicts: string[];
 	unmapped: string[];
@@ -218,19 +221,28 @@ function collect(raw: RawServer, c: Collected): void {
 	const before = c.secrets.length;
 	const norm = normalize(raw, c);
 	if (norm === null) return;
+	// Name collisions are checked first, against the first definition under each name (even one
+	// that was merged into a differently named server), so a conflict cannot vanish by dedupe.
+	const first = c.names.get(norm.server.id);
+	if (first !== undefined && first.identity !== norm.identity) {
+		c.conflicts.push(
+			`${norm.server.id}: ${first.harness} (${first.text}) vs ${raw.harness} (${describe(norm)})`,
+		);
+		return;
+	}
+	if (first === undefined) {
+		c.names.set(norm.server.id, {
+			identity: norm.identity,
+			harness: raw.harness,
+			text: describe(norm),
+		});
+	}
 	const dup = [...c.byId.values()].find((e) => e.norm.identity === norm.identity);
 	if (dup !== undefined) {
 		for (const n of norm.realEnv) dup.realEnv.add(n);
 		dup.norm.server.env = [...new Set([...dup.realEnv, ...dup.norm.placeholders])].sort();
 		dup.harnesses.push(raw.harness);
 		remapSecrets(c, norm.server.id, dup.norm.server.id, before);
-		return;
-	}
-	const same = c.byId.get(norm.server.id);
-	if (same !== undefined) {
-		c.conflicts.push(
-			`${norm.server.id}: ${same.harnesses[0]} (${describe(same.norm)}) vs ${raw.harness} (${describe(norm)})`,
-		);
 		return;
 	}
 	c.byId.set(norm.server.id, {
@@ -443,6 +455,7 @@ const SOURCES: SourceDef[] = [
 export async function importMcp(home: string, options: ImportMcpOptions = {}): Promise<McpImport> {
 	const c: Collected = {
 		byId: new Map(),
+		names: new Map(),
 		secrets: [],
 		conflicts: [],
 		unmapped: [],
