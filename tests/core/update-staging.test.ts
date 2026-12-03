@@ -382,16 +382,24 @@ describe("update staging", () => {
 
 	describe("ambient git environment", () => {
 		const leaked = ["GIT_DIR", "GIT_WORK_TREE"] as const;
-		afterEach(() => {
-			for (const k of leaked) delete process.env[k];
+		const saved: Record<string, string | undefined> = {};
+		const restore = (): void => {
+			for (const k of leaked) {
+				if (saved[k] === undefined) delete process.env[k];
+				else process.env[k] = saved[k];
+			}
+		};
+		beforeEach(() => {
+			for (const k of leaked) saved[k] = process.env[k];
 		});
+		afterEach(restore);
 
 		it("performUpdate ignores a leaked GIT_DIR and GIT_WORK_TREE", async () => {
 			const sha = fx.publish({ version: "2" });
 			process.env.GIT_DIR = path.join(fx.root, "no-such-git-dir");
 			process.env.GIT_WORK_TREE = fx.root;
 			const res = await performUpdate(true);
-			for (const k of leaked) delete process.env[k];
+			restore();
 			expect(res.message).toContain(sha.slice(0, 7));
 			expect(res.updated).toBe(true);
 			expect(git(fx.installDir, "rev-parse", "HEAD")).toBe(sha);

@@ -42,6 +42,7 @@ async function run(cwd: string, cmd: string, args: string[], timeout: number): P
 	const isNpm = cmd === "npm";
 	await execFileAsync(isNpm && IS_WINDOWS ? "npm.cmd" : cmd, args, {
 		cwd,
+		// Intentionally also applied to npm children: no install step needs ambient GIT_* overrides.
 		env: sanitizedGitEnv(),
 		timeout,
 		maxBuffer: 16 * 1024 * 1024,
