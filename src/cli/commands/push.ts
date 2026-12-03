@@ -24,7 +24,7 @@ export interface PushOptions {
  */
 export async function handlePush(options: PushOptions): Promise<SyncPushResult> {
 	const environments = getEnabledEnvironmentInstances();
-	return syncPush({
+	const result = await syncPush({
 		claudeDir: options.claudeDir ?? getClaudeDir(),
 		syncRepoDir: options.repoPath ?? getSyncRepoDir(),
 		environments,
@@ -33,6 +33,8 @@ export async function handlePush(options: PushOptions): Promise<SyncPushResult> 
 		verbose: options.verbose,
 		skipDiscovery: options.skipDiscovery,
 	});
+	if (result.errors) process.exitCode = 1;
+	return result;
 }
 
 /**

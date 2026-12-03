@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import type { Environment } from "../environment.js";
+import { BACKUP_DIR_RE } from "../skill-backups.js";
 import { LENIENT_WARNING, parseFrontmatter } from "./frontmatter.js";
 import { exists, isBrokenSymlink, listDir, rel, walk } from "./fs-utils.js";
 import { IssueCollector, type Verifier, type VerifyOptions, type VerifyResult } from "./types.js";
@@ -146,6 +147,7 @@ export const claudeVerifier: Verifier = {
 		const walkSkills = async (dir: string, depth: number) => {
 			for (const entry of await listDir(dir)) {
 				if (entry.name.startsWith(".")) continue;
+				if (depth === 0 && BACKUP_DIR_RE.test(entry.name)) continue; // reported as BACKUP_IN_SKILL_DIR
 				const full = path.join(dir, entry.name);
 				if (!(await isDir(full))) continue;
 				if (await exists(path.join(full, "SKILL.md"))) await checkSkill(full);

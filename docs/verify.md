@@ -1,16 +1,41 @@
 # `ai-sync verify`
 
 Proves that the synced tool configuration on this machine actually loads.
-It is read-only: it never writes, repairs or deletes anything.
+It is read-only by default. The one exception is `--fix-backups`, which moves
+backup directories out of skill dirs (see below).
 
 ```bash
 ai-sync verify                      # every enabled environment
 ai-sync verify --env claude         # one environment
 ai-sync verify --json               # machine-readable output on stdout
+ai-sync verify --fix-backups        # move backup dirs out of skill dirs, then verify
 ```
 
 Exit codes: `0` ok, `1` errors found, `2` usage or internal failure (for
 example an unknown `--env`).
+
+## Backup dirs in skill dirs (`BACKUP_IN_SKILL_DIR`)
+
+Installers sometimes leave `foo.bak` or `foo.pre-<sha>.bak` directories inside
+a skills dir, where harness skill scanners pick them up as real skills. Every
+environment is checked: directories directly under `skills/` (and the
+environment's slash-command dir, for example `commands/`) whose name matches
+`/\.(bak|pre-[0-9a-f]{7,})(\.|$)/` are reported as errors with
+`"code": "BACKUP_IN_SKILL_DIR"`. Names like `pre-commit` or `foo-pre-release`
+do not match.
+
+`ai-sync verify --fix-backups` moves them (under the sync lock; exit 75 if
+another ai-sync process holds it) to
+`$XDG_STATE_HOME/ai-sync/backups/skills/<stamp>/`, falling back to
+`~/.local/state/ai-sync/backups/skills/<stamp>/`, then re-runs verify. Across
+devices it copies, verifies file contents, then removes the source; it never
+overwrites an existing destination. It continues past a failed move, prints
+each move and failure, and exits 1 if any move failed.
+
+Matching is by name only: a real skill that happens to be named `x.bak` or
+`x.pre-<7+ hex>` would be moved too. It is recoverable from the state dir.
+Symlinks to directories are moved as links, not followed; broken links and
+links to files are ignored.
 
 ## Claude Code checks
 
@@ -62,6 +87,8 @@ dependency. Other environments can add a verifier with `registerVerifier` in
   "warnings": []
 }
 ```
+
+Issues may carry an optional `"code"` (currently only `BACKUP_IN_SKILL_DIR`).
 
 Problems are short fixed strings; file contents and secrets are never
 included. At most 200 errors and 200 warnings are reported; when more exist

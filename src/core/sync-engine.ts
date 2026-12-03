@@ -1,6 +1,8 @@
+import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import pc from "picocolors";
+import { simpleGit } from "simple-git";
 import {
 	addFiles,
 	commitFiles,
@@ -13,6 +15,7 @@ import {
 import { createBackup } from "./backup.js";
 import { makeAllowlistFn, makeDefaultAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
+import { isPathIgnored } from "./manifest.js";
 import { createAdapter } from "./merge/adapters/index.js";
 import { defaultMergeConfig, loadMergeConfig, type MergeConfig } from "./merge/config.js";
 import { tryAiMerge } from "./merge/index.js";
@@ -75,6 +78,51 @@ async function writeFilePreservingMode(
 	const stat = await fs.stat(srcPath);
 	await fs.writeFile(destPath, content);
 	await fs.chmod(destPath, stat.mode);
+}
+
+/**
+ * Thrown when sync cannot proceed safely (unreadable file, unexpected I/O failure).
+ * Messages name paths only, never file contents; the original error is on `cause`.
+ */
+export class SyncError extends Error {
+	override name = "SyncError";
+}
+
+/** Short, content-free description of an fs error (its errno code). */
+function errCode(err: unknown): string {
+	return (err as NodeJS.ErrnoException).code ?? "unknown error";
+}
+
+/**
+ * True if `target` exists. Absence (ENOENT/ENOTDIR) is a normal answer; any other
+ * failure (EACCES, EIO, ...) means we cannot tell, so it throws SyncError.
+ */
+async function pathExists(
+	target: string,
+	what: string,
+	mode: number = fsConstants.F_OK,
+): Promise<boolean> {
+	try {
+		await fs.access(target, mode);
+		return true;
+	} catch (err) {
+		if (isNotFound(err)) return false;
+		throw new SyncError(`push: cannot access ${what} ${target} (${errCode(err)})`, { cause: err });
+	}
+}
+
+/**
+ * Reads a local file for push. Returns null when the file vanished between scan and read
+ * (absent is fine: it was deleted concurrently, so there is nothing to push). Any other
+ * failure throws SyncError naming the path (never contents).
+ */
+export async function readLocalFile(srcPath: string): Promise<string | null> {
+	try {
+		return await fs.readFile(srcPath, "utf-8");
+	} catch (err) {
+		if (isNotFound(err)) return null;
+		throw new SyncError(`push: cannot read ${srcPath} (${errCode(err)})`, { cause: err });
+	}
 }
 
 /**
@@ -219,10 +267,9 @@ function getRepoSubdir(syncRepoDir: string, envId: string, version: 1 | 2): stri
 async function syncSharedDirectory(syncRepoDir: string): Promise<string[]> {
 	const sharedDir = path.join(syncRepoDir, "shared");
 	const changedFiles: string[] = [];
-	try {
-		await fs.access(sharedDir);
-	} catch {
-		return changedFiles; // shared/ doesn't exist yet
+	// Absent is fine: shared/ doesn't exist yet. Unreadable/inaccessible throws SyncError.
+	if (!(await pathExists(sharedDir, "shared dir", fsConstants.R_OK | fsConstants.X_OK))) {
+		return changedFiles;
 	}
 	// Use scanDirectory from scanner.ts to get all files under shared/
 	const sharedFiles = await scanDirectory(sharedDir);
@@ -230,6 +277,57 @@ async function syncSharedDirectory(syncRepoDir: string): Promise<string[]> {
 		changedFiles.push(`shared/${relativePath}`);
 	}
 	return changedFiles;
+}
+
+/**
+ * Builds the predicate deciding which sync-repo paths push may stage. Env
+ * subdirectories (v2) go through that env's allowlist (so `plugins: false` and
+ * `exclude` hold here too); v1 flat `plugins/` paths go through the default
+ * allowlist. Everything else (README, tools/, shared/, ...) is only subject to
+ * the global ignore (node_modules at any depth).
+ */
+function makeRepoStageFilter(
+	envs: readonly Environment[],
+	version: number,
+	syncConfig: SyncConfig,
+): (repoPath: string) => boolean {
+	const envAllow = envs.map((env) => ({
+		prefix: `${env.id}/`,
+		allow: makeAllowlistFn(env, syncConfig),
+	}));
+	const defaultAllow = makeDefaultAllowlistFn(syncConfig);
+	return (repoPath) => {
+		if (isPathIgnored(repoPath, [])) return false;
+		if (version === 2) {
+			const match = envAllow.find((e) => repoPath.startsWith(e.prefix));
+			if (match) return match.allow(repoPath.slice(match.prefix.length));
+			return true;
+		}
+		return repoPath.startsWith("plugins/") ? defaultAllow(repoPath) : true;
+	};
+}
+
+const UNTRACK_CHUNK = 100;
+
+/**
+ * Removes already-tracked node_modules paths from the index (`git rm --cached`),
+ * leaving the working tree untouched. Returns the untracked paths.
+ */
+async function untrackIgnoredPaths(syncRepoDir: string): Promise<string[]> {
+	const git = simpleGit(syncRepoDir);
+	const listed = await git.raw(["ls-files", "-z", "--", ":(glob)**/node_modules/**"]);
+	const tracked = listed.split("\0").filter((p) => p.length > 0);
+	for (let i = 0; i < tracked.length; i += UNTRACK_CHUNK) {
+		await git.raw([
+			"rm",
+			"-r",
+			"--cached",
+			"--quiet",
+			"--",
+			...tracked.slice(i, i + UNTRACK_CHUNK),
+		]);
+	}
+	return tracked;
 }
 
 /**
@@ -282,10 +380,8 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				const homeDir = options.homeDir ?? path.dirname(configDir);
 				const repoSubdir = getRepoSubdir(syncRepoDir, env.id, 2);
 
-				try {
-					await fs.access(configDir);
-				} catch {
-					// Config dir doesn't exist for this env, skip
+				if (!(await pathExists(configDir, "config dir"))) {
+					// Absent is fine: this harness is not installed on this machine, nothing to push.
 					verboseLog(options, `Config dir not found for ${env.id}, skipping`);
 					perEnvironment[env.id] = { filesUpdated: 0, fileChanges: [] };
 					continue;
@@ -309,7 +405,8 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 						skippedLinks.push(`${env.id}: ${relativePath}`);
 						continue;
 					}
-					let content = await fs.readFile(srcPath, "utf-8");
+					let content = await readLocalFile(srcPath);
+					if (content === null) continue; // vanished since scan
 					if (needsPathRewrite(relativePath, env)) {
 						verboseLog(options, `Rewriting paths in ${relativePath}`);
 						try {
@@ -329,8 +426,10 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 					await writeFilePreservingMode(srcPath, destPath, content);
 				}
 
-				// Delete files from repo subdir that no longer exist locally
-				try {
+				// Delete files from repo subdir that no longer exist locally.
+				// Absent is fine: a first push (or a dry run) has no repo subdir to prune yet.
+				// Any other failure (unreadable dir, failed rm) propagates; it is never swallowed.
+				if (await pathExists(repoSubdir, "repo dir")) {
 					const repoFiles = await scanDirectory(repoSubdir, allowlistFn);
 					const localFileSet = new Set(localFiles);
 					for (const repoFile of repoFiles) {
@@ -347,14 +446,14 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 							planned.push({ path: `${env.id}/${repoFile}`, type: "deleted" });
 							continue;
 						}
-						await fs.rm(path.join(repoSubdir, repoFile));
+						await fs.rm(path.join(repoSubdir, repoFile), { force: true });
 					}
-				} catch {
-					// Subdir might not exist yet
 				}
 
 				perEnvironment[env.id] = { filesUpdated: 0, fileChanges: [] };
 			} catch (err) {
+				// SyncError means an unsafe/unreadable state: abort the whole push loudly.
+				if (err instanceof SyncError) throw err;
 				errors[env.id] = err instanceof Error ? err.message : String(err);
 				perEnvironment[env.id] = { filesUpdated: 0, fileChanges: [] };
 			}
@@ -370,7 +469,8 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		for (const relativePath of localFiles) {
 			const srcPath = path.join(claudeDir, relativePath);
 			const destPath = path.join(syncRepoDir, relativePath);
-			let content = await fs.readFile(srcPath, "utf-8");
+			let content = await readLocalFile(srcPath);
+			if (content === null) continue; // vanished since scan
 			if (path.basename(relativePath) === "settings.json") {
 				verboseLog(options, "Rewriting paths in settings.json");
 				content = rewritePathsForRepo(content, homeDir);
@@ -393,7 +493,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				continue;
 			}
 			verboseLog(options, `Removing deleted file: ${repoFile}`);
-			await fs.rm(path.join(syncRepoDir, repoFile));
+			await fs.rm(path.join(syncRepoDir, repoFile), { force: true });
 		}
 	}
 
@@ -427,6 +527,9 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		};
 	}
 
+	// Untrack node_modules trees committed by older versions (index only, disk untouched).
+	await untrackIgnoredPaths(syncRepoDir);
+
 	// Check git status
 	verboseLog(options, "Checking git status...");
 	const status = await getStatus(syncRepoDir);
@@ -456,10 +559,19 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		};
 	}
 
+	// Only allowlisted paths are ever staged; staged deletions (untracking) still count.
+	const isStageable = makeRepoStageFilter(envs, version, syncConfig);
+	const stageFiles = status.files.filter((f) => isStageable(f.path) || f.index === "D");
+
 	// Build file change list from git status
-	const fileChanges: FileChange[] = status.files.map((f) => ({
+	const fileChanges: FileChange[] = stageFiles.map((f) => ({
 		path: f.path,
-		type: f.working_dir === "?" ? "added" : f.working_dir === "D" ? "deleted" : "modified",
+		type:
+			f.working_dir === "?"
+				? "added"
+				: f.working_dir === "D" || f.index === "D"
+					? "deleted"
+					: "modified",
 	}));
 
 	// Update per-environment stats
@@ -480,7 +592,12 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	// Stage, commit, push
 	verboseLog(options, `Staging ${fileChanges.length} file(s)...`);
 	const sharedFiles = await syncSharedDirectory(syncRepoDir);
-	const filesToStage = [...new Set([...status.files.map((f) => f.path), ...sharedFiles])];
+	const filesToStage = [
+		...new Set([
+			...stageFiles.filter((f) => isStageable(f.path)).map((f) => f.path),
+			...sharedFiles,
+		]),
+	];
 
 	// Tool discovery (non-fatal)
 	if (!options.skipDiscovery) {
@@ -527,8 +644,23 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	if (filesToStage.length > 0) {
 		await addFiles(syncRepoDir, filesToStage);
 	}
-	verboseLog(options, "Committing...");
-	await commitFiles(syncRepoDir, "sync: update config");
+	const afterStage = await getStatus(syncRepoDir);
+	if (afterStage.staged.length === 0 && afterStage.ahead === 0) {
+		return {
+			filesUpdated: 0,
+			pushed: false,
+			message: "No changes to push",
+			fileChanges: [],
+			perEnvironment: undefined,
+			errors: errorsResult,
+			skippedLinks: skippedLinks.length > 0 ? skippedLinks : undefined,
+			dryRun: options.dryRun,
+		};
+	}
+	if (afterStage.staged.length > 0) {
+		verboseLog(options, "Committing...");
+		await commitFiles(syncRepoDir, "sync: update config");
+	}
 	verboseLog(options, "Pushing to remote...");
 	await pushToRemote(syncRepoDir);
 

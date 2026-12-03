@@ -31,7 +31,10 @@ export const Provenance = z.strictObject({
 });
 export type Provenance = z.infer<typeof Provenance>;
 
-const ItemId = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/, {
+/** Shape of every item id (and of skill names, which become directory names). */
+export const ITEM_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
+
+const ItemId = z.string().regex(ITEM_ID_RE, {
 	message: "id must match ^[a-z0-9][a-z0-9._-]*$",
 });
 
@@ -137,12 +140,19 @@ export type SkillSource = z.infer<typeof SkillSource>;
 export const HookEvent = z.enum(["session_start", "pre_tool", "post_tool", "stop", "user_prompt"]);
 export type HookEvent = z.infer<typeof HookEvent>;
 
+/** A capability a hook needs and a machine offers, e.g. `service:herdr-7878`. */
+export const Capability = z.string().regex(/^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$/, {
+	message: "capability must look like service:<name>",
+});
+
 /** Abstract hook in `hooks.yaml`: event + command + optional matcher. */
 export const HookDef = z.strictObject({
 	...itemShape,
 	event: HookEvent,
 	command: nonEmpty,
 	matcher: nonEmpty.optional(),
+	/** Capabilities a machine must list in `provides` for this hook to render there. */
+	requires: z.array(Capability).min(1).optional(),
 	harnesses: Harnesses.default(["all"]),
 });
 export type HookDef = z.infer<typeof HookDef>;
@@ -158,6 +168,8 @@ export const MachineFile = z.strictObject({
 		.default({}),
 	/** Hook id -> enabled on this machine (e.g. local-service hooks). Absent means enabled. */
 	hooks: z.record(ItemId, z.boolean()).default({}),
+	/** Capabilities this machine offers (matched against a hook's `requires`). */
+	provides: z.array(Capability).optional(),
 	harnesses: z.array(HarnessId).optional(),
 });
 export type MachineFile = z.infer<typeof MachineFile>;

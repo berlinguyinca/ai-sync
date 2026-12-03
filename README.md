@@ -266,7 +266,9 @@ ai-sync bootstrap <url> --force   # re-clone if sync repo exists
 
 ### `ai-sync update`
 
-Checks for and applies tool updates. ai-sync also checks automatically once every 24 hours on startup (disable with `--no-update-check`).
+Checks for and applies tool updates safely. The new `main` commit is cloned into `<installDir>.staging-<sha>`, then `npm ci`, the build and the tests run there. Only if all pass is it swapped into the install dir; the previous version is kept at `<installDir>.prev`. Machine-local files (untracked files, `.environments.json`) are copied across. On failure the install is left untouched and the failing step (`fetch`, `clone`, `install`, `build`, `test` or `swap`) is written to `$XDG_STATE_HOME/ai-sync/update-failure.json` (default `~/.local/state/ai-sync/`).
+
+On startup ai-sync only checks once every 24 hours and prints a one-line notice when an update is available (plus a warning if that commit already failed); it never stages or swaps. Disable with `--no-update-check`. If the install dir is ever missing, re-run `install.sh` to recover; to roll back manually, `mv <installDir>.prev <installDir>`.
 
 ```bash
 ai-sync update

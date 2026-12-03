@@ -101,8 +101,9 @@ if (isDirectRun) {
 	const isUpdateCommand = process.argv.includes("update");
 
 	if (!skipUpdate && !isUpdateCommand) {
-		startupUpdateCheck().then((msg) => {
-			if (msg) console.log(pc.cyan(msg));
+		startupUpdateCheck().then((res) => {
+			if (res) console.log(pc.cyan(res.notice));
+			if (res?.warning) console.log(pc.yellow(res.warning));
 			program.parseAsync();
 		});
 	} else {
