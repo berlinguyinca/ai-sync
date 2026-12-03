@@ -25,8 +25,7 @@ export async function initRepo(repoPath: string): Promise<void> {
 		throw new Error(`Directory does not exist: ${repoPath}`);
 	}
 
-	// Use -b main to ensure consistent branch name across platforms
-	// (some systems default to "master")
+	// Kept despite init.defaultBranch: that config is per machine (many default to "master").
 	await gitClient(repoPath).init(["--initial-branch=main"]);
 }
 

@@ -5,6 +5,19 @@ import { simpleGit } from "simple-git";
 import { z } from "zod";
 import { ensureStateDir, getStateDir } from "../platform/paths.js";
 
+/**
+ * Crash-recovery journal for pull/push runs.
+ *
+ * Lock ownership: nothing in this module takes a lock. `beginJournal`, `advanceJournal`,
+ * `clearJournal`, `recoverIfInterrupted` and `writeAtomic` are not safe to run concurrently;
+ * the caller must hold the sync lock for the whole operation.
+ *
+ * Branch guard: the journal records the branch checked out at begin (`null` for detached
+ * HEAD). Recovery resets only when the current branch matches (detached matches only
+ * detached). Journals with no `branch` field keep the old behavior: no branch check.
+ * Detecting the branch uses `git branch --show-current`, which needs git >= 2.22.
+ */
+
 const JournalSchema = z.object({
 	op: z.enum(["pull", "push"]),
 	startedAt: z.string(),
@@ -12,6 +25,11 @@ const JournalSchema = z.object({
 		.string()
 		.regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, "preHead must be a full hex object id"),
 	backupDir: z.string().optional(),
+	/**
+	 * Branch checked out when the operation began. `null` means HEAD was detached.
+	 * Absent in journals written before this field existed (recovery then skips the branch guard).
+	 */
+	branch: z.string().nullable().optional(),
 	phase: z.enum(["fetched", "rebased", "applying", "done"]),
 });
 
@@ -23,6 +41,7 @@ export type RecoverySkipReason =
 	| "unpushed-commits"
 	| "dirty-worktree"
 	| "unknown-pre-head"
+	| "branch-mismatch"
 	| "push-operation"
 	| "corrupt-journal";
 
@@ -39,6 +58,10 @@ export interface RecoveryReport {
 	skipped?: RecoverySkipReason;
 	/** Unpushed commits that blocked the reset. */
 	unpushedCommits?: string[];
+	/** Branch the journal began on; null if detached (set with `branch-mismatch`). */
+	journalBranch?: string | null;
+	/** Branch checked out at recovery; empty when detached (set with `branch-mismatch`). */
+	currentBranch?: string;
 	/** Where an unparseable journal was moved for inspection. */
 	corruptPath?: string;
 }
@@ -48,8 +71,45 @@ export function getJournalPath(): string {
 	return path.join(getStateDir(), "journal.json");
 }
 
-/** Writes `contents` to `target` atomically: temp file in the same dir, fsync, rename. */
-/** @internal exported for tests. */
+/** Errno codes meaning the platform cannot open or fsync a directory (e.g. Windows). */
+const IGNORED_DIR_SYNC_ERRORS: ReadonlySet<string> = new Set(["EISDIR", "EPERM", "EINVAL"]);
+
+function isIgnoredDirSyncError(error: unknown): boolean {
+	return IGNORED_DIR_SYNC_ERRORS.has((error as NodeJS.ErrnoException).code ?? "");
+}
+
+/**
+ * Best-effort fsync of `target`'s directory. Errors in IGNORED_DIR_SYNC_ERRORS are
+ * swallowed; any other failure propagates, even though the rename already succeeded.
+ */
+async function syncParentDir(target: string): Promise<void> {
+	let dir: fs.FileHandle;
+	try {
+		dir = await fs.open(path.dirname(target), "r");
+	} catch (error) {
+		if (isIgnoredDirSyncError(error)) return;
+		throw error;
+	}
+	try {
+		await dir.sync();
+	} catch (error) {
+		if (!isIgnoredDirSyncError(error)) throw error;
+	} finally {
+		// A close failure must not mask an error thrown from sync above.
+		await dir.close().catch(() => undefined);
+	}
+}
+
+/**
+ * Writes `contents` to `target` atomically: temp file in the same dir, fsync, rename,
+ * then a best-effort fsync of the parent directory so the rename survives a crash.
+ *
+ * Lock ownership: see the module header; the caller must hold the sync lock.
+ * Note: if the directory fsync fails with a non-ignored error after the rename, this
+ * throws although `target` was already replaced (the new content is in place).
+ *
+ * @internal exported for tests.
+ */
 export async function writeAtomic(target: string, contents: string): Promise<void> {
 	ensureStateDir();
 	const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
@@ -62,6 +122,7 @@ export async function writeAtomic(target: string, contents: string): Promise<voi
 			await handle.close();
 		}
 		await fs.rename(tmp, target);
+		await syncParentDir(target);
 	} catch (error) {
 		await fs.rm(tmp, { force: true });
 		throw error;
@@ -73,11 +134,14 @@ async function writeJournal(journal: SyncJournal): Promise<void> {
 }
 
 /**
- * Starts a journal for an operation. Throws when an unfinished journal exists:
+ * Starts a journal for an operation, recording `repoDir`'s current branch (`null` when
+ * detached) so recovery can refuse to reset a different branch. A caller-supplied
+ * `journal.branch` (including null) wins over the live branch. Requires the sync lock
+ * (see module header). Throws when an unfinished journal exists:
  * overwriting it would lose the original `preHead`, so the caller must run
  * `recoverIfInterrupted` first. A completed ("done") journal is replaced.
  */
-export async function beginJournal(journal: SyncJournal): Promise<void> {
+export async function beginJournal(journal: SyncJournal, repoDir: string): Promise<void> {
 	let existing: SyncJournal | null;
 	try {
 		existing = await readJournal();
@@ -92,7 +156,15 @@ export async function beginJournal(journal: SyncJournal): Promise<void> {
 			`An unfinished sync journal exists (op=${existing.op}, phase=${existing.phase}); run recoverIfInterrupted before starting a new operation`,
 		);
 	}
-	await writeJournal(journal);
+	const branch =
+		journal.branch !== undefined ? journal.branch : await currentBranch(simpleGit(repoDir));
+	await writeJournal({ ...journal, branch });
+}
+
+/** Current branch name; null when HEAD is detached. Needs git >= 2.22. */
+async function currentBranch(git: Git): Promise<string | null> {
+	const name = (await git.raw(["branch", "--show-current"])).trim();
+	return name === "" ? null : name;
 }
 
 /** Moves the active journal to a new phase. Throws when no journal exists. */
@@ -176,8 +248,12 @@ async function unpushedCommits(git: Git, preHead: string): Promise<string[]> {
 async function resetBlocker(
 	git: Git,
 	journal: SyncJournal,
-): Promise<{ reason: RecoverySkipReason; commits?: string[] } | null> {
+): Promise<{ reason: RecoverySkipReason; commits?: string[]; current?: string } | null> {
 	if (journal.op === "push") return { reason: "push-operation" };
+	if (journal.branch !== undefined) {
+		const current = await currentBranch(git);
+		if (current !== journal.branch) return { reason: "branch-mismatch", current: current ?? "" };
+	}
 	if (!(await commitExists(git, journal.preHead))) return { reason: "unknown-pre-head" };
 	const commits = await unpushedCommits(git, journal.preHead);
 	if (commits.length > 0) return { reason: "unpushed-commits", commits };
@@ -208,7 +284,8 @@ async function quarantineCorrupt(): Promise<string> {
  * Recovers a sync run that was interrupted (journal still present).
  * Aborts an in-progress rebase/merge, then resets HEAD to the journal's
  * `preHead` only when that cannot lose unpushed local commits or uncommitted
- * changes. The journal is cleared once git state has been handled.
+ * changes, and only while still on the branch the journal began on. The caller
+ * must hold the sync lock. The journal is cleared once git state has been handled.
  *
  * A corrupt journal is moved to `journal.json.corrupt` and reported; git is
  * left untouched. Returns null when there is nothing to recover.
@@ -252,5 +329,8 @@ export async function recoverIfInterrupted(repoDir: string): Promise<RecoveryRep
 		reset: blocker === null,
 		skipped: blocker?.reason,
 		unpushedCommits: blocker?.commits,
+		...(blocker?.reason === "branch-mismatch"
+			? { journalBranch: journal.branch, currentBranch: blocker.current }
+			: {}),
 	};
 }
