@@ -6,6 +6,8 @@ export interface VerifyIssue {
 	path: string;
 	/** Short description of the problem. */
 	problem: string;
+	/** Stable machine-readable code, when the issue has one. */
+	code?: string;
 }
 
 export interface VerifyResult {
@@ -40,8 +42,8 @@ export class IssueCollector {
 	warnings: VerifyIssue[] = [];
 	truncated = false;
 
-	error(path: string, problem: string): void {
-		this.add(this.errors, { path, problem });
+	error(path: string, problem: string, code?: string): void {
+		this.add(this.errors, code ? { path, problem, code } : { path, problem });
 	}
 
 	warn(path: string, problem: string): void {
