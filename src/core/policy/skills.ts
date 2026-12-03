@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import type { Environment } from "../environment.js";
-import { HarnessId, type Policy } from "./schema.js";
+import { HarnessId, ITEM_ID_RE, type Policy } from "./schema.js";
 
 /**
  * Skill exposure planner (pure data, no filesystem access).
@@ -40,25 +40,26 @@ export const SKILL_MECHANISMS: Record<HarnessId, { mechanism: Exposure; reason: 
 	claude: {
 		mechanism: "symlink",
 		reason:
-			"Claude Code only scans ~/.claude/skills and follows links, so one link per skill keeps a single physical copy.",
+			"Per harness docs, Claude Code loads ~/.claude/skills and follows links, so one link per skill keeps a single physical copy. Load proof is the executor child's job (spec section Skills).",
 	},
 	codex: {
 		mechanism: "native-shared",
-		reason: "Codex reads ~/.agents/skills directly; nothing to create.",
+		reason:
+			"Per harness docs, Codex reads ~/.agents/skills directly; nothing to create. Load proof is the executor child's job (spec section Skills).",
 	},
 	opencode: {
 		mechanism: "native-shared",
-		reason: "OpenCode reads ~/.agents/skills directly; nothing to create.",
+		reason:
+			"Per harness docs, OpenCode reads ~/.agents/skills directly; load proof is the executor child's job (spec section Skills). Note OpenCode also scans ~/.claude/skills, so the Claude symlinks may make it see a skill twice.",
 	},
 	pi: {
 		mechanism: "symlink",
 		reason:
-			"Pi would accept a link, but PiEnvironment.followExternalSymlinks() is false (a tampered link must not pull outside files into a sync), so a link is invisible to sync and the plan downgrades to copy.",
+			"PiEnvironment.followExternalSymlinks() is false. That governs ai-sync's own sync walker (a symlink under Pi's config dir would not be synced or verified), not Pi's runtime, so the plan downgrades to copy. A copy costs a second physical copy and risks drift: the executor child must refresh and drift-check copies.",
 	},
 };
 
 const HARNESS_ORDER = HarnessId.options;
-const SKILL_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 
 /**
  * Skill names for one source: `names` when present, else the item `id`
@@ -70,14 +71,8 @@ function skillNames(id: string, names: string[] | undefined): string[] {
 
 function assertSafeName(name: string, root: string): string {
 	const source = path.join(root, name);
-	const rel = path.relative(root, source);
-	if (
-		!SKILL_NAME.test(name) ||
-		name.includes("..") ||
-		rel !== name ||
-		rel.startsWith("..") ||
-		path.isAbsolute(rel)
-	) {
+	// Defense in depth: the regex already forbids separators and dots-first names.
+	if (!ITEM_ID_RE.test(name) || path.relative(root, source) !== name) {
 		throw new SkillPlanError(`invalid skill name ${JSON.stringify(name)}: must be a plain name`);
 	}
 	return source;
@@ -95,10 +90,15 @@ function mechanismFor(harness: HarnessId, env: Environment): Exposure {
 }
 
 /**
+ * Home coupling: `source` and native-shared targets derive from `home`, while symlink/copy
+ * targets come from `env.getConfigDir()` (process env), so callers must pass the same home
+ * the environments resolve against.
+ *
  * Plan how every policy skill is exposed to each harness it lists.
  * A listed harness with no matching Environment throws (the caller gave an incomplete
  * environment set; silently skipping would hide a skill from a harness). The same
- * skill name from two sources for one harness also throws.
+ * skill name from any two sources (or twice from one) throws, since all
+ * harnesses share one physical dir per name.
  */
 export function planSkillExposure(
 	p: Policy,
@@ -107,17 +107,21 @@ export function planSkillExposure(
 ): SkillPlanEntry[] {
 	const root = path.join(home, ".agents", "skills");
 	const plan: SkillPlanEntry[] = [];
-	const seen = new Set<string>();
+	const owners = new Map<string, string>();
 	for (const s of p.skills) {
 		const harnesses = expandHarnesses(s.harnesses);
 		for (const name of skillNames(s.id, s.names)) {
 			const source = assertSafeName(name, root);
+			const owner = owners.get(name);
+			if (owner !== undefined) {
+				throw new SkillPlanError(
+					`skill ${name} is provided by both ${owner} and ${s.id}: one physical copy per name`,
+				);
+			}
+			owners.set(name, s.id);
 			for (const harness of harnesses) {
 				const env = envs.find((e) => e.id === harness);
 				if (!env) throw new SkillPlanError(`no environment for harness ${harness} (skill ${name})`);
-				const key = `${harness}\0${name}`;
-				if (seen.has(key)) throw new SkillPlanError(`duplicate skill ${name} for ${harness}`);
-				seen.add(key);
 				const mechanism = mechanismFor(harness, env);
 				const target =
 					mechanism === "native-shared" ? source : path.join(env.getConfigDir(), "skills", name);

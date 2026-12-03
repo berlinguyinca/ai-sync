@@ -31,7 +31,10 @@ export const Provenance = z.strictObject({
 });
 export type Provenance = z.infer<typeof Provenance>;
 
-const ItemId = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/, {
+/** Shape of every item id (and of skill names, which become directory names). */
+export const ITEM_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
+
+const ItemId = z.string().regex(ITEM_ID_RE, {
 	message: "id must match ^[a-z0-9][a-z0-9._-]*$",
 });
 

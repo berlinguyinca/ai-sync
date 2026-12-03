@@ -148,17 +148,34 @@ describe("planSkillExposure", () => {
 			skill({ id: "one", names: ["dup"], harnesses: ["claude"] }),
 			skill({ id: "two", names: ["dup"], harnesses: ["claude"] }),
 		]);
-		expect(() => planSkillExposure(p, fx.home, envs())).toThrow(/duplicate/);
+		expect(() => planSkillExposure(p, fx.home, envs())).toThrow(/one.*two/);
 	});
 
-	it("allows the same name for different harnesses and is pure (same output twice)", () => {
+	it("rejects the same name from different sources even for different harnesses", () => {
 		const p = policy([
 			skill({ id: "one", names: ["dup"], harnesses: ["claude"] }),
 			skill({ id: "two", names: ["dup"], harnesses: ["pi"] }),
 		]);
-		const a = planSkillExposure(p, fx.home, envs());
-		expect(a).toHaveLength(2);
-		expect(planSkillExposure(p, fx.home, envs())).toEqual(a);
+		expect(() => planSkillExposure(p, fx.home, envs())).toThrow(/one.*two.*dup|dup.*one.*two/);
+	});
+
+	it("rejects one source listing the same name twice", () => {
+		const p = policy([skill({ id: "one", names: ["dup", "dup"], harnesses: ["claude"] })]);
+		expect(() => planSkillExposure(p, fx.home, envs())).toThrow(SkillPlanError);
+	});
+
+	it("is pure: repeated calls give equal output", () => {
+		const p = policy([skill({ id: "one" }), skill({ id: "two" })]);
+		expect(planSkillExposure(p, fx.home, envs())).toEqual(planSkillExposure(p, fx.home, envs()));
+	});
+
+	it("accepts foo..bar but rejects .hidden and A", () => {
+		const ok = policy([skill({ id: "x", names: ["foo..bar"], harnesses: ["claude"] })]);
+		expect(planSkillExposure(ok, fx.home, envs())[0]?.skill).toBe("foo..bar");
+		for (const n of [".hidden", "A"]) {
+			const bad = policy([skill({ id: "x", names: [n], harnesses: ["claude"] })]);
+			expect(() => planSkillExposure(bad, fx.home, envs())).toThrow(SkillPlanError);
+		}
 	});
 
 	it("returns an empty plan for no skills", () => {
