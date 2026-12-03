@@ -379,4 +379,29 @@ describe("update staging", () => {
 			expect(failureRecord().step).toBe("fetch");
 		});
 	});
+
+	describe("ambient git environment", () => {
+		const leaked = ["GIT_DIR", "GIT_WORK_TREE"] as const;
+		afterEach(() => {
+			for (const k of leaked) delete process.env[k];
+		});
+
+		it("performUpdate ignores a leaked GIT_DIR and GIT_WORK_TREE", async () => {
+			const sha = fx.publish({ version: "2" });
+			process.env.GIT_DIR = path.join(fx.root, "no-such-git-dir");
+			process.env.GIT_WORK_TREE = fx.root;
+			const res = await performUpdate(true);
+			for (const k of leaked) delete process.env[k];
+			expect(res.message).toContain(sha.slice(0, 7));
+			expect(res.updated).toBe(true);
+			expect(git(fx.installDir, "rev-parse", "HEAD")).toBe(sha);
+		});
+
+		it("stageCandidate ignores a leaked GIT_DIR", async () => {
+			const sha = fx.publish({ version: "2" });
+			process.env.GIT_DIR = path.join(fx.root, "no-such-git-dir");
+			const out = await stageCandidate(fx.installDir, sha);
+			expect(out).toMatchObject({ ok: true, sha });
+		});
+	});
 });

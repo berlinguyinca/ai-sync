@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { sanitizedGitEnv } from "../git/client.js";
 import { ensureStateDir } from "../platform/paths.js";
 
 const execFileAsync = promisify(execFile);
@@ -41,6 +42,7 @@ async function run(cwd: string, cmd: string, args: string[], timeout: number): P
 	const isNpm = cmd === "npm";
 	await execFileAsync(isNpm && IS_WINDOWS ? "npm.cmd" : cmd, args, {
 		cwd,
+		env: sanitizedGitEnv(),
 		timeout,
 		maxBuffer: 16 * 1024 * 1024,
 		shell: isNpm && IS_WINDOWS,
@@ -65,6 +67,7 @@ function describeError(err: unknown): string {
 async function originUrl(installDir: string): Promise<string> {
 	const { stdout } = await execFileAsync("git", ["remote", "get-url", "origin"], {
 		cwd: installDir,
+		env: sanitizedGitEnv(),
 	});
 	return stdout.trim();
 }
@@ -133,7 +136,7 @@ async function carryLocalState(installDir: string, stagedDir: string): Promise<v
 	const { stdout } = await execFileAsync(
 		"git",
 		["ls-files", "--others", "--exclude-standard", "-z"],
-		{ cwd: installDir, maxBuffer: 64 * 1024 * 1024 },
+		{ cwd: installDir, env: sanitizedGitEnv(), maxBuffer: 64 * 1024 * 1024 },
 	);
 	const untracked = stdout
 		.split("\0")
