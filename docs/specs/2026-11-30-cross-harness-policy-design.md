@@ -214,7 +214,8 @@ policy/
     backslash run (any length), so scrub time stays linear. Remaining known
     limits: Windows `/password x` (space-separated), a `}`/`]` inside a string
     value of such unquoted nested JSON ends the replaced span early, and a flag
-    name split by quotes (`--tok'en' x`), a Windows switch value starting with `/`
+    name split by quotes (`--tok'en' x`), `--token= value` (space after `=`), `{"token":${HOME_x}}` in free text (a `${` value is skipped
+    by the JSON scan), a Windows switch value starting with `/`
     (`/token:/x`, exempt as a Unix path), a reference-plus-literal value under a
     sensitive JSON key in free text (`"password":${A}literal`), and a URL glued to
     a preceding digit or letter (`2https://user:pw@host`, not matched as a URL). Name collisions are checked before de-duplication:

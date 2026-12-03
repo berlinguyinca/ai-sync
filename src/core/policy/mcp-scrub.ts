@@ -243,7 +243,7 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	);
 	out = redactSensitiveOpen(out, ctx, fb);
 	out = out.replace(JSONKV_RE, (m, head: string, key: string, val: string) => {
-		if (!SENSITIVE.test(key) || refName(val) !== null || val === "") return m;
+		if (!SENSITIVE.test(key) || safeRef(val) || val === "") return m;
 		const open = /^\\*"/.exec(val)?.[0] ?? "";
 		const close = open === "" ? "" : (/(?<!\\)\\*"$/.exec(val)?.[0] ?? "");
 		if (open !== "" && val.length <= open.length + close.length) return m;
@@ -317,8 +317,8 @@ function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 		const val = HEADER_VALUE_RE.exec(text)?.[0] ?? "";
 		if (val.trim() === "") continue;
 		const body = val.replace(/^(Bearer|Basic)\s+/i, "");
-		if (refName(body.trim()) !== null) continue;
-		if (refsIn(body).length > 0 && !refsHideSecret(body, true)) continue;
+		const lone = refName(body.trim()) !== null;
+		if (lone ? safeRef(body) : refsIn(body).length > 0 && !refsHideSecret(body, true)) continue;
 		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
 		last = start + val.length;
 	}
@@ -337,7 +337,8 @@ function scrubJsonValue(v: unknown, sensitive: boolean, ctx: SecretCtx, fb: stri
 		}
 		return out;
 	}
-	if (v === null || v === "" || (typeof v === "string" && refName(v) !== null)) return v;
+	if (v === null || v === "") return v;
+	if (typeof v === "string" && (sensitive ? safeRef(v) : refName(v) !== null)) return v;
 	if (sensitive) return placeholder(ctx, fb, fb);
 	return typeof v === "string" ? scrubValue(v, ctx, fb) : v;
 }
@@ -372,7 +373,8 @@ function scrubHeaderValue(value: string, ctx: SecretCtx, fb: string): string {
 	const scheme = /^(Bearer|Basic)\s+/i.exec(rest)?.[0] ?? "";
 	const body = rest.slice(scheme.length);
 	const strict = SENSITIVE.test(name) || scheme !== "";
-	if (body === "" || refName(body) !== null) return value;
+	if (body === "" || (strict ? safeRef(body) : refName(body) !== null)) return value;
+	if (strict && refName(body) !== null) return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;
 	if (refsIn(body).length > 0) {
 		return refsHideSecret(body, strict) ? `${name}: ${scheme}${placeholder(ctx, name, fb)}` : value;
 	}

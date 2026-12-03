@@ -211,3 +211,31 @@ describe("issue #446 round 4: equals-form reference names", () => {
 		expect(performance.now() - t0).toBeLessThan(1000);
 	});
 });
+
+describe("issue #446 round 5: non-env reference names under sensitive keys", () => {
+	const leaks: Array<[string, string]> = [
+		["json arg", args(['{"password":"$HOME_hunter2x"}'])],
+		["flag json arg", args(["--cfg", '{"password":"$HOME_hunter2x"}'])],
+		["inline json", cmd('run {"password":$HOME_hunter2x}')],
+		["-H arg", args(["-H", "Authorization: Bearer $HOME_hunter2x"])],
+		["inline header", cmd('curl -H "X-Api-Key: $HOME_hunter2x"')],
+	];
+	for (const [name, out] of leaks) {
+		it(`scrubs ${name}`, () => expect(out).not.toContain("hunter2x"));
+	}
+	it("keeps upper-case references", () => {
+		expect(args(['{"password":"$API_TOKEN"}'])).toContain("$API_TOKEN");
+		expect(cmd('run {"password":$API_TOKEN}')).toContain("$API_TOKEN");
+		expect(args(["-H", "Authorization: Bearer $API_TOKEN"])).toContain("$API_TOKEN");
+		expect(cmd('curl -H "X-Api-Key: $API_TOKEN"')).toContain("$API_TOKEN");
+		expect(cmd(`curl -H "X-Api-Key: ${ref("API_TOKEN")}"`)).toContain(ref("API_TOKEN"));
+	});
+	it("stays linear on adversarial header and json input", () => {
+		const t0 = performance.now();
+		const x = `"X-Api-Key: $${"A".repeat(100_000)}`;
+		cmd(`curl -H ${x}`);
+		args(["-H", `Authorization: Bearer $${"a".repeat(100_000)}`]);
+		cmd(`{"password":$${"a".repeat(100_000)}`);
+		expect(performance.now() - t0).toBeLessThan(1000);
+	});
+});
