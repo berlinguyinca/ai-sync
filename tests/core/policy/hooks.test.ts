@@ -209,6 +209,77 @@ describe("importHooks", () => {
 	});
 });
 
+describe("importHooks hardening", () => {
+	const one = async (hook: Record<string, unknown>) => {
+		await writeSettings({ hooks: { Stop: [{ hooks: [hook] }] } });
+		return importHooks(fx.home, { now: NOW });
+	};
+
+	it("single-quotes the normalized URL and escapes quotes and ampersands", async () => {
+		const r = await one({ type: "http", url: "http://127.0.0.1:7878/a?x=1&y='z'" });
+		const cmd = r.hooks[0]?.command ?? "";
+		expect(cmd).toContain("'http://127.0.0.1:7878/a?x=1&y=%27z%27'");
+		expect(cmd).not.toMatch(/ http:\/\//);
+	});
+
+	it("applies POSIX escaping when the href still contains a single quote", async () => {
+		const { shellQuote } = await import("../../../src/core/policy/hooks.js");
+		expect(shellQuote("a'b")).toBe("'a'\\''b'");
+	});
+
+	it("rejects non-http(s) and unparseable URLs", async () => {
+		for (const url of ["file:///etc/passwd", "not a url", "ftp://x/y"]) {
+			const r = await one({ type: "http", url });
+			expect(r.hooks).toEqual([]);
+			expect(r.unmapped).toEqual(["Stop[0]: unsupported http hook url"]);
+		}
+	});
+
+	it("reports dropped headers, allowedEnvVars and timeout", async () => {
+		const r = await one({
+			type: "http",
+			url: "https://example.com/h",
+			headers: { A: "b" },
+			allowedEnvVars: ["X"],
+			timeout: 5,
+		});
+		expect(r.hooks).toHaveLength(1);
+		expect(r.unmapped).toEqual([
+			"Stop[0]: headers not mapped",
+			"Stop[0]: allowedEnvVars not mapped",
+			"Stop[0]: timeout not mapped",
+		]);
+		const c = await one({ type: "command", command: "a.sh", timeout: 3 });
+		expect(c.unmapped).toEqual(["Stop[0]: timeout not mapped"]);
+	});
+
+	it("keeps look-alike hooks that are not ai-sync's own", async () => {
+		await writeSettings({
+			hooks: {
+				Stop: [
+					{ hooks: [cmd("~/bin/ai-sync-hook-logger.sh")] },
+					{ hooks: [cmd("grep deny-floor /var/log/x")] },
+					{ hooks: [cmd("ai-sync   hook deny-floor")] },
+				],
+			},
+		});
+		const { hooks } = await importHooks(fx.home, { now: NOW });
+		expect(hooks.map((h) => h.command)).toEqual([
+			"~/bin/ai-sync-hook-logger.sh",
+			"grep deny-floor /var/log/x",
+		]);
+	});
+
+	it("labels loopback services by port, including IPv6 and 0.0.0.0", async () => {
+		const req = async (c: string) =>
+			(await one({ type: "command", command: c })).hooks[0]?.requires;
+		expect(await req("curl http://[::1]:7878/x")).toEqual(["service:herdr-7878"]);
+		expect(await req("curl http://0.0.0.0:7878/x")).toEqual(["service:herdr-7878"]);
+		expect(await req("psql -h 127.0.0.1:5432")).toEqual(["service:loopback-5432"]);
+		expect(await req("curl http://example.com:7878")).toBeUndefined();
+	});
+});
+
 describe("hooksFor", () => {
 	const mk = (id: string, requires?: string[]): HookDefT =>
 		HookDef.parse({

@@ -27,8 +27,11 @@ const EVENT_MAP: Readonly<Record<string, HookEvent>> = {
 
 const INTERPRETERS = new Set(["node", "bash", "sh", "zsh", "python", "python3", "npx", "env"]);
 /** ai-sync's own deny-floor hook is owned by permissions, never imported as a hook. */
-const OWN_HOOK = /\bai-sync\b.*\bhook\b|deny-floor/;
-const LOOPBACK_PORT = /(?:127\.0\.0\.1|localhost):(\d{2,5})\b/;
+const OWN_HOOK = /^ai-sync\s+hook\b/;
+const LOOPBACK_PORT = /(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):(\d{2,5})\b/;
+/** Claude hook fields with no abstract equivalent; each one dropped is reported. */
+const UNMAPPED_FIELDS = ["headers", "allowedEnvVars", "timeout"] as const;
+const HERDR_PORT = "7878";
 
 type Json = Record<string, unknown>;
 
@@ -61,9 +64,25 @@ function toRepoPath(command: string, home: string): string {
 	return (JSON.parse(rewritePathsForRepo(JSON.stringify(command), home)) as string).trim();
 }
 
+/** POSIX single-quote: wrap in '...' and turn each ' into '\'' . */
+export function shellQuote(value: string): string {
+	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 function requiresOf(command: string): string[] | undefined {
 	const port = LOOPBACK_PORT.exec(command)?.[1];
-	return port === undefined ? undefined : [`service:herdr-${port}`];
+	if (port === undefined) return undefined;
+	return [port === HERDR_PORT ? `service:herdr-${port}` : `service:loopback-${port}`];
+}
+
+function httpUrl(raw: unknown): URL | null {
+	if (typeof raw !== "string") return null;
+	try {
+		const url = new URL(raw);
+		return url.protocol === "http:" || url.protocol === "https:" ? url : null;
+	} catch {
+		return null;
+	}
 }
 
 /** Resolves one Claude hook object to a command string, or an unmapped reason. */
@@ -71,8 +90,12 @@ function commandOf(h: Json): { command: string } | { reason: string } {
 	if (h.type === "http") {
 		if (typeof h.url !== "string" || h.url.trim() === "")
 			return { reason: "http hook without url" };
+		const url = httpUrl(h.url);
+		if (url === null) return { reason: "unsupported http hook url" };
 		// Claude feeds the event JSON to a command hook on stdin; mirror that for HTTP hooks.
-		return { command: `curl -fsS -X POST -H 'Content-Type: application/json' --data @- ${h.url}` };
+		return {
+			command: `curl -fsS -X POST -H 'Content-Type: application/json' --data @- ${shellQuote(url.href)}`,
+		};
 	}
 	if (h.type !== "command" && h.type !== undefined) {
 		return { reason: `unsupported hook type ${String(h.type)}` };
@@ -84,7 +107,7 @@ function commandOf(h: Json): { command: string } | { reason: string } {
 }
 
 function isOwnHook(h: Json, command: string): boolean {
-	return typeof h._aiSync === "string" || OWN_HOOK.test(command);
+	return typeof h._aiSync === "string" || OWN_HOOK.test(command.trim());
 }
 
 interface Ctx {
@@ -127,7 +150,11 @@ function importGroup(ctx: Ctx, event: HookEvent, group: unknown, at: string): vo
 		}
 		const res = commandOf(h);
 		if ("reason" in res) ctx.unmapped.push(`${at}: ${res.reason}`);
-		else if (!isOwnHook(h, res.command)) addHook(ctx, event, matcher, res.command);
+		else if (!isOwnHook(h, res.command)) {
+			for (const f of UNMAPPED_FIELDS)
+				if (h[f] !== undefined) ctx.unmapped.push(`${at}: ${f} not mapped`);
+			addHook(ctx, event, matcher, res.command);
+		}
 	}
 }
 

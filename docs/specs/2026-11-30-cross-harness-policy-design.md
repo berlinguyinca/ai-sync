@@ -183,6 +183,21 @@ policy/
   Hooks that exist today in one harness only (Claude's budi, herdr-eng
   memory/handoff, PreToolUse workflow gate, screenwright trigger, HTTP hooks to
   127.0.0.1:7878) are imported and rendered everywhere they can be.
+  - **Gating:** a hook in `hooks.yaml` may carry `requires: [service:<name>]`;
+    `machines/<hostname>.yaml` lists what that machine offers under
+    `provides: [service:<name>]`. A capability is `<kind>:<name>` (e.g.
+    `service:herdr-7878`). `hooksFor(policy, machine)` keeps a hook only if
+    every `requires` entry is in `provides` (no machine file provides nothing),
+    and `machines/<host>.yaml` `hooks: {<id>: false}` disables one explicitly.
+  - **Import:** `importHooks(home)` maps Claude `SessionStart`, `PreToolUse`,
+    `PostToolUse`, `Stop`, `UserPromptSubmit` to the abstract events, rewrites
+    the home directory to `{{HOME}}`, and infers `requires` from loopback calls
+    (`127.0.0.1`, `localhost`, `[::1]`, `0.0.0.0` with a port): port 7878 is
+    `service:herdr-7878`, any other port `service:loopback-<port>`. HTTP hooks
+    become a `curl` command with the quoted URL; headers, `allowedEnvVars` and
+    `timeout` are not mapped and are reported. ai-sync's own deny-floor hook
+    (marked `_aiSync`, or `ai-sync hook ...`) is owned by permissions and not
+    imported.
 
 ### Bootstrap (first run)
 
