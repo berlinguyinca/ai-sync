@@ -232,6 +232,54 @@ describe("sync journal", () => {
 			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(preHead);
 		});
 
+		it("records the current branch at begin and keeps it across advance", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await beginJournal(journal(preHead), fx.repoDir);
+			expect((await readJournal())?.branch).toBe("main");
+			await advanceJournal("rebased");
+			expect((await readJournal())?.branch).toBe("main");
+		});
+
+		it("does not reset a different branch than the one the journal began on", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead), fx.repoDir);
+			await git(fx.repoDir, "fetch", "origin");
+			await git(fx.repoDir, "checkout", "-b", "other", "origin/main");
+			const otherHead = await git(fx.repoDir, "rev-parse", "HEAD");
+
+			const report = await recoverIfInterrupted(fx.repoDir);
+			expect(report).toMatchObject({
+				recovered: true,
+				reset: false,
+				skipped: "branch-mismatch",
+				journalBranch: "main",
+				currentBranch: "other",
+			});
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(otherHead);
+			expect(await readJournal()).toBeNull();
+		});
+
+		it("still resets when the journal has no branch field (legacy journal)", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead));
+			expect((await readJournal())?.branch).toBeUndefined();
+			await git(fx.repoDir, "fetch", "origin");
+			await git(fx.repoDir, "merge", "--ff-only", "origin/main");
+			expect(await recoverIfInterrupted(fx.repoDir)).toMatchObject({ reset: true });
+			expect(await git(fx.repoDir, "rev-parse", "HEAD")).toBe(preHead);
+		});
+
+		it("resets when the journal branch matches the current branch", async () => {
+			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
+			await pushConflictingUpstream(fx);
+			await beginJournal(journal(preHead), fx.repoDir);
+			await git(fx.repoDir, "fetch", "origin");
+			await git(fx.repoDir, "merge", "--ff-only", "origin/main");
+			expect(await recoverIfInterrupted(fx.repoDir)).toMatchObject({ reset: true });
+		});
+
 		it("aborts a real in-progress merge", async () => {
 			const preHead = await git(fx.repoDir, "rev-parse", "HEAD");
 			await pushConflictingUpstream(fx);

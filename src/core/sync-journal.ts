@@ -12,6 +12,8 @@ const JournalSchema = z.object({
 		.string()
 		.regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, "preHead must be a full hex object id"),
 	backupDir: z.string().optional(),
+	/** Branch checked out when the operation began; absent in older journals or on detached HEAD. */
+	branch: z.string().optional(),
 	phase: z.enum(["fetched", "rebased", "applying", "done"]),
 });
 
@@ -23,6 +25,7 @@ export type RecoverySkipReason =
 	| "unpushed-commits"
 	| "dirty-worktree"
 	| "unknown-pre-head"
+	| "branch-mismatch"
 	| "push-operation"
 	| "corrupt-journal";
 
@@ -39,6 +42,10 @@ export interface RecoveryReport {
 	skipped?: RecoverySkipReason;
 	/** Unpushed commits that blocked the reset. */
 	unpushedCommits?: string[];
+	/** Branch the journal began on (set with `branch-mismatch`). */
+	journalBranch?: string;
+	/** Branch checked out at recovery; empty when detached (set with `branch-mismatch`). */
+	currentBranch?: string;
 	/** Where an unparseable journal was moved for inspection. */
 	corruptPath?: string;
 }
@@ -48,8 +55,41 @@ export function getJournalPath(): string {
 	return path.join(getStateDir(), "journal.json");
 }
 
-/** Writes `contents` to `target` atomically: temp file in the same dir, fsync, rename. */
-/** @internal exported for tests. */
+/** Best-effort fsync of `target`'s directory; platforms that cannot open a dir (Windows) skip it. */
+async function syncParentDir(target: string): Promise<void> {
+	let dir: fs.FileHandle;
+	try {
+		dir = await fs.open(path.dirname(target), "r");
+	} catch (error) {
+		if (IGNORED_DIR_SYNC_ERRORS.has((error as NodeJS.ErrnoException).code ?? "")) return;
+		throw error;
+	}
+	try {
+		await dir.sync();
+	} catch (error) {
+		if (!IGNORED_DIR_SYNC_ERRORS.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+	} finally {
+		await dir.close();
+	}
+}
+
+const IGNORED_DIR_SYNC_ERRORS: ReadonlySet<string> = new Set([
+	"EISDIR",
+	"EPERM",
+	"EINVAL",
+	"EACCES",
+]);
+
+/**
+ * Writes `contents` to `target` atomically: temp file in the same dir, fsync, rename,
+ * then a best-effort fsync of the parent directory so the rename survives a crash.
+ *
+ * Lock ownership: this does no locking. Journal functions (`beginJournal`,
+ * `advanceJournal`, `clearJournal`, `recoverIfInterrupted`) are not safe to run
+ * concurrently; the caller must hold the sync lock for the whole operation.
+ *
+ * @internal exported for tests.
+ */
 export async function writeAtomic(target: string, contents: string): Promise<void> {
 	ensureStateDir();
 	const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
@@ -62,6 +102,7 @@ export async function writeAtomic(target: string, contents: string): Promise<voi
 			await handle.close();
 		}
 		await fs.rename(tmp, target);
+		await syncParentDir(target);
 	} catch (error) {
 		await fs.rm(tmp, { force: true });
 		throw error;
@@ -73,11 +114,13 @@ async function writeJournal(journal: SyncJournal): Promise<void> {
 }
 
 /**
- * Starts a journal for an operation. Throws when an unfinished journal exists:
+ * Starts a journal for an operation. When `repoDir` is given and the journal has no
+ * `branch`, the repo's current branch is recorded so recovery can refuse to reset a
+ * different branch. The caller must hold the sync lock (see `writeAtomic`). Throws when an unfinished journal exists:
  * overwriting it would lose the original `preHead`, so the caller must run
  * `recoverIfInterrupted` first. A completed ("done") journal is replaced.
  */
-export async function beginJournal(journal: SyncJournal): Promise<void> {
+export async function beginJournal(journal: SyncJournal, repoDir?: string): Promise<void> {
 	let existing: SyncJournal | null;
 	try {
 		existing = await readJournal();
@@ -92,7 +135,12 @@ export async function beginJournal(journal: SyncJournal): Promise<void> {
 			`An unfinished sync journal exists (op=${existing.op}, phase=${existing.phase}); run recoverIfInterrupted before starting a new operation`,
 		);
 	}
-	await writeJournal(journal);
+	const branch =
+		journal.branch ??
+		(repoDir === undefined
+			? ""
+			: (await simpleGit(repoDir).raw(["branch", "--show-current"])).trim());
+	await writeJournal(branch === "" ? journal : { ...journal, branch });
 }
 
 /** Moves the active journal to a new phase. Throws when no journal exists. */
@@ -176,8 +224,12 @@ async function unpushedCommits(git: Git, preHead: string): Promise<string[]> {
 async function resetBlocker(
 	git: Git,
 	journal: SyncJournal,
-): Promise<{ reason: RecoverySkipReason; commits?: string[] } | null> {
+): Promise<{ reason: RecoverySkipReason; commits?: string[]; current?: string } | null> {
 	if (journal.op === "push") return { reason: "push-operation" };
+	if (journal.branch !== undefined) {
+		const current = (await git.raw(["branch", "--show-current"])).trim();
+		if (current !== journal.branch) return { reason: "branch-mismatch", current };
+	}
 	if (!(await commitExists(git, journal.preHead))) return { reason: "unknown-pre-head" };
 	const commits = await unpushedCommits(git, journal.preHead);
 	if (commits.length > 0) return { reason: "unpushed-commits", commits };
@@ -208,7 +260,8 @@ async function quarantineCorrupt(): Promise<string> {
  * Recovers a sync run that was interrupted (journal still present).
  * Aborts an in-progress rebase/merge, then resets HEAD to the journal's
  * `preHead` only when that cannot lose unpushed local commits or uncommitted
- * changes. The journal is cleared once git state has been handled.
+ * changes, and only while still on the branch the journal began on. The caller
+ * must hold the sync lock. The journal is cleared once git state has been handled.
  *
  * A corrupt journal is moved to `journal.json.corrupt` and reported; git is
  * left untouched. Returns null when there is nothing to recover.
@@ -252,5 +305,8 @@ export async function recoverIfInterrupted(repoDir: string): Promise<RecoveryRep
 		reset: blocker === null,
 		skipped: blocker?.reason,
 		unpushedCommits: blocker?.commits,
+		...(blocker?.reason === "branch-mismatch"
+			? { journalBranch: journal.branch, currentBranch: blocker.current }
+			: {}),
 	};
 }
