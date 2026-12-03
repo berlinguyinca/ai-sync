@@ -49,7 +49,8 @@ export function getJournalPath(): string {
 }
 
 /** Writes `contents` to `target` atomically: temp file in the same dir, fsync, rename. */
-async function writeAtomic(target: string, contents: string): Promise<void> {
+/** @internal exported for tests. */
+export async function writeAtomic(target: string, contents: string): Promise<void> {
 	ensureStateDir();
 	const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
 	try {

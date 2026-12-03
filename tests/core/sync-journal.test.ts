@@ -12,6 +12,7 @@ import {
 	readJournal,
 	recoverIfInterrupted,
 	type SyncJournal,
+	writeAtomic,
 } from "../../src/core/sync-journal.js";
 import { getStateDir } from "../../src/platform/paths.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
@@ -52,8 +53,13 @@ async function pushConflictingUpstream(fx: SyncFixture): Promise<void> {
 
 describe("sync journal", () => {
 	let fx: SyncFixture;
+	let stateRoot: string;
+	let prevState: string | undefined;
 
 	beforeEach(async () => {
+		stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ai-sync-journal-state-"));
+		prevState = process.env.XDG_STATE_HOME;
+		process.env.XDG_STATE_HOME = path.join(stateRoot, "state");
 		fx = await createSyncFixture();
 	});
 
@@ -66,6 +72,13 @@ describe("sync journal", () => {
 			if (entry.startsWith("journal.json.corrupt")) await fs.rm(path.join(dir, entry));
 		}
 		await fx.cleanup();
+		if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = prevState;
+		await fs.rm(stateRoot, { recursive: true, force: true });
+	});
+
+	it("uses the isolated state dir, not the real home", () => {
+		expect(getJournalPath().startsWith(stateRoot)).toBe(true);
 	});
 
 	describe("journal file", () => {
@@ -94,11 +107,17 @@ describe("sync journal", () => {
 
 		it("leaves no temp file and keeps the old journal when the rename fails", async () => {
 			const jp = getJournalPath();
-			await fs.mkdir(jp, { recursive: true }); // rename onto a directory fails
-			await expect(beginJournal(journal("a".repeat(40)))).rejects.toThrow();
+			await beginJournal(journal("a".repeat(40)));
+			const before = await fs.readFile(jp, "utf-8");
+			// rename of a file onto a non-empty directory fails after the temp file was written
+			const blocked = path.join(path.dirname(jp), "blocked");
+			await fs.mkdir(blocked);
+			await fs.writeFile(path.join(blocked, "keep"), "x");
+			await expect(writeAtomic(blocked, "{}")).rejects.toThrow();
 			const entries = await fs.readdir(path.dirname(jp));
-			expect(entries.filter((e) => e.includes("journal"))).toEqual(["journal.json"]);
-			await fs.rmdir(jp);
+			expect(entries.filter((e) => e.endsWith(".tmp"))).toEqual([]);
+			expect(await fs.readFile(jp, "utf-8")).toBe(before);
+			await fs.rm(blocked, { recursive: true });
 		});
 
 		it("ignores stray temp files from a crashed write", async () => {
@@ -451,11 +470,5 @@ describe("sync journal", () => {
 			expect((await recoverIfInterrupted(fx.repoDir))?.recovered).toBe(true);
 			expect(await recoverIfInterrupted(fx.repoDir)).toBeNull();
 		});
-	});
-
-	it("uses the hermetic state dir, not the real home", () => {
-		expect(
-			getJournalPath().startsWith(os.tmpdir()) || getJournalPath().includes("ai-sync-test-"),
-		).toBe(true);
 	});
 });
