@@ -5,6 +5,19 @@ import { simpleGit } from "simple-git";
 import { z } from "zod";
 import { ensureStateDir, getStateDir } from "../platform/paths.js";
 
+/**
+ * Crash-recovery journal for pull/push runs.
+ *
+ * Lock ownership: nothing in this module takes a lock. `beginJournal`, `advanceJournal`,
+ * `clearJournal`, `recoverIfInterrupted` and `writeAtomic` are not safe to run concurrently;
+ * the caller must hold the sync lock for the whole operation.
+ *
+ * Branch guard: the journal records the branch checked out at begin (`null` for detached
+ * HEAD). Recovery resets only when the current branch matches (detached matches only
+ * detached). Journals with no `branch` field keep the old behavior: no branch check.
+ * Detecting the branch uses `git branch --show-current`, which needs git >= 2.22.
+ */
+
 const JournalSchema = z.object({
 	op: z.enum(["pull", "push"]),
 	startedAt: z.string(),
@@ -12,8 +25,11 @@ const JournalSchema = z.object({
 		.string()
 		.regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/, "preHead must be a full hex object id"),
 	backupDir: z.string().optional(),
-	/** Branch checked out when the operation began; absent in older journals or on detached HEAD. */
-	branch: z.string().optional(),
+	/**
+	 * Branch checked out when the operation began. `null` means HEAD was detached.
+	 * Absent in journals written before this field existed (recovery then skips the branch guard).
+	 */
+	branch: z.string().nullable().optional(),
 	phase: z.enum(["fetched", "rebased", "applying", "done"]),
 });
 
@@ -42,8 +58,8 @@ export interface RecoveryReport {
 	skipped?: RecoverySkipReason;
 	/** Unpushed commits that blocked the reset. */
 	unpushedCommits?: string[];
-	/** Branch the journal began on (set with `branch-mismatch`). */
-	journalBranch?: string;
+	/** Branch the journal began on; null if detached (set with `branch-mismatch`). */
+	journalBranch?: string | null;
 	/** Branch checked out at recovery; empty when detached (set with `branch-mismatch`). */
 	currentBranch?: string;
 	/** Where an unparseable journal was moved for inspection. */
@@ -55,38 +71,42 @@ export function getJournalPath(): string {
 	return path.join(getStateDir(), "journal.json");
 }
 
-/** Best-effort fsync of `target`'s directory; platforms that cannot open a dir (Windows) skip it. */
+/** Errno codes meaning the platform cannot open or fsync a directory (e.g. Windows). */
+const IGNORED_DIR_SYNC_ERRORS: ReadonlySet<string> = new Set(["EISDIR", "EPERM", "EINVAL"]);
+
+function isIgnoredDirSyncError(error: unknown): boolean {
+	return IGNORED_DIR_SYNC_ERRORS.has((error as NodeJS.ErrnoException).code ?? "");
+}
+
+/**
+ * Best-effort fsync of `target`'s directory. Errors in IGNORED_DIR_SYNC_ERRORS are
+ * swallowed; any other failure propagates, even though the rename already succeeded.
+ */
 async function syncParentDir(target: string): Promise<void> {
 	let dir: fs.FileHandle;
 	try {
 		dir = await fs.open(path.dirname(target), "r");
 	} catch (error) {
-		if (IGNORED_DIR_SYNC_ERRORS.has((error as NodeJS.ErrnoException).code ?? "")) return;
+		if (isIgnoredDirSyncError(error)) return;
 		throw error;
 	}
 	try {
 		await dir.sync();
 	} catch (error) {
-		if (!IGNORED_DIR_SYNC_ERRORS.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+		if (!isIgnoredDirSyncError(error)) throw error;
 	} finally {
-		await dir.close();
+		// A close failure must not mask an error thrown from sync above.
+		await dir.close().catch(() => undefined);
 	}
 }
-
-const IGNORED_DIR_SYNC_ERRORS: ReadonlySet<string> = new Set([
-	"EISDIR",
-	"EPERM",
-	"EINVAL",
-	"EACCES",
-]);
 
 /**
  * Writes `contents` to `target` atomically: temp file in the same dir, fsync, rename,
  * then a best-effort fsync of the parent directory so the rename survives a crash.
  *
- * Lock ownership: this does no locking. Journal functions (`beginJournal`,
- * `advanceJournal`, `clearJournal`, `recoverIfInterrupted`) are not safe to run
- * concurrently; the caller must hold the sync lock for the whole operation.
+ * Lock ownership: see the module header; the caller must hold the sync lock.
+ * Note: if the directory fsync fails with a non-ignored error after the rename, this
+ * throws although `target` was already replaced (the new content is in place).
  *
  * @internal exported for tests.
  */
@@ -114,13 +134,14 @@ async function writeJournal(journal: SyncJournal): Promise<void> {
 }
 
 /**
- * Starts a journal for an operation. When `repoDir` is given and the journal has no
- * `branch`, the repo's current branch is recorded so recovery can refuse to reset a
- * different branch. The caller must hold the sync lock (see `writeAtomic`). Throws when an unfinished journal exists:
+ * Starts a journal for an operation, recording `repoDir`'s current branch (`null` when
+ * detached) so recovery can refuse to reset a different branch. A caller-supplied
+ * `journal.branch` (including null) wins over the live branch. Requires the sync lock
+ * (see module header). Throws when an unfinished journal exists:
  * overwriting it would lose the original `preHead`, so the caller must run
  * `recoverIfInterrupted` first. A completed ("done") journal is replaced.
  */
-export async function beginJournal(journal: SyncJournal, repoDir?: string): Promise<void> {
+export async function beginJournal(journal: SyncJournal, repoDir: string): Promise<void> {
 	let existing: SyncJournal | null;
 	try {
 		existing = await readJournal();
@@ -136,11 +157,14 @@ export async function beginJournal(journal: SyncJournal, repoDir?: string): Prom
 		);
 	}
 	const branch =
-		journal.branch ??
-		(repoDir === undefined
-			? ""
-			: (await simpleGit(repoDir).raw(["branch", "--show-current"])).trim());
-	await writeJournal(branch === "" ? journal : { ...journal, branch });
+		journal.branch !== undefined ? journal.branch : await currentBranch(simpleGit(repoDir));
+	await writeJournal({ ...journal, branch });
+}
+
+/** Current branch name; "" when HEAD is detached. Needs git >= 2.22. */
+async function currentBranch(git: Git): Promise<string | null> {
+	const name = (await git.raw(["branch", "--show-current"])).trim();
+	return name === "" ? null : name;
 }
 
 /** Moves the active journal to a new phase. Throws when no journal exists. */
@@ -227,8 +251,8 @@ async function resetBlocker(
 ): Promise<{ reason: RecoverySkipReason; commits?: string[]; current?: string } | null> {
 	if (journal.op === "push") return { reason: "push-operation" };
 	if (journal.branch !== undefined) {
-		const current = (await git.raw(["branch", "--show-current"])).trim();
-		if (current !== journal.branch) return { reason: "branch-mismatch", current };
+		const current = await currentBranch(git);
+		if (current !== journal.branch) return { reason: "branch-mismatch", current: current ?? "" };
 	}
 	if (!(await commitExists(git, journal.preHead))) return { reason: "unknown-pre-head" };
 	const commits = await unpushedCommits(git, journal.preHead);
