@@ -21,7 +21,7 @@ async function createTestEnv(baseDir: string) {
 
 	// Create bare remote repo
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	// Create sync repo with remote
 	await fs.mkdir(syncRepoDir, { recursive: true });
@@ -102,7 +102,7 @@ async function createV2TestEnv(baseDir: string) {
 
 	// Create bare remote repo
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	// Create sync repo with remote
 	await fs.mkdir(syncRepoDir, { recursive: true });

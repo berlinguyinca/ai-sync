@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { simpleGit } from "simple-git";
+import { gitClient } from "../git/client.js";
 import { makeAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
 import { listStaged } from "./merge/staging.js";
@@ -37,7 +37,7 @@ async function readRefContent(
 	relPath: string,
 ): Promise<string | null> {
 	try {
-		return await simpleGit(repoDir).show([`${ref}:${relPath}`]);
+		return await gitClient(repoDir).show([`${ref}:${relPath}`]);
 	} catch {
 		return null;
 	}
@@ -49,7 +49,7 @@ async function readRefContent(
  */
 async function refExists(repoDir: string, ref: string): Promise<boolean> {
 	try {
-		await simpleGit(repoDir).revparse([ref]);
+		await gitClient(repoDir).revparse([ref]);
 		return true;
 	} catch {
 		return false;

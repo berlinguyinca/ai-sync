@@ -1,7 +1,14 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { FetchResult, PullResult, PushResult, RemoteWithRefs, StatusResult } from "simple-git";
-import { simpleGit } from "simple-git";
+import type {
+	FetchResult,
+	PullResult,
+	PushResult,
+	RemoteWithRefs,
+	SimpleGit,
+	StatusResult,
+} from "simple-git";
+import { gitClient } from "./client.js";
 
 /**
  * Initializes a new git repository at the specified path.
@@ -20,7 +27,7 @@ export async function initRepo(repoPath: string): Promise<void> {
 
 	// Use -b main to ensure consistent branch name across platforms
 	// (some systems default to "master")
-	await simpleGit(repoPath).init(["--initial-branch=main"]);
+	await gitClient(repoPath).init(["--initial-branch=main"]);
 }
 
 /**
@@ -31,7 +38,7 @@ export async function initRepo(repoPath: string): Promise<void> {
  */
 export async function isGitRepo(dirPath: string): Promise<boolean> {
 	try {
-		return await simpleGit(dirPath).checkIsRepo();
+		return await gitClient(dirPath).checkIsRepo();
 	} catch {
 		return false;
 	}
@@ -46,7 +53,7 @@ export async function isGitRepo(dirPath: string): Promise<boolean> {
  */
 export async function addFiles(repoPath: string, files: string[]): Promise<void> {
 	// ponytail: batch to stay under the Windows ~32K command-line limit (ENAMETOOLONG with many skills)
-	const git = simpleGit(repoPath);
+	const git = gitClient(repoPath);
 	for (let i = 0; i < files.length; i += 100) {
 		await git.add(files.slice(i, i + 100));
 	}
@@ -59,7 +66,7 @@ export async function addFiles(repoPath: string, files: string[]): Promise<void>
  * @param message - Commit message
  */
 export async function commitFiles(repoPath: string, message: string): Promise<void> {
-	await simpleGit(repoPath).commit(message);
+	await gitClient(repoPath).commit(message);
 }
 
 /**
@@ -93,7 +100,7 @@ export async function pushToRemote(
 	remote = "origin",
 	branch = "main",
 ): Promise<PushResult> {
-	return simpleGit(repoPath).push(remote, branch, ["--set-upstream"]);
+	return gitClient(repoPath).push(remote, branch, ["--set-upstream"]);
 }
 
 /**
@@ -109,7 +116,7 @@ export async function pullFromRemote(
 	remote = "origin",
 	branch = "main",
 ): Promise<PullResult> {
-	return simpleGit(repoPath).pull(remote, branch);
+	return gitClient(repoPath).pull(remote, branch);
 }
 
 /**
@@ -120,7 +127,7 @@ export async function pullFromRemote(
  * @returns FetchResult with fetch details
  */
 export async function fetchRemote(repoPath: string, remote = "origin"): Promise<FetchResult> {
-	return simpleGit(repoPath).fetch(remote);
+	return gitClient(repoPath).fetch(remote);
 }
 
 /** Outcome of {@link fetchAndRebase}. */
@@ -144,7 +151,7 @@ export async function fetchAndRebase(
 	remote = "origin",
 	branch = "main",
 ): Promise<RebaseOutcome> {
-	const git = simpleGit(repoPath);
+	const git = gitClient(repoPath);
 	if (await rebaseInProgress(git)) {
 		throw new Error(`A rebase is already in progress in ${repoPath}; resolve or abort it first`);
 	}
@@ -176,16 +183,12 @@ export async function fetchAndRebase(
 }
 
 /** True when `ancestor` is reachable from `descendant` (simple-git swallows merge-base's exit 1). */
-async function isAncestor(
-	git: ReturnType<typeof simpleGit>,
-	ancestor: string,
-	descendant: string,
-): Promise<boolean> {
+async function isAncestor(git: SimpleGit, ancestor: string, descendant: string): Promise<boolean> {
 	const ahead = await git.raw(["rev-list", "--count", `${descendant}..${ancestor}`]);
 	return Number.parseInt(ahead.trim(), 10) === 0;
 }
 
-async function rebaseInProgress(git: ReturnType<typeof simpleGit>): Promise<boolean> {
+async function rebaseInProgress(git: SimpleGit): Promise<boolean> {
 	for (const dir of ["rebase-merge", "rebase-apply"]) {
 		const p = (await git.raw(["rev-parse", "--git-path", dir])).trim();
 		const abs = path.resolve(await git.revparse(["--show-toplevel"]), p);
@@ -199,7 +202,7 @@ async function rebaseInProgress(git: ReturnType<typeof simpleGit>): Promise<bool
 	return false;
 }
 
-async function abortRebaseQuietly(git: ReturnType<typeof simpleGit>): Promise<void> {
+async function abortRebaseQuietly(git: SimpleGit): Promise<void> {
 	try {
 		await git.rebase(["--abort"]);
 	} catch {
@@ -214,7 +217,7 @@ async function abortRebaseQuietly(git: ReturnType<typeof simpleGit>): Promise<vo
  * @returns StatusResult with ahead, behind, modified, isClean, etc.
  */
 export async function getStatus(repoPath: string): Promise<StatusResult> {
-	return simpleGit(repoPath).status();
+	return gitClient(repoPath).status();
 }
 
 /**
@@ -225,7 +228,7 @@ export async function getStatus(repoPath: string): Promise<StatusResult> {
  * @param url - URL or path for the remote
  */
 export async function addRemote(repoPath: string, name: string, url: string): Promise<void> {
-	await simpleGit(repoPath).addRemote(name, url);
+	await gitClient(repoPath).addRemote(name, url);
 }
 
 /**
@@ -235,7 +238,7 @@ export async function addRemote(repoPath: string, name: string, url: string): Pr
  * @returns Array of remote objects with name and refs
  */
 export async function getRemotes(repoPath: string): Promise<RemoteWithRefs[]> {
-	return simpleGit(repoPath).getRemotes(true);
+	return gitClient(repoPath).getRemotes(true);
 }
 
 /**

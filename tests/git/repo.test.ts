@@ -64,7 +64,7 @@ describe("git/repo", () => {
 			await addFiles(tmpDir, [testFile]);
 
 			// Verify file is staged by checking git status
-			const simpleGit = (await import("simple-git")).default;
+			const { simpleGit } = await import("simple-git");
 			const git = simpleGit(tmpDir);
 			const status = await git.status();
 			expect(status.staged).toContain(testFile);
@@ -79,7 +79,7 @@ describe("git/repo", () => {
 			await addFiles(tmpDir, [testFile]);
 			await commitFiles(tmpDir, "test commit message");
 
-			const simpleGit = (await import("simple-git")).default;
+			const { simpleGit } = await import("simple-git");
 			const git = simpleGit(tmpDir);
 			const log = await git.log();
 			expect(log.latest?.message).toBe("test commit message");
@@ -103,7 +103,7 @@ describe("git/repo", () => {
 
 		beforeEach(async () => {
 			bareDir = await fs.mkdtemp(path.join(os.tmpdir(), "bare-repo-"));
-			await simpleGit(bareDir).init(true);
+			await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 			await initRepo(tmpDir);
 			// Configure git user for commits in tmpDir
 			await simpleGit(tmpDir).addConfig("user.email", "test@test.com");

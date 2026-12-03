@@ -164,7 +164,7 @@ async function makeFixture(): Promise<Fixture> {
 	const homeDir = path.join(baseDir, "home");
 	const configDir = path.join(homeDir, ".claude");
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 	await fs.mkdir(repoDir, { recursive: true });
 	await initRepo(repoDir);
 	await simpleGit(repoDir).addConfig("user.email", "t@t.com");

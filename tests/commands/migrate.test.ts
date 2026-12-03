@@ -17,7 +17,7 @@ async function setupV1SyncRepo(baseDir: string) {
 	const syncRepoDir = path.join(baseDir, "sync-repo");
 
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);

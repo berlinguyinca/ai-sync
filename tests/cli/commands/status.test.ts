@@ -47,7 +47,7 @@ async function makeFixture(): Promise<Fixture> {
 	const opencodeConfigDir = path.join(homeDir, ".config", "opencode");
 
 	await fs.mkdir(bareDir, { recursive: true });
-	await simpleGit(bareDir).init(true);
+	await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 
 	await fs.mkdir(syncRepoDir, { recursive: true });
 	await initRepo(syncRepoDir);

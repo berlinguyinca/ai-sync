@@ -240,7 +240,7 @@ describe("fabric commands", () => {
 			const env = await sharedConfig();
 			await fsp.mkdir(syncDir);
 			const git = simpleGit(syncDir);
-			await git.init();
+			await git.init(["--initial-branch=main"]);
 			await git.addRemote("origin", "https://example.com/other/repo.git");
 			await handleFabricJoin({ env, syncRepoDir: syncDir, yes: true });
 			const err = errs.join("\n");

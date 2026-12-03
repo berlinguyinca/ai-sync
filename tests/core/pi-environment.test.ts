@@ -182,7 +182,7 @@ describe("PiEnvironment", () => {
 			const syncRepoDir = path.join(tmpDir, "sync-repo");
 			const otherDir = path.join(tmpDir, "other");
 			await fs.mkdir(bareDir, { recursive: true });
-			await simpleGit(bareDir).init(true);
+			await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 			await fs.mkdir(otherDir, { recursive: true });
 			await initRepo(otherDir);
 			await simpleGit(otherDir).addConfig("user.email", "t@t.com");
@@ -272,7 +272,7 @@ describe("PiEnvironment", () => {
 			const homeDir = path.join(tmpDir, "home");
 			const piDir = path.join(homeDir, ".pi", "agent");
 			await fs.mkdir(bareDir, { recursive: true });
-			await simpleGit(bareDir).init(true);
+			await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 			await fs.mkdir(syncRepoDir, { recursive: true });
 			await initRepo(syncRepoDir);
 			await simpleGit(syncRepoDir).addConfig("user.email", "t@t.com");
@@ -373,7 +373,7 @@ describe("PiEnvironment", () => {
 			const homeDir = path.join(tmpDir, "home");
 			const piDir = path.join(homeDir, ".pi", "agent");
 			await fs.mkdir(bareDir, { recursive: true });
-			await simpleGit(bareDir).init(true);
+			await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 			await fs.mkdir(syncRepoDir, { recursive: true });
 			await initRepo(syncRepoDir);
 			await simpleGit(syncRepoDir).addConfig("user.email", "t@t.com");
@@ -422,7 +422,7 @@ describe("PiEnvironment", () => {
 				const homeDir = path.join(tmpDir, "home");
 				const piDir = path.join(homeDir, ".pi", "agent");
 				await fs.mkdir(bareDir, { recursive: true });
-				await simpleGit(bareDir).init(true);
+				await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 				await fs.mkdir(syncRepoDir, { recursive: true });
 				await initRepo(syncRepoDir);
 				await simpleGit(syncRepoDir).addConfig("user.email", "t@t.com");

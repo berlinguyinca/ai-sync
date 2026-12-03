@@ -16,7 +16,7 @@ async function createRemoteRepo(baseDir: string): Promise<string> {
 	await fs.mkdir(repoDir, { recursive: true });
 
 	const git = simpleGit(repoDir);
-	await git.init();
+	await git.init(["--initial-branch=main"]);
 	await git.addConfig("user.email", "test@test.com");
 	await git.addConfig("user.name", "Test");
 
@@ -155,7 +155,7 @@ describe("bootstrap command (integration)", () => {
 		// Create an existing sync repo
 		await fs.mkdir(syncRepoDir, { recursive: true });
 		const git = simpleGit(syncRepoDir);
-		await git.init();
+		await git.init(["--initial-branch=main"]);
 
 		await expect(
 			handleBootstrap({
@@ -173,7 +173,7 @@ describe("bootstrap command (integration)", () => {
 		// Create an existing sync repo
 		await fs.mkdir(syncRepoDir, { recursive: true });
 		const git = simpleGit(syncRepoDir);
-		await git.init();
+		await git.init(["--initial-branch=main"]);
 
 		const result = await handleBootstrap({
 			repoUrl: remoteRepoDir,
@@ -239,7 +239,7 @@ describe("bootstrap command (integration)", () => {
 		const v2RemoteDir = path.join(tmpDir, "v2-remote");
 		await fs.mkdir(v2RemoteDir, { recursive: true });
 		const git = simpleGit(v2RemoteDir);
-		await git.init();
+		await git.init(["--initial-branch=main"]);
 		await git.addConfig("user.email", "test@test.com");
 		await git.addConfig("user.name", "Test");
 

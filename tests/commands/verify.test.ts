@@ -108,7 +108,7 @@ async function setupPullRepo(verify: boolean | undefined) {
 	const bare = path.join(tmp, "bare.git");
 	const repo = path.join(tmp, "sync-repo");
 	await fs.mkdir(bare, { recursive: true });
-	await simpleGit(bare).init(true);
+	await simpleGit(bare).init(["--bare", "--initial-branch=main"]);
 	await fs.mkdir(repo, { recursive: true });
 	await initRepo(repo);
 	await addRemote(repo, "origin", bare);

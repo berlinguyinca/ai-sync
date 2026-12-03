@@ -34,7 +34,7 @@ describe("migration", () => {
 
 		// Create bare remote
 		await fs.mkdir(bareDir, { recursive: true });
-		await simpleGit(bareDir).init(true);
+		await simpleGit(bareDir).init(["--bare", "--initial-branch=main"]);
 
 		// Create sync repo
 		await fs.mkdir(syncRepoDir, { recursive: true });
