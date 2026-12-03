@@ -150,14 +150,13 @@ function normalize(raw: RawServer, c: Collected): Normalized | null {
 		ctx,
 	);
 	const repoCommand = raw.command === undefined ? undefined : toRepo(raw.command, c.home);
-	const refs = [
-		...raw.args.flatMap((a) => envRefsIn(a)),
-		...envRefsIn(raw.url ?? ""),
-		...envRefsIn(repoCommand ?? ""),
-	];
-	const real = realEnvOf(raw, ctx, c.unmapped, refs);
 	const url = raw.url === undefined ? undefined : scrubUrl(raw.url, ctx);
 	const command = repoCommand === undefined ? undefined : scrubCommand(repoCommand, ctx);
+	// References come from scrubbed text only, so fragments of secrets never become names.
+	const refs = [...scrubbed.args, url ?? "", command ?? ""]
+		.flatMap((t) => envRefsIn(t))
+		.filter((n) => !ctx.placeholders.includes(n));
+	const real = realEnvOf(raw, ctx, c.unmapped, refs);
 	for (const note of raw.notes) c.unmapped.push(`${label}: ${note}`);
 	if (raw.url !== undefined && url === null) {
 		c.unmapped.push(`${raw.source}:${raw.name}: unparseable url`);

@@ -21,7 +21,8 @@ export interface SecretCtx {
 	placeholders: string[];
 }
 
-const SENSITIVE = /(key|token|secret|passw|auth|credential|cookie|signature|sig$)/i;
+const SENSITIVE =
+	/(key|token|secret|passw|pwd|auth|credential|cookie|signature|bearer|dsn|connection[-_.]?string|sig$|(^|[-_.])(pw|pat)$)/i;
 const TOKEN_SOURCE =
 	"(?<![A-Za-z])sk-[A-Za-z0-9_-]{6,}|(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[abps]-|ctx7sk-|glpat-)[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{16}|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+";
 const TOKEN_SHAPE = new RegExp(TOKEN_SOURCE);
@@ -51,7 +52,7 @@ export function refsIn(value: string): string[] {
 }
 
 const ENV_REF_RE =
-	/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+	/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|(?<![A-Za-z0-9_])\$([A-Za-z_][A-Za-z0-9_]*)|%(?![0-9A-Fa-f]{2}%)([A-Za-z_][A-Za-z0-9_]*)%|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
 /** Variable names referenced in free text as `${V}`, `$V`, `%V%` or `{env:V}` (names only). */
 export function envRefsIn(value: string): string[] {
@@ -101,6 +102,20 @@ export function neutral(text: string, ctx: SecretCtx): string {
 function needsScrub(key: string, value: string): boolean {
 	if (value === "" || refName(value) !== null) return false;
 	return SENSITIVE.test(key) || secretLike(value);
+}
+
+function jsonLike(text: string): boolean {
+	const t = text.trim();
+	return /^[{[]/.test(t) && !t.startsWith("{{") && !t.startsWith("{env:");
+}
+
+/**
+ * True when `body` mixes references with literal text that looks like a credential. Strict mode
+ * (sensitive header or scheme) treats any alphanumeric remainder as a credential.
+ */
+function refsHideSecret(body: string, strict: boolean): boolean {
+	const rest = body.replace(REF_IN_TEXT, "");
+	return strict ? /[A-Za-z0-9]/.test(rest) : secretLike(rest) || secretLike(body);
 }
 
 function unquote(v: string): { quote: string; bare: string } {
@@ -160,11 +175,14 @@ export function scrubUrl(raw: string, ctx: SecretCtx): string | null {
 			changed = true;
 		}
 	}
+	const rawHost = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^/?#@]*@)?([^/?#]*)/.exec(raw)?.[1] ?? "";
+	const host =
+		refsIn(rawHost).length > 0 && !refsHideSecret(rawHost, false) ? rawHost : parsed.host;
 	const segs = parsed.pathname.split("/").map((s) => scrubSegment(s, ctx));
 	if (segs.some((s) => s.changed)) changed = true;
 	if (!changed) return raw;
 	const query = kept.length > 0 ? `?${kept.join("&")}` : "";
-	return `${parsed.protocol}//${parsed.host}${segs.map((s) => s.text).join("/")}${query}`;
+	return `${parsed.protocol}//${host}${segs.map((s) => s.text).join("/")}${query}`;
 }
 
 // --- inline text ----------------------------------------------------------------------------
@@ -173,7 +191,7 @@ export function scrubUrl(raw: string, ctx: SecretCtx): string | null {
 function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	let out = text.replace(URL_RE, (m) => scrubUrl(m, ctx) ?? placeholder(ctx, "url", "url"));
 	out = out.replace(BEARER_RE, (m, scheme: string, ws: string, tok: string) =>
-		refsIn(tok).length > 0 || refName(tok) !== null
+		refName(tok) !== null || (refsIn(tok).length > 0 && !refsHideSecret(tok, true))
 			? m
 			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
 	);
@@ -190,7 +208,8 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 		return `${lead}${flag}${ws}${quote}${placeholder(ctx, key, fb)}${quote}`;
 	});
 	out = out.replace(HEADERISH_RE, (m, lead: string, name: string, ws: string, val: string) => {
-		if (!SENSITIVE.test(name) || refName(val) !== null || refsIn(val).length > 0) return m;
+		if (!SENSITIVE.test(name) || refName(val) !== null) return m;
+		if (refsIn(val).length > 0 && !refsHideSecret(val, true)) return m;
 		return `${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
 	});
 	return out.replace(new RegExp(TOKEN_SOURCE, "g"), () => placeholder(ctx, "token", fb));
@@ -228,7 +247,7 @@ function scrubJson(text: string, ctx: SecretCtx, fb: string): string {
 function scrubValue(value: string, ctx: SecretCtx, fb: string): string {
 	if (value === "" || refName(value) !== null) return value;
 	const t = value.trim();
-	if (/^[{[]/.test(t) && !t.startsWith("{{")) return scrubJson(t, ctx, fb);
+	if (jsonLike(t)) return scrubJson(t, ctx, fb);
 	if (secretLike(value) && ENTROPY.test(value)) return placeholder(ctx, fb, fb);
 	return redactInline(value, ctx, fb);
 }
@@ -239,7 +258,11 @@ function scrubHeaderValue(value: string, ctx: SecretCtx, fb: string): string {
 	const [, name = "", rest = ""] = m;
 	const scheme = /^(Bearer|Basic)\s+/i.exec(rest)?.[0] ?? "";
 	const body = rest.slice(scheme.length);
-	if (body === "" || refName(body) !== null || refsIn(body).length > 0) return value;
+	const strict = SENSITIVE.test(name) || scheme !== "";
+	if (body === "" || refName(body) !== null) return value;
+	if (refsIn(body).length > 0) {
+		return refsHideSecret(body, strict) ? `${name}: ${scheme}${placeholder(ctx, name, fb)}` : value;
+	}
 	if (SENSITIVE.test(name) || scheme !== "" || secretLike(body)) {
 		return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;
 	}
@@ -247,7 +270,7 @@ function scrubHeaderValue(value: string, ctx: SecretCtx, fb: string): string {
 }
 
 function scrubAssign(name: string, value: string, prefix: string, ctx: SecretCtx, fb: string) {
-	if (needsScrub(name, value) && !value.trimStart().match(/^[{[]/)) {
+	if (needsScrub(name, value) && (!jsonLike(value) || SENSITIVE.test(name))) {
 		return `${prefix}${name}=${placeholder(ctx, name, fb)}`;
 	}
 	return `${prefix}${name}=${scrubValue(value, ctx, ident(name, fb))}`;
@@ -257,20 +280,20 @@ function scrubAssign(name: string, value: string, prefix: string, ctx: SecretCtx
 function scrubArg(arg: string, prev: string | undefined, index: number, ctx: SecretCtx): string {
 	const fb = `ARG${index}`;
 	if (prev !== undefined && HEADER_FLAGS.has(prev)) return scrubHeaderValue(arg, ctx, fb);
-	if (arg.startsWith("-")) return scrubFlagArg(arg, ctx, fb);
-	const assign = ENV_ASSIGN.exec(arg);
-	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", "", ctx, fb);
-	if (prev !== undefined && FLAG.test(prev)) {
+	if (prev !== undefined && FLAG.test(prev) && !/^--[A-Za-z]/.test(arg)) {
 		const flag = prev.replace(/^-+/, "");
 		if (SENSITIVE.test(flag) && !HEADER_FLAGS.has(prev)) {
 			return refName(arg) !== null ? arg : placeholder(ctx, flag, fb);
 		}
 	}
+	if (arg.startsWith("-")) return scrubFlagArg(arg, ctx, fb);
+	const assign = ENV_ASSIGN.exec(arg);
+	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", "", ctx, fb);
 	return scrubValue(arg, ctx, fb);
 }
 
 function scrubFlagArg(arg: string, ctx: SecretCtx, fb: string): string {
-	const attached = /^(-[A-Za-z])([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(arg);
+	const attached = /^(-[A-Za-z])([A-Z_][A-Z0-9_]*)=([\s\S]*)$/.exec(arg);
 	if (attached !== null) {
 		return scrubAssign(attached[2] ?? "", attached[3] ?? "", attached[1] ?? "", ctx, fb);
 	}
@@ -283,9 +306,12 @@ function scrubFlagArg(arg: string, ctx: SecretCtx, fb: string): string {
 	const value = arg.slice(eq + 1);
 	if (HEADER_FLAGS.has(flag)) return `${flag}=${scrubHeaderValue(value, ctx, fb)}`;
 	const name = flag.replace(/^-+/, "");
+	if (SENSITIVE.test(name) && value !== "" && refName(value) === null) {
+		return `${flagOut(flag, fb)}=${placeholder(ctx, name, fb)}`;
+	}
 	const assign = ENV_ASSIGN.exec(value);
 	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", `${flag}=`, ctx, fb);
-	if (!/^[{[]/.test(value.trimStart()) && needsScrub(name, value)) {
+	if (!jsonLike(value) && needsScrub(name, value)) {
 		return `${flagOut(flag, fb)}=${placeholder(ctx, name, fb)}`;
 	}
 	return `${flagOut(flag, fb)}=${scrubValue(value, ctx, ident(name, fb))}`;

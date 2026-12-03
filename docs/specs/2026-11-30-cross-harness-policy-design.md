@@ -184,9 +184,15 @@ policy/
     rejected and reported as `ENTRY<n>`/`HEADER<n>`. Headers
     and other fields with no abstract equivalent are listed in `unmapped`.
     Scrubbing is heuristic: values after short flags (e.g. `-p secret`) are
-    not detected, and argv-style JSON array args (`["--api-key","value"]`, where
-    the flag and its value are separate elements) are not scrubbed, so review `policy/import-report.json` and `mcp.yaml` before
-    committing.
+    not detected, argv-style JSON array args (`["--api-key","value"]`, where
+    the flag and its value are separate elements) are not scrubbed, a plain arg
+    that is not behind a credential flag and has no known token shape (e.g.
+    `Tr0ub4dor$Horse`) is kept verbatim, and flags that are credentials but
+    whose name lacks a known term (key, token, secret, passw/pwd/pw, pat, auth,
+    bearer, dsn, connection-string, ...) are not detected. Benign flags that
+    contain such a term (`--max-tokens`, `--author`) are scrubbed anyway (fail
+    closed). Env references are read from scrubbed text only. Review
+    `policy/import-report.json` and `mcp.yaml` before committing.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and
   ucd-hpc is missing from OpenCode. The builder picks the exposure mechanism
