@@ -41,3 +41,13 @@ export function gitClient(baseDir?: string): SimpleGit {
 		allowEnvironment: ALLOWED_GIT_ENV,
 	});
 }
+
+/**
+ * Returns a copy of `env` with every GIT_* variable outside {@link ALLOWED_GIT_ENV} removed,
+ * for raw child-process git calls that bypass simple-git's own filtering.
+ */
+export function sanitizedGitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	return Object.fromEntries(
+		Object.entries(env).filter(([k]) => !k.startsWith("GIT_") || ALLOWED_GIT_ENV.includes(k)),
+	);
+}

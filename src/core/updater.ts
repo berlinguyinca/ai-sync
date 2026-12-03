@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { sanitizedGitEnv } from "../git/client.js";
 import { getInstallDir } from "../platform/paths.js";
 import {
 	clearFailure,
@@ -42,6 +43,7 @@ export interface UpdateResult {
 function git(installDir: string, ...args: string[]): string {
 	return execFileSync("git", args, {
 		cwd: installDir,
+		env: sanitizedGitEnv(),
 		encoding: "utf-8",
 		stdio: ["ignore", "pipe", "pipe"],
 		timeout: FETCH_TIMEOUT_MS,
