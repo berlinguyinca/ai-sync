@@ -1,7 +1,8 @@
 /**
- * Secret scrubbing for imported MCP servers. Fail closed: anything that looks like a credential
- * is replaced by a `${MCP_<SERVER>_<KEY>}` placeholder (or removed) and recorded in
- * `inlineSecrets`; the value itself never leaves this module.
+ * Secret scrubbing for imported MCP servers. Fail closed and heuristic: anything that looks like
+ * a credential is replaced by a `${MCP_<SERVER>_<KEY>}` placeholder (or removed) and recorded in
+ * `inlineSecrets`; the value itself never leaves this module. Placeholder names and recorded keys
+ * come only from validated identifiers, never from raw argument or URL text.
  */
 
 export interface InlineSecret {
@@ -20,16 +21,24 @@ export interface SecretCtx {
 	placeholders: string[];
 }
 
-export const SENSITIVE = /(key|token|secret|passw|auth|credential|cookie|signature|sig$)/i;
-const TOKEN_SHAPE =
-	/(?:\b(?:sk-|ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[abps]-|ctx7sk-|glpat-)[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{16})/;
-const ENTROPY = /^[A-Za-z0-9_-]{24,}$/;
+const SENSITIVE = /(key|token|secret|passw|auth|credential|cookie|signature|sig$)/i;
+const TOKEN_SOURCE =
+	"(?<![A-Za-z])sk-[A-Za-z0-9_-]{6,}|(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[abps]-|ctx7sk-|glpat-)[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{16}|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+";
+const TOKEN_SHAPE = new RegExp(TOKEN_SOURCE);
+const ENTROPY = /^[A-Za-z0-9_-]{20,}$/;
+const IDENT = /^[A-Za-z_][A-Za-z0-9_.-]{0,40}$/;
+const FLAG = /^-{1,2}[A-Za-z0-9_.-]+$/;
 const REF =
 	/^(?:\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|\{env:([A-Za-z_][A-Za-z0-9_]*)\})$/;
 const REF_IN_TEXT = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
-const HEADER = /^([A-Za-z0-9-]+):\s*([\s\S]*)$/;
+const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
+const URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
+const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
+const ASSIGN_RE = /(^|[\s;&|(,])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s'"]+)/g;
+const FLAGVAL_RE = /(^|\s)(--?[A-Za-z][A-Za-z0-9_.-]*)(\s+)("[^"]*"|'[^']*'|[^\s'"-][^\s'"]*)/g;
+const HEADERISH_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)([^\s'"]+)/g;
 
 export function refName(value: unknown): string | null {
 	if (typeof value !== "string") return null;
@@ -41,7 +50,7 @@ export function refsIn(value: string): string[] {
 	return [...value.matchAll(REF_IN_TEXT)].map((m) => m[1] ?? m[2] ?? "");
 }
 
-export function upperSnake(s: string): string {
+function upperSnake(s: string): string {
 	return s
 		.replace(/[^A-Za-z0-9]+/g, "_")
 		.replace(/^_+|_+$/g, "")
@@ -54,13 +63,31 @@ export function secretLike(value: string): boolean {
 	return ENTROPY.test(value) && /[A-Za-z]/.test(value) && /[0-9]/.test(value);
 }
 
+/** `raw` when it is a safe identifier that is not itself secret-looking, else `fallback`. */
+function ident(raw: string, fallback: string): string {
+	return IDENT.test(raw) && !secretLike(raw) ? raw : fallback;
+}
+
 export function recordSecret(ctx: SecretCtx, key: string): void {
 	ctx.secrets.push({ server: ctx.id, key, source: ctx.source });
 }
 
-/** Records the secret and returns the `${MCP_<SERVER>_<KEY>}` placeholder for it. */
-function placeholder(ctx: SecretCtx, key: string): string {
-	return placeholderFor(ctx, upperSnake(key) || "VALUE", key);
+/** Records the secret under `key` and returns `${MCP_<SERVER>_<NAME>}`. */
+function placeholderFor(ctx: SecretCtx, name: string, key: string): string {
+	const full = `MCP_${upperSnake(ctx.id)}_${upperSnake(name) || "VALUE"}`;
+	recordSecret(ctx, key);
+	ctx.placeholders.push(full);
+	return ["$", "{", full, "}"].join("");
+}
+
+function placeholder(ctx: SecretCtx, key: string, fallback: string): string {
+	const safe = ident(key, fallback);
+	return placeholderFor(ctx, safe, safe);
+}
+
+/** Identity form of scrubbed text: the server-specific part of placeholder names removed. */
+export function neutral(text: string, ctx: SecretCtx): string {
+	return text.replaceAll(`MCP_${upperSnake(ctx.id)}_`, "MCP_");
 }
 
 function needsScrub(key: string, value: string): boolean {
@@ -68,91 +95,14 @@ function needsScrub(key: string, value: string): boolean {
 	return SENSITIVE.test(key) || secretLike(value);
 }
 
-/** A scrubbed value and its identity form (secret replaced by a neutral marker). */
-interface Scrubbed {
-	out: string;
-	id: string;
+function unquote(v: string): { quote: string; bare: string } {
+	const q = v[0];
+	return (q === '"' || q === "'") && v.length >= 2 && v.endsWith(q)
+		? { quote: q, bare: v.slice(1, -1) }
+		: { quote: "", bare: v };
 }
 
-const same = (v: string): Scrubbed => ({ out: v, id: v });
-
-function scrubHeader(arg: string, ctx: SecretCtx): Scrubbed {
-	const m = HEADER.exec(arg);
-	if (m === null) return scrubBare(arg, ctx, "header");
-	const [, name = "", value = ""] = m;
-	const scheme = /^(Bearer|Basic)\s+/i.exec(value)?.[0] ?? "";
-	const rest = value.slice(scheme.length);
-	const flagged = SENSITIVE.test(name) || scheme !== "" || secretLike(rest);
-	if (!flagged || rest === "" || refName(rest) !== null || refsIn(rest).length > 0)
-		return same(arg);
-	return { out: `${name}: ${scheme}${placeholder(ctx, name)}`, id: `${name}: ${scheme}<secret>` };
-}
-
-function scrubBare(value: string, ctx: SecretCtx, key: string): Scrubbed {
-	if (!needsScrub(key, value)) return same(value);
-	return { out: placeholder(ctx, key), id: "<secret>" };
-}
-
-function scrubAssign(name: string, value: string, prefix: string, ctx: SecretCtx): Scrubbed {
-	if (!needsScrub(name, value)) return same(`${prefix}${name}=${value}`);
-	return {
-		out: `${prefix}${name}=${placeholder(ctx, name)}`,
-		id: `${prefix}${name}=<secret>`,
-	};
-}
-
-/** One CLI arg; `prev` is the preceding arg (to recognise `-e NAME=v`, `--header V`, `--flag V`). */
-function scrubArg(arg: string, prev: string | undefined, index: number, ctx: SecretCtx): Scrubbed {
-	if (/^https?:\/\//i.test(arg)) return scrubUrlArg(arg, ctx);
-	if (prev !== undefined && HEADER_FLAGS.has(prev)) return scrubHeader(arg, ctx);
-	const flagEq = /^(-{1,2}[A-Za-z0-9-]+)=([\s\S]*)$/.exec(arg);
-	if (flagEq !== null) return scrubFlagEq(flagEq[1] ?? "", flagEq[2] ?? "", ctx);
-	const assign = ENV_ASSIGN.exec(arg);
-	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", "", ctx);
-	if (arg.startsWith("-")) return same(arg);
-	const prevFlag = prev?.startsWith("-") === true ? prev.replace(/^-+/, "") : null;
-	if (prevFlag !== null && SENSITIVE.test(prevFlag)) return scrubBare(arg, ctx, prevFlag);
-	return scrubBare(arg, ctx, `arg${index}`);
-}
-
-function scrubFlagEq(flag: string, value: string, ctx: SecretCtx): Scrubbed {
-	const name = flag.replace(/^-+/, "");
-	if (HEADER_FLAGS.has(flag)) {
-		const h = scrubHeader(value, ctx);
-		return { out: `${flag}=${h.out}`, id: `${flag}=${h.id}` };
-	}
-	const assign = ENV_ASSIGN.exec(value);
-	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", `${flag}=`, ctx);
-	if (/^https?:\/\//i.test(value)) {
-		const u = scrubUrlArg(value, ctx);
-		return { out: `${flag}=${u.out}`, id: `${flag}=${u.id}` };
-	}
-	if (!needsScrub(name, value)) return same(`${flag}=${value}`);
-	return { out: `${flag}=${placeholder(ctx, name)}`, id: `${flag}=<secret>` };
-}
-
-function scrubUrlArg(arg: string, ctx: SecretCtx): Scrubbed {
-	const u = scrubUrl(arg, ctx);
-	if (u === null) return { out: placeholder(ctx, "url"), id: "<secret>" };
-	return u;
-}
-
-export interface ScrubbedArgs {
-	args: string[];
-	idArgs: string[];
-}
-
-/** Scrubs every arg regardless of the flag that precedes it. */
-export function scrubArgs(args: string[], ctx: SecretCtx): ScrubbedArgs {
-	const out: string[] = [];
-	const idArgs: string[] = [];
-	args.forEach((arg, i) => {
-		const s = scrubArg(arg, args[i - 1], i, ctx);
-		out.push(s.out);
-		idArgs.push(s.id);
-	});
-	return { args: out, idArgs };
-}
+// --- URLs -----------------------------------------------------------------------------------
 
 function safeDecode(seg: string): string {
 	try {
@@ -162,53 +112,195 @@ function safeDecode(seg: string): string {
 	}
 }
 
-function scrubPath(pathname: string, ctx: SecretCtx): { out: string; id: string } {
-	const out: string[] = [];
-	const id: string[] = [];
-	for (const seg of pathname.split("/")) {
-		const decoded = safeDecode(seg);
-		if (refsIn(decoded).length > 0) {
-			out.push(decoded);
-			id.push(decoded);
-		} else if (secretLike(decoded)) {
-			out.push(placeholderFor(ctx, "URL_TOKEN", "url:path"));
-			id.push("<secret>");
-		} else {
-			out.push(seg);
-			id.push(seg);
-		}
+function scrubSegment(seg: string, ctx: SecretCtx): { text: string; changed: boolean } {
+	const decoded = safeDecode(seg);
+	const hasRef = refsIn(decoded).length > 0;
+	const rest = hasRef ? decoded.replace(REF_IN_TEXT, "") : decoded;
+	if (secretLike(rest) || secretLike(decoded)) {
+		return { text: placeholderFor(ctx, "URL_TOKEN", "url:path"), changed: true };
 	}
-	return { out: out.join("/"), id: id.join("/") };
-}
-
-/** Placeholder `${MCP_<SERVER>_<NAME>}` recorded under `key`. */
-function placeholderFor(ctx: SecretCtx, name: string, key: string): string {
-	const full = `MCP_${upperSnake(ctx.id)}_${name}`;
-	recordSecret(ctx, key);
-	ctx.placeholders.push(full);
-	return ["$", "{", full, "}"].join("");
+	return { text: hasRef ? decoded : seg, changed: false };
 }
 
 /**
- * Drops userinfo and fragment, keeps only query params whose value is exactly a `${VAR}`
- * reference, and replaces token-looking path segments. Returns null when the URL is unparseable.
+ * Drops userinfo and fragment (any scheme), keeps only query params whose value is exactly a
+ * `${VAR}` reference, and replaces token-looking path segments. Returns null when unparseable.
  */
-export function scrubUrl(raw: string, ctx: SecretCtx): Scrubbed | null {
+export function scrubUrl(raw: string, ctx: SecretCtx): string | null {
 	let parsed: URL;
 	try {
 		parsed = new URL(raw);
 	} catch {
 		return null;
 	}
-	if (parsed.username !== "" || parsed.password !== "") recordSecret(ctx, "url:userinfo");
-	if (parsed.hash !== "") recordSecret(ctx, "url:fragment");
+	let changed = false;
+	if (parsed.username !== "" || parsed.password !== "") {
+		recordSecret(ctx, "url:userinfo");
+		changed = true;
+	}
+	if (parsed.hash !== "") {
+		recordSecret(ctx, "url:fragment");
+		changed = true;
+	}
 	const kept: string[] = [];
 	for (const [k, v] of parsed.searchParams) {
-		if (/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(v)) kept.push(`${encodeURIComponent(k)}=${v}`);
-		else recordSecret(ctx, `url:${k}`);
+		const safeKey = ident(k, "");
+		if (safeKey !== "" && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(v)) {
+			kept.push(`${encodeURIComponent(safeKey)}=${v}`);
+		} else {
+			recordSecret(ctx, `url:${ident(k, "query")}`);
+			changed = true;
+		}
 	}
-	const p = scrubPath(parsed.pathname, ctx);
+	const segs = parsed.pathname.split("/").map((s) => scrubSegment(s, ctx));
+	if (segs.some((s) => s.changed)) changed = true;
+	if (!changed) return raw;
 	const query = kept.length > 0 ? `?${kept.join("&")}` : "";
-	const origin = `${parsed.protocol}//${parsed.host}`;
-	return { out: `${origin}${p.out}${query}`, id: `${origin}${p.id}${query}` };
+	return `${parsed.protocol}//${parsed.host}${segs.map((s) => s.text).join("/")}${query}`;
+}
+
+// --- inline text ----------------------------------------------------------------------------
+
+/** Redacts credentials embedded anywhere in free text (shell strings, commands, values). */
+function redactInline(text: string, ctx: SecretCtx, fb: string): string {
+	let out = text.replace(URL_RE, (m) => scrubUrl(m, ctx) ?? placeholder(ctx, "url", "url"));
+	out = out.replace(BEARER_RE, (m, scheme: string, ws: string, tok: string) =>
+		refsIn(tok).length > 0 || refName(tok) !== null
+			? m
+			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
+	);
+	out = out.replace(ASSIGN_RE, (m, lead: string, name: string, val: string) => {
+		const { quote, bare } = unquote(val);
+		const key = name.replace(/^-+/, "");
+		if (!needsScrub(key, bare)) return m;
+		return `${lead}${name}=${quote}${placeholder(ctx, key, fb)}${quote}`;
+	});
+	out = out.replace(FLAGVAL_RE, (m, lead: string, flag: string, ws: string, val: string) => {
+		const { quote, bare } = unquote(val);
+		const key = flag.replace(/^-+/, "");
+		if (!SENSITIVE.test(key) || bare === "" || refName(bare) !== null) return m;
+		return `${lead}${flag}${ws}${quote}${placeholder(ctx, key, fb)}${quote}`;
+	});
+	out = out.replace(HEADERISH_RE, (m, lead: string, name: string, ws: string, val: string) => {
+		if (!SENSITIVE.test(name) || refName(val) !== null || refsIn(val).length > 0) return m;
+		return `${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
+	});
+	return out.replace(new RegExp(TOKEN_SOURCE, "g"), () => placeholder(ctx, "token", fb));
+}
+
+// --- JSON -----------------------------------------------------------------------------------
+
+function scrubJsonValue(v: unknown, sensitive: boolean, ctx: SecretCtx, fb: string): unknown {
+	if (Array.isArray(v)) return v.map((x) => scrubJsonValue(x, sensitive, ctx, fb));
+	if (typeof v === "object" && v !== null) {
+		const out: Record<string, unknown> = {};
+		for (const [k, x] of Object.entries(v)) {
+			const key = redactInline(k, ctx, fb);
+			out[key] = scrubJsonValue(x, sensitive || SENSITIVE.test(k), ctx, ident(k, fb));
+		}
+		return out;
+	}
+	if (v === null || v === "" || (typeof v === "string" && refName(v) !== null)) return v;
+	if (sensitive) return placeholder(ctx, fb, fb);
+	return typeof v === "string" ? scrubValue(v, ctx, fb) : v;
+}
+
+/** JSON objects/arrays: sensitive keys and token-shaped values are replaced; unparseable is secret. */
+function scrubJson(text: string, ctx: SecretCtx, fb: string): string {
+	try {
+		return JSON.stringify(scrubJsonValue(JSON.parse(text), false, ctx, fb));
+	} catch {
+		return placeholder(ctx, fb, fb);
+	}
+}
+
+// --- values and args ------------------------------------------------------------------------
+
+/** Scrubs one value of unknown shape (JSON, token, or free text with embedded credentials). */
+function scrubValue(value: string, ctx: SecretCtx, fb: string): string {
+	if (value === "" || refName(value) !== null) return value;
+	const t = value.trim();
+	if (/^[{[]/.test(t) && !t.startsWith("{{")) return scrubJson(t, ctx, fb);
+	if (secretLike(value) && ENTROPY.test(value)) return placeholder(ctx, fb, fb);
+	return redactInline(value, ctx, fb);
+}
+
+function scrubHeaderValue(value: string, ctx: SecretCtx, fb: string): string {
+	const m = HEADER.exec(value);
+	if (m === null) return placeholder(ctx, "header", fb);
+	const [, name = "", rest = ""] = m;
+	const scheme = /^(Bearer|Basic)\s+/i.exec(rest)?.[0] ?? "";
+	const body = rest.slice(scheme.length);
+	if (body === "" || refName(body) !== null || refsIn(body).length > 0) return value;
+	if (SENSITIVE.test(name) || scheme !== "" || secretLike(body)) {
+		return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;
+	}
+	return scrubValue(value, ctx, fb);
+}
+
+function scrubAssign(name: string, value: string, prefix: string, ctx: SecretCtx, fb: string) {
+	if (needsScrub(name, value) && !value.trimStart().match(/^[{[]/)) {
+		return `${prefix}${name}=${placeholder(ctx, name, fb)}`;
+	}
+	return `${prefix}${name}=${scrubValue(value, ctx, ident(name, fb))}`;
+}
+
+/** One CLI arg; `prev` is the preceding arg (to recognise `-e NAME=v`, `--header V`, `--flag V`). */
+function scrubArg(arg: string, prev: string | undefined, index: number, ctx: SecretCtx): string {
+	const fb = `ARG${index}`;
+	if (prev !== undefined && HEADER_FLAGS.has(prev)) return scrubHeaderValue(arg, ctx, fb);
+	if (arg.startsWith("-")) return scrubFlagArg(arg, ctx, fb);
+	const assign = ENV_ASSIGN.exec(arg);
+	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", "", ctx, fb);
+	if (prev !== undefined && FLAG.test(prev)) {
+		const flag = prev.replace(/^-+/, "");
+		if (SENSITIVE.test(flag) && !HEADER_FLAGS.has(prev)) {
+			return refName(arg) !== null ? arg : placeholder(ctx, flag, fb);
+		}
+	}
+	return scrubValue(arg, ctx, fb);
+}
+
+function scrubFlagArg(arg: string, ctx: SecretCtx, fb: string): string {
+	const attached = /^(-[A-Za-z])([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(arg);
+	if (attached !== null) {
+		return scrubAssign(attached[2] ?? "", attached[3] ?? "", attached[1] ?? "", ctx, fb);
+	}
+	const eq = arg.indexOf("=");
+	if (eq < 0) {
+		const h = /^(-H)(\S[\s\S]*)$/.exec(arg);
+		return h === null ? scrubValue(arg, ctx, fb) : `-H${scrubHeaderValue(h[2] ?? "", ctx, fb)}`;
+	}
+	const flag = arg.slice(0, eq);
+	const value = arg.slice(eq + 1);
+	if (HEADER_FLAGS.has(flag)) return `${flag}=${scrubHeaderValue(value, ctx, fb)}`;
+	const name = flag.replace(/^-+/, "");
+	const assign = ENV_ASSIGN.exec(value);
+	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", `${flag}=`, ctx, fb);
+	if (!/^[{[]/.test(value.trimStart()) && needsScrub(name, value)) {
+		return `${flagOut(flag, fb)}=${placeholder(ctx, name, fb)}`;
+	}
+	return `${flagOut(flag, fb)}=${scrubValue(value, ctx, ident(name, fb))}`;
+}
+
+/** A flag name safe to emit; anything odd (or secret-looking) is replaced by `--<fallback>`. */
+function flagOut(flag: string, fb: string): string {
+	return /^-{1,2}[A-Za-z0-9_.-]{1,40}$/.test(flag) && !secretLike(flag) ? flag : `--${fb}`;
+}
+
+/** Scrubs a command string (which may carry flags, tokens or URLs). */
+export function scrubCommand(command: string, ctx: SecretCtx): string {
+	return scrubValue(command, ctx, "COMMAND");
+}
+
+export interface ScrubbedArgs {
+	args: string[];
+	/** Scrubbed args with the server-specific part of placeholder names removed. */
+	idArgs: string[];
+}
+
+/** Scrubs every arg regardless of the flag that precedes it. */
+export function scrubArgs(args: string[], ctx: SecretCtx): ScrubbedArgs {
+	const out = args.map((arg, i) => scrubArg(arg, args[i - 1], i, ctx));
+	return { args: out, idArgs: out.map((a) => neutral(a, ctx)) };
 }

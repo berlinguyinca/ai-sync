@@ -179,6 +179,9 @@ policy/
     `inlineSecrets` (server, key, source file) and secret CLI args become a
     `${MCP_<SERVER>_<KEY>}` placeholder with that name added to `env`. Headers
     and other fields with no abstract equivalent are listed in `unmapped`.
+    Scrubbing is heuristic: values after short flags (e.g. `-p secret`) are
+    not detected, so review `policy/import-report.json` and `mcp.yaml` before
+    committing.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and
   ucd-hpc is missing from OpenCode. The builder picks the exposure mechanism

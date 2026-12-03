@@ -5,11 +5,13 @@ import { parse as parseToml, TomlError } from "smol-toml";
 import { rewritePathsForRepo } from "../path-rewriter.js";
 import {
 	type InlineSecret,
+	neutral,
 	recordSecret,
 	refName,
 	refsIn,
 	type SecretCtx,
 	scrubArgs,
+	scrubCommand,
 	scrubUrl,
 } from "./mcp-scrub.js";
 import { EnvName, type HarnessId, McpServer } from "./schema.js";
@@ -126,7 +128,8 @@ function normalize(raw: RawServer, c: Collected): Normalized | null {
 	);
 	const real = realEnvOf(raw, ctx, c.unmapped);
 	const url = raw.url === undefined ? undefined : scrubUrl(raw.url, ctx);
-	const command = raw.command === undefined ? undefined : toRepo(raw.command, c.home);
+	const command =
+		raw.command === undefined ? undefined : scrubCommand(toRepo(raw.command, c.home), ctx);
 	for (const note of raw.notes) c.unmapped.push(`${label}: ${note}`);
 	if (raw.url !== undefined && url === null) {
 		c.unmapped.push(`${raw.source}:${raw.name}: unparseable url`);
@@ -142,7 +145,7 @@ function normalize(raw: RawServer, c: Collected): Normalized | null {
 		transport: raw.transport,
 		...(command !== undefined ? { command } : {}),
 		...(raw.transport === "stdio" ? { args: scrubbed.args } : {}),
-		...(url ? { url: url.out } : {}),
+		...(url ? { url } : {}),
 		env: [...new Set([...realEnv, ...ctx.placeholders])].sort(),
 	};
 	const parsed = McpServer.safeParse(server);
@@ -153,9 +156,9 @@ function normalize(raw: RawServer, c: Collected): Normalized | null {
 	}
 	const identity = JSON.stringify([
 		raw.transport,
-		command ?? null,
+		command === undefined ? null : neutral(command, ctx),
 		scrubbed.idArgs,
-		url?.id ?? null,
+		url === undefined || url === null ? null : neutral(url, ctx),
 	]);
 	return { server: parsed.data, identity, realEnv, placeholders: ctx.placeholders, secrets: [] };
 }

@@ -406,4 +406,72 @@ describe("importMcp", () => {
 		for (const secret of secrets) expect(out).not.toContain(secret);
 		expect(r.inlineSecrets.length).toBeGreaterThan(8);
 	});
+
+	it("leaks no secret from any round-2 probe form (servers, unmapped, conflicts, inlineSecrets)", async () => {
+		const sk = "sk-abcdefghijklmnop5678";
+		const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJlMTIzNA";
+		const pw = "S3cretPassw0rdValue";
+		const probes: Record<string, { command: string; args: string[] }> = {
+			p1: { command: "x", args: [`-eAPI_KEY=${pw}`] },
+			p2: { command: "x", args: [`--api_key=${pw}`, `--access_token=${pw}`] },
+			p3: { command: "x", args: [`--token=${pw}`, "positional"] },
+			p4: { command: "x", args: [`https://h.example/m?${sk}`] },
+			p5: {
+				command: "sh",
+				args: ["-c", `curl -H 'Authorization: Bearer ${pw}' https://h.example`],
+			},
+			p6: { command: "x", args: [`postgresql://admin:${pw}@h/db`] },
+			p7: { command: "x", args: [`DATABASE_URL=postgres://u:${pw}@h/db`] },
+			p8: { command: "x", args: ["--jwt", jwt] },
+			p9: { command: "x", args: ["--header", `X_Api_Key: ${pw}`] },
+			p10: { command: `run --token=${sk}`, args: [] },
+			p11: { command: "x", args: [`https://h.example/${ref("ORG")}-${sk}/m`] },
+			p12: { command: "x", args: ["--config", `{"apiKey":"${pw}","nested":{"x":"${sk}"}}`] },
+			p13: { command: "x", args: [`--config={"password":"${pw}"`] },
+			p14: { command: "x", args: [`--mongo=mongodb://u:${pw}@h1,h2/db`] },
+			p15: { command: "x", args: ["--header", `${pw}`, `--header=Bearer ${pw}`] },
+			p16: { command: "x", args: [`--${sk}=1`, `${sk}=2`, `-e${sk}=3`] },
+			p17: { command: "x", args: ["--flag", `redis://:${pw}@h:6379/0`] },
+			p18: {
+				command: "bash",
+				args: ["-c", `export API_KEY=${pw}; run --password ${pw} --x=${jwt}`],
+			},
+			p19: { command: "x", args: ["-H", `Authorization: ${pw}`] },
+			p20: { command: "x", args: [`--url=https://u:${pw}@h.example/p#${pw}`] },
+		};
+		await claude(probes);
+		const r = await run();
+		const out = JSON.stringify({
+			servers: r.servers,
+			unmapped: r.unmapped,
+			conflicts: r.conflicts,
+			inlineSecrets: r.inlineSecrets,
+		});
+		for (const secret of [sk, jwt, pw, jwt.split(".")[1] as string])
+			expect(out).not.toContain(secret);
+		const get = (id: string) => r.servers.find((x) => x.id === id);
+		expect(get("p1")?.args).toEqual([`-eAPI_KEY=${ref("MCP_P1_API_KEY")}`]);
+		expect(get("p3")?.args?.[1]).toBe("positional");
+		expect(get("p10")?.command).toBe(`run --token=${ref("MCP_P10_TOKEN")}`);
+		for (const sec of r.inlineSecrets) expect(sec.key).toMatch(/^[A-Za-z_][A-Za-z0-9_.:-]{0,45}$/);
+	});
+
+	it("keeps plain, non-secret arguments untouched", async () => {
+		await claude({
+			ok: {
+				command: "npx",
+				args: ["-y", "@scope/pkg@1.2.3", "--port", "8080", "--name=demo", "https://h.example/a/b"],
+			},
+		});
+		const r = await run();
+		expect(r.servers[0]?.args).toEqual([
+			"-y",
+			"@scope/pkg@1.2.3",
+			"--port",
+			"8080",
+			"--name=demo",
+			"https://h.example/a/b",
+		]);
+		expect(r.inlineSecrets).toEqual([]);
+	});
 });
