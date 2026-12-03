@@ -2,12 +2,14 @@ import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
+import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { findSkillBackups, relocateSkillBackups } from "../../core/skill-backups.js";
 import { type VerifyResult, verifyEnvironment } from "../../core/verify/index.js";
 
-import { ensureStateDir } from "../../platform/paths.js";
+import { ensureStateDir, getSyncRepoDir } from "../../platform/paths.js";
 
 const MAX_PRINTED_ISSUES = 20;
+const EXIT_LOCK_BUSY = 75;
 
 /** Verifies the given environments (optionally only `envId`). Throws on unknown env. */
 export async function verifyEnvironments(
@@ -46,17 +48,34 @@ export interface VerifyOptionsCli {
 	env?: string;
 	json: boolean;
 	fixBackups?: boolean;
+	/** Test seam: how long --fix-backups waits for the sync lock. */
+	lockTimeoutMs?: number;
 }
 
-/** Moves backup dirs out of the selected envs' skill dirs into the state dir. */
-async function fixBackups(environments: Environment[], envId?: string): Promise<void> {
+/**
+ * Moves backup dirs out of the selected envs' skill dirs into the state dir,
+ * under the sync lock. Prints every move and failure; returns true if all moved.
+ */
+async function fixBackups(
+	environments: Environment[],
+	envId?: string,
+	lockTimeoutMs?: number,
+): Promise<boolean> {
 	const selected = envId ? environments.filter((e) => e.id === envId) : environments;
-	const found = await findSkillBackups(selected);
-	if (found.length === 0) return;
-	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-	const dest = ensureStateDir("backups", "skills", stamp);
-	const { moved } = await relocateSkillBackups(found, dest);
-	for (const m of moved) console.error(pc.cyan(`moved backup dir to ${m}`));
+	return withSyncLock(
+		getSyncRepoDir(),
+		async () => {
+			const found = await findSkillBackups(selected);
+			if (found.length === 0) return true;
+			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+			const dest = ensureStateDir("backups", "skills", stamp);
+			const { moved, failed } = await relocateSkillBackups(found, dest);
+			for (const m of moved) console.error(pc.cyan(`moved ${m.from} -> ${m.to}`));
+			for (const f of failed) console.error(pc.red(`could not move ${f.path}: ${f.error}`));
+			return failed.length === 0;
+		},
+		lockTimeoutMs === undefined ? {} : { timeoutMs: lockTimeoutMs },
+	);
 }
 
 export async function handleVerify(
@@ -64,7 +83,10 @@ export async function handleVerify(
 	environments: Environment[] = getEnabledEnvironmentInstances(),
 ): Promise<void> {
 	try {
-		if (opts.fixBackups) await fixBackups(environments, opts.env);
+		let fixFailed = false;
+		if (opts.fixBackups) {
+			fixFailed = !(await fixBackups(environments, opts.env, opts.lockTimeoutMs));
+		}
 		const results = await verifyEnvironments(environments, opts.env);
 		if (opts.json) {
 			const out =
@@ -73,8 +95,13 @@ export async function handleVerify(
 		} else {
 			for (const r of results) printVerifyResult(r);
 		}
-		process.exitCode = results.every((r) => r.ok) ? 0 : 1;
+		process.exitCode = results.every((r) => r.ok) && !fixFailed ? 0 : 1;
 	} catch (error) {
+		if (error instanceof LockBusyError) {
+			console.error(pc.yellow(`--fix-backups: ${error.message}; nothing was moved`));
+			process.exitCode = EXIT_LOCK_BUSY;
+			return;
+		}
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(pc.red(`Verify failed: ${message}`));
 		process.exitCode = 2;
@@ -84,7 +111,7 @@ export async function handleVerify(
 export function registerVerifyCommand(program: Command): void {
 	program
 		.command("verify")
-		.description("Check that the synced tool configuration loads (read-only)")
+		.description("Check that the synced tool configuration loads (read-only unless --fix-backups)")
 		.option("--env <id>", "Only verify a specific environment")
 		.option("--json", "Print machine-readable JSON to stdout", false)
 		.option(

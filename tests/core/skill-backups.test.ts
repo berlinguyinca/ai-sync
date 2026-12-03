@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { handleVerify } from "../../src/cli/commands/verify.js";
 import { ClaudeEnvironment } from "../../src/core/environment.js";
 import {
@@ -85,6 +87,22 @@ describe("findSkillBackups", () => {
 		expect(found).toEqual([path.join(cfg, "skills", "foo.pre-abc1234.bak")]);
 	});
 
+	it("reports backup dirs under commands/ too", async () => {
+		write("commands/foo.bak/SKILL.md", skill("foo"));
+		expect(await findSkillBackups([env])).toEqual([path.join(cfg, "commands", "foo.bak")]);
+	});
+
+	it("includes symlinks to directories but ignores broken links and links to files", async () => {
+		const real = path.join(base, "real-dir");
+		fs.mkdirSync(real);
+		fs.writeFileSync(path.join(base, "real-file"), "x");
+		fs.mkdirSync(path.join(cfg, "skills"), { recursive: true });
+		fs.symlinkSync(real, path.join(cfg, "skills", "dirlink.bak"));
+		fs.symlinkSync(path.join(base, "real-file"), path.join(cfg, "skills", "filelink.bak"));
+		fs.symlinkSync(path.join(base, "nope"), path.join(cfg, "skills", "broken.bak"));
+		expect(await findSkillBackups([env])).toEqual([path.join(cfg, "skills", "dirlink.bak")]);
+	});
+
 	it("returns empty when no skills dir exists", async () => {
 		fs.rmSync(path.join(cfg, "skills"), { recursive: true });
 		expect(await findSkillBackups([env])).toEqual([]);
@@ -98,7 +116,13 @@ describe("relocateSkillBackups", () => {
 		const dest = path.join(base, "dest");
 		fs.mkdirSync(path.join(dest, "foo.bak"), { recursive: true });
 		fs.writeFileSync(path.join(dest, "foo.bak", "keep.txt"), "keep");
-		const { moved } = await relocateSkillBackups([path.join(cfg, "skills", "foo.bak")], dest);
+		const { moved: movedEntries, failed } = await relocateSkillBackups(
+			[path.join(cfg, "skills", "foo.bak")],
+			dest,
+		);
+		expect(failed).toEqual([]);
+		const moved = movedEntries.map((m) => m.to);
+		expect(movedEntries[0]?.from).toBe(path.join(cfg, "skills", "foo.bak"));
 		expect(moved).toHaveLength(1);
 		expect(fs.existsSync(path.join(cfg, "skills", "foo.bak"))).toBe(false);
 		expect(fs.readFileSync(path.join(dest, "foo.bak", "keep.txt"), "utf8")).toBe("keep");
@@ -106,14 +130,59 @@ describe("relocateSkillBackups", () => {
 		expect(path.dirname(moved[0] as string)).toBe(dest);
 	});
 
-	it("rethrows rename errors other than EXDEV and keeps the source", async () => {
+	it("records a non-EXDEV rename failure and keeps the source", async () => {
 		write("skills/foo.bak/SKILL.md", skill("foo"));
 		const src = path.join(cfg, "skills", "foo.bak");
-		// A regular file where the destination base should be makes rename fail with ENOTDIR.
-		const blocker = path.join(base, "blocker");
-		fs.writeFileSync(blocker, "x");
-		await expect(relocateSkillBackups([src], path.join(blocker, "dest"))).rejects.toThrow();
+		const eacces = async () => {
+			throw Object.assign(new Error("denied"), { code: "EACCES" });
+		};
+		const res = await relocateSkillBackups([src], path.join(base, "dest"), eacces);
+		expect(res.moved).toEqual([]);
+		expect(res.failed).toHaveLength(1);
+		expect(res.failed[0]?.path).toBe(src);
+		expect(res.failed[0]?.error).toMatch(/denied/);
 		expect(fs.existsSync(path.join(src, "SKILL.md"))).toBe(true);
+	});
+
+	it("falls back to copy+verify+remove when rename reports EXDEV", async () => {
+		write("skills/foo.bak/SKILL.md", skill("foo"));
+		write("skills/foo.bak/sub/x.txt", "x");
+		const src = path.join(cfg, "skills", "foo.bak");
+		const exdev = async () => {
+			throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+		};
+		const res = await relocateSkillBackups([src], path.join(base, "dest"), exdev);
+		expect(res.failed).toEqual([]);
+		expect(fs.existsSync(src)).toBe(false);
+		const to = res.moved[0]?.to as string;
+		expect(fs.readFileSync(path.join(to, "sub", "x.txt"), "utf8")).toBe("x");
+	});
+
+	it("continues past a failure and reports it; a vanished source is a failure entry", async () => {
+		write("skills/a.bak/SKILL.md", skill("a"));
+		write("skills/c.bak/SKILL.md", skill("c"));
+		const a = path.join(cfg, "skills", "a.bak");
+		const gone = path.join(cfg, "skills", "b.bak");
+		const c = path.join(cfg, "skills", "c.bak");
+		const res = await relocateSkillBackups([a, gone, c], path.join(base, "dest"));
+		expect(res.moved.map((m) => m.from)).toEqual([a, c]);
+		expect(res.failed).toHaveLength(1);
+		expect(res.failed[0]?.path).toBe(gone);
+		expect(fs.existsSync(a)).toBe(false);
+		expect(fs.existsSync(c)).toBe(false);
+	});
+
+	it("moves a path reachable twice (symlinked skills dir) only once", async () => {
+		write("skills/foo.bak/SKILL.md", skill("foo"));
+		const other = path.join(base, ".other");
+		fs.mkdirSync(other);
+		fs.symlinkSync(path.join(cfg, "skills"), path.join(other, "skills"));
+		const via = path.join(other, "skills", "foo.bak");
+		const direct = path.join(cfg, "skills", "foo.bak");
+		const res = await relocateSkillBackups([direct, via], path.join(base, "dest"));
+		expect(res.failed).toEqual([]);
+		expect(res.moved).toHaveLength(1);
+		expect(res.moved[0]?.from).toBe(direct);
 	});
 });
 
@@ -138,6 +207,20 @@ describe("moveByCopy (EXDEV fallback)", () => {
 		fs.mkdirSync(dest, { recursive: true });
 		await expect(moveByCopy(src, dest)).rejects.toThrow(/exists/);
 		expect(fs.existsSync(path.join(src, "SKILL.md"))).toBe(true);
+	});
+});
+
+describe("treesMatch content", () => {
+	it("detects same-size files with different content", async () => {
+		const a = path.join(base, "ca");
+		const b = path.join(base, "cb");
+		fs.mkdirSync(a);
+		fs.mkdirSync(b);
+		fs.writeFileSync(path.join(a, "f"), "abc");
+		fs.writeFileSync(path.join(b, "f"), "abd");
+		expect(await treesMatch(a, b)).toBe(false);
+		fs.writeFileSync(path.join(b, "f"), "abc");
+		expect(await treesMatch(a, b)).toBe(true);
 	});
 });
 
@@ -207,4 +290,60 @@ describe("verify integration", () => {
 		expect(process.exitCode).toBe(1);
 		expect(fs.existsSync(path.join(cfg, "skills", "foo.bak"))).toBe(true);
 	});
+});
+
+const repoRoot = path.resolve(__dirname, "../..");
+const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-sync-skillbak-lock-"));
+const lockBundle = path.join(bundleDir, "lock.cjs");
+
+describe("--fix-backups lock", () => {
+	beforeAll(async () => {
+		await build({
+			entryPoints: [path.join(repoRoot, "src/core/lock.ts")],
+			bundle: true,
+			platform: "node",
+			format: "cjs",
+			outfile: lockBundle,
+			logLevel: "error",
+		});
+	});
+	afterAll(() => {
+		fs.rmSync(bundleDir, { recursive: true, force: true });
+	});
+
+	it("exits 75 and moves nothing while another process holds the sync lock", async () => {
+		write("skills/foo.bak/SKILL.md", skill("foo"));
+		const holder = spawn(
+			process.execPath,
+			[
+				"-e",
+				`const { withSyncLock } = require(${JSON.stringify(lockBundle)});
+withSyncLock(${JSON.stringify(base)}, async () => {
+  console.log("held");
+  await new Promise((r) => setTimeout(r, 30000));
+});`,
+			],
+			{ env: { ...process.env }, stdio: ["ignore", "pipe", "inherit"] },
+		);
+		try {
+			await new Promise<void>((resolve, reject) => {
+				holder.stdout?.on("data", (d) => String(d).includes("held") && resolve());
+				holder.on("error", reject);
+				holder.on("close", () => reject(new Error("holder exited")));
+			});
+			const err = console.error;
+			const errs: string[] = [];
+			console.error = (...a: unknown[]) => errs.push(a.join(" "));
+			try {
+				await handleVerify({ json: true, fixBackups: true, lockTimeoutMs: 300 }, [env]);
+			} finally {
+				console.error = err;
+			}
+			expect(process.exitCode).toBe(75);
+			expect(errs.join("\n")).toMatch(/lock/i);
+			expect(fs.existsSync(path.join(cfg, "skills", "foo.bak", "SKILL.md"))).toBe(true);
+		} finally {
+			holder.kill("SIGKILL");
+		}
+	}, 20_000);
 });

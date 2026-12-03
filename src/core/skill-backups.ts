@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { Environment } from "./environment.js";
@@ -17,6 +18,15 @@ export function skillDirsOf(env: Environment): string[] {
 	return [...subs].map((s) => path.join(env.getConfigDir(), s));
 }
 
+/** True if `p` (following symlinks) is a directory; broken links are false. */
+async function pointsToDir(p: string): Promise<boolean> {
+	try {
+		return (await fs.stat(p)).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
 /** Backup dirs directly under one environment's skill dirs (absolute, sorted). */
 export async function findEnvSkillBackups(env: Environment): Promise<string[]> {
 	const found: string[] = [];
@@ -28,9 +38,9 @@ export async function findEnvSkillBackups(env: Environment): Promise<string[]> {
 			continue; // missing or unreadable skills dir: nothing to report
 		}
 		for (const e of entries) {
-			if ((e.isDirectory() || e.isSymbolicLink()) && BACKUP_DIR_RE.test(e.name)) {
-				found.push(path.join(dir, e.name));
-			}
+			if (!BACKUP_DIR_RE.test(e.name)) continue;
+			const full = path.join(dir, e.name);
+			if (e.isDirectory() || (e.isSymbolicLink() && (await pointsToDir(full)))) found.push(full);
 		}
 	}
 	return found.sort();
@@ -40,6 +50,12 @@ export async function findSkillBackups(envs: Environment[]): Promise<string[]> {
 	const all: string[] = [];
 	for (const env of envs) all.push(...(await findEnvSkillBackups(env)));
 	return [...new Set(all)].sort();
+}
+
+async function sha256(file: string): Promise<string> {
+	return createHash("sha256")
+		.update(await fs.readFile(file))
+		.digest("hex");
 }
 
 async function snapshot(root: string): Promise<Map<string, string>> {
@@ -53,7 +69,7 @@ async function snapshot(root: string): Promise<Map<string, string>> {
 			else if (st.isDirectory()) {
 				out.set(rel, "d");
 				await visit(full);
-			} else out.set(rel, `f:${st.size}`);
+			} else out.set(rel, `f:${st.size}:${await sha256(full)}`);
 		}
 	};
 	await visit(root);
@@ -99,22 +115,51 @@ async function uniqueDest(base: string, name: string): Promise<string> {
 	return candidate;
 }
 
-/** Moves each backup dir under `destBase`, never overwriting. Returns the new paths. */
+export interface RelocateResult {
+	moved: { from: string; to: string }[];
+	failed: { path: string; error: string }[];
+}
+
+type RenameFn = (from: string, to: string) => Promise<void>;
+
+/**
+ * Moves each backup dir under `destBase`, never overwriting. Keeps going after a
+ * failure and reports it. Paths that resolve to the same directory move once.
+ * `rename` is injectable so the EXDEV fallback can be exercised.
+ */
 export async function relocateSkillBackups(
 	paths: string[],
 	destBase: string,
-): Promise<{ moved: string[] }> {
+	rename: RenameFn = fs.rename,
+): Promise<RelocateResult> {
 	await fs.mkdir(destBase, { recursive: true, mode: 0o700 });
-	const moved: string[] = [];
+	const result: RelocateResult = { moved: [], failed: [] };
+	// Resolve every path up front: after the first move, aliases no longer resolve.
+	const seen = new Set<string>();
+	const unique: string[] = [];
 	for (const src of paths) {
-		const dest = await uniqueDest(destBase, path.basename(src));
 		try {
-			await fs.rename(src, dest);
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
-			await moveByCopy(src, dest);
+			const key = await fs.realpath(src);
+			if (seen.has(key)) continue;
+			seen.add(key);
+		} catch {
+			// vanished before we started: let the move attempt record the failure
 		}
-		moved.push(dest);
+		unique.push(src);
 	}
-	return { moved };
+	for (const src of unique) {
+		try {
+			const dest = await uniqueDest(destBase, path.basename(src));
+			try {
+				await rename(src, dest);
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
+				await moveByCopy(src, dest);
+			}
+			result.moved.push({ from: src, to: dest });
+		} catch (err) {
+			result.failed.push({ path: src, error: err instanceof Error ? err.message : String(err) });
+		}
+	}
+	return result;
 }
