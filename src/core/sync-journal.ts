@@ -161,7 +161,7 @@ export async function beginJournal(journal: SyncJournal, repoDir: string): Promi
 	await writeJournal({ ...journal, branch });
 }
 
-/** Current branch name; "" when HEAD is detached. Needs git >= 2.22. */
+/** Current branch name; null when HEAD is detached. Needs git >= 2.22. */
 async function currentBranch(git: Git): Promise<string | null> {
 	const name = (await git.raw(["branch", "--show-current"])).trim();
 	return name === "" ? null : name;
