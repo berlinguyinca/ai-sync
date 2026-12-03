@@ -4,7 +4,9 @@ import * as path from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
 import { rewritePathsForRepo } from "../path-rewriter.js";
 import {
+	envRefsIn,
 	type InlineSecret,
+	ident,
 	neutral,
 	recordSecret,
 	refName,
@@ -84,22 +86,43 @@ function slugOf(name: string): string {
 	return `server-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
 }
 
-/** Env variable NAMES for env entries and headers; inline values become `inlineSecrets`. */
-function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[]): string[] {
-	const names: string[] = [...raw.envRefs];
-	for (const [key, value] of Object.entries(raw.env)) {
-		names.push(key);
-		if (typeof value === "string" && value !== "" && refName(value) === null) {
-			recordSecret(ctx, key);
+/**
+ * Env variable NAMES for env entries, headers and text references. Names are never taken from
+ * raw text: a key that is not a safe identifier is reported as `env:ENTRY<n>` / `header:HEADER<n>`.
+ */
+function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[], refs: string[]): string[] {
+	const label = `${raw.harness}:${raw.name}`;
+	const names: string[] = [];
+	const addName = (name: string, at: string, n: number): void => {
+		const safe = ident(name, "");
+		if (safe !== "" && EnvName.safeParse(safe).success) names.push(safe);
+		else {
+			const shown = ident(name, `ENTRY${n}`);
+			unmapped.push(`${label}: ${at} ${shown} is not a valid variable name`);
 		}
-	}
-	for (const [header, value] of Object.entries(raw.headers)) {
+	};
+	raw.envRefs.forEach((r, i) => {
+		addName(r, "env reference", i);
+	});
+	refs.forEach((r, i) => {
+		addName(r, "referenced variable", i);
+	});
+	Object.entries(raw.env).forEach(([key, value], i) => {
+		addName(key, "env name", i);
+		if (typeof value === "string" && value !== "" && refName(value) === null) {
+			recordSecret(ctx, ident(key, `env:ENTRY${i}`));
+		}
+	});
+	Object.entries(raw.headers).forEach(([header, value], i) => {
 		const text = typeof value === "string" ? value : "";
-		const refs = refsIn(text);
-		names.push(...refs);
-		if (text !== "" && refs.length === 0) recordSecret(ctx, `header:${header}`);
-		unmapped.push(`${raw.harness}:${raw.name}: header ${header} not mapped`);
-	}
+		const found = refsIn(text);
+		found.forEach((r) => {
+			addName(r, "header reference", i);
+		});
+		const safe = ident(header, `HEADER${i}`);
+		if (text !== "" && found.length === 0) recordSecret(ctx, `header:${safe}`);
+		unmapped.push(`${label}: header ${safe} not mapped`);
+	});
 	return names;
 }
 
@@ -126,19 +149,22 @@ function normalize(raw: RawServer, c: Collected): Normalized | null {
 		raw.args.map((a) => toRepo(a, c.home)),
 		ctx,
 	);
-	const real = realEnvOf(raw, ctx, c.unmapped);
+	const repoCommand = raw.command === undefined ? undefined : toRepo(raw.command, c.home);
+	const refs = [
+		...raw.args.flatMap((a) => envRefsIn(a)),
+		...envRefsIn(raw.url ?? ""),
+		...envRefsIn(repoCommand ?? ""),
+	];
+	const real = realEnvOf(raw, ctx, c.unmapped, refs);
 	const url = raw.url === undefined ? undefined : scrubUrl(raw.url, ctx);
-	const command =
-		raw.command === undefined ? undefined : scrubCommand(toRepo(raw.command, c.home), ctx);
+	const command = repoCommand === undefined ? undefined : scrubCommand(repoCommand, ctx);
 	for (const note of raw.notes) c.unmapped.push(`${label}: ${note}`);
 	if (raw.url !== undefined && url === null) {
 		c.unmapped.push(`${raw.source}:${raw.name}: unparseable url`);
 		c.secrets.push(...ctx.secrets);
 		return null;
 	}
-	const badEnv = real.filter((n) => !EnvName.safeParse(n).success);
-	for (const n of badEnv) c.unmapped.push(`${label}: env name ${n} is not a valid variable name`);
-	const realEnv = real.filter((n) => !badEnv.includes(n));
+	const realEnv = [...new Set(real)];
 	const server = {
 		id,
 		provenance: { source: `import:${raw.harness}`, addedAt: c.addedAt },

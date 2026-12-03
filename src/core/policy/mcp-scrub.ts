@@ -50,6 +50,14 @@ export function refsIn(value: string): string[] {
 	return [...value.matchAll(REF_IN_TEXT)].map((m) => m[1] ?? m[2] ?? "");
 }
 
+const ENV_REF_RE =
+	/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** Variable names referenced in free text as `${V}`, `$V`, `%V%` or `{env:V}` (names only). */
+export function envRefsIn(value: string): string[] {
+	return [...value.matchAll(ENV_REF_RE)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4] ?? "");
+}
+
 function upperSnake(s: string): string {
 	return s
 		.replace(/[^A-Za-z0-9]+/g, "_")
@@ -64,7 +72,7 @@ export function secretLike(value: string): boolean {
 }
 
 /** `raw` when it is a safe identifier that is not itself secret-looking, else `fallback`. */
-function ident(raw: string, fallback: string): string {
+export function ident(raw: string, fallback: string): string {
 	return IDENT.test(raw) && !secretLike(raw) ? raw : fallback;
 }
 

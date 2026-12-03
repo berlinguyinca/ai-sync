@@ -177,10 +177,15 @@ policy/
     `conflict` and the first one wins. Inline env, header, URL-credential and
     secret-looking CLI-arg values are never stored: they are listed in
     `inlineSecrets` (server, key, source file) and secret CLI args become a
-    `${MCP_<SERVER>_<KEY>}` placeholder with that name added to `env`. Headers
+    `${MCP_<SERVER>_<KEY>}` placeholder with that name added to `env`. Variable
+    references in args, URL or command (`${V}`, `$V`, `%V%`, `{env:V}`) are
+    recorded as env names only. Env keys, header names and `env_vars` entries
+    must be safe identifiers (env names `^[A-Z][A-Z0-9_]*$`); others are
+    rejected and reported as `ENTRY<n>`/`HEADER<n>`. Headers
     and other fields with no abstract equivalent are listed in `unmapped`.
     Scrubbing is heuristic: values after short flags (e.g. `-p secret`) are
-    not detected, so review `policy/import-report.json` and `mcp.yaml` before
+    not detected, and argv-style JSON array args (`["--api-key","value"]`, where
+    the flag and its value are separate elements) are not scrubbed, so review `policy/import-report.json` and `mcp.yaml` before
     committing.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and

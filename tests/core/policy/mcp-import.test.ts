@@ -136,7 +136,7 @@ describe("importMcp", () => {
 			"--auth",
 			ref("AUTH"),
 		]);
-		expect(s?.env).toEqual(["MCP_S_API_KEY", "MCP_S_TOKEN"]);
+		expect(s?.env).toEqual(["AUTH", "MCP_S_API_KEY", "MCP_S_TOKEN"]);
 		expect(r.inlineSecrets.map((x) => x.key)).toEqual(["api-key", "token"]);
 	});
 
@@ -292,7 +292,7 @@ describe("importMcp", () => {
 		expect(r.servers.find((s) => s.id === "p")?.args).toEqual(["https://h.example/a"]);
 		const q = r.servers.find((s) => s.id === "q");
 		expect(q?.url).toBe(`https://h.example/v1/${ref("MCP_Q_URL_TOKEN")}/mcp?k=${ref("K")}`);
-		expect(q?.env).toEqual(["MCP_Q_URL_TOKEN"]);
+		expect(q?.env).toEqual(["K", "MCP_Q_URL_TOKEN"]);
 		expect(r.inlineSecrets.map((x) => x.key)).toEqual(
 			expect.arrayContaining(["url:path", "url:sig", "url:fragment", "url:userinfo"]),
 		);
@@ -453,6 +453,48 @@ describe("importMcp", () => {
 		expect(get("p1")?.args).toEqual([`-eAPI_KEY=${ref("MCP_P1_API_KEY")}`]);
 		expect(get("p3")?.args?.[1]).toBe("positional");
 		expect(get("p10")?.command).toBe(`run --token=${ref("MCP_P10_TOKEN")}`);
+		for (const sec of r.inlineSecrets) expect(sec.key).toMatch(/^[A-Za-z_][A-Za-z0-9_.:-]{0,45}$/);
+	});
+
+	it("records env references embedded in args, url and command as names only", async () => {
+		await claude({
+			refs: {
+				command: "run --home=$HOME_DIR",
+				args: ["--auth", "$TOKEN", `--x=${ref("API_KEY")}`, "%WIN_VAR%/bin", "{env:OC_VAR}"],
+			},
+			remote: { type: "http", url: `https://h.example/${ref("ORG")}/mcp?k=${ref("QK")}` },
+		});
+		const r = await run();
+		const get = (id: string) => r.servers.find((x) => x.id === id);
+		expect(get("refs")?.env).toEqual(["API_KEY", "HOME_DIR", "OC_VAR", "TOKEN", "WIN_VAR"]);
+		expect(get("remote")?.env).toEqual(["ORG", "QK"]);
+	});
+
+	it("rejects secret-shaped or invalid env keys, header names and env_vars without leaking them", async () => {
+		const sk = "sk-abcdefghijklmnop5678";
+		const pw = "S3cretPassw0rdValue";
+		await claude({
+			e: {
+				command: "x",
+				env: { [sk]: pw, "bad key": pw, lower: pw, GOOD_KEY: pw },
+				headers: { [sk]: pw, "X_Ok-Header": pw },
+			},
+		});
+		await codex(`[mcp_servers.c]\ncommand = "y"\nenv_vars = ["${sk}", "FINE_VAR", "no good"]\n`);
+		const r = await run();
+		const out = JSON.stringify({
+			servers: r.servers,
+			unmapped: r.unmapped,
+			conflicts: r.conflicts,
+			inlineSecrets: r.inlineSecrets,
+		});
+		expect(out).not.toContain(sk);
+		expect(out).not.toContain(pw);
+		expect(r.servers.find((x) => x.id === "e")?.env).toEqual(["GOOD_KEY"]);
+		expect(r.servers.find((x) => x.id === "c")?.env).toEqual(["FINE_VAR"]);
+		expect(r.inlineSecrets.map((i) => i.key)).toEqual(
+			expect.arrayContaining(["env:ENTRY0", "GOOD_KEY", "header:HEADER0"]),
+		);
 		for (const sec of r.inlineSecrets) expect(sec.key).toMatch(/^[A-Za-z_][A-Za-z0-9_.:-]{0,45}$/);
 	});
 
