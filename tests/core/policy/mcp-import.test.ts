@@ -9,10 +9,21 @@ const NOW = new Date("2026-12-01T00:00:00Z");
 const KEY = "ctx7sk-0123456789abcdef-REALSECRET";
 let fx: SyncFixture;
 
+const ENV_KEYS = ["CODEX_HOME", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR"] as const;
+const savedEnv: Record<string, string | undefined> = {};
+
 beforeEach(async () => {
 	fx = await createSyncFixture();
+	for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
+	process.env.CODEX_HOME = path.join(fx.home, ".codex");
+	process.env.XDG_CONFIG_HOME = path.join(fx.home, ".config");
+	process.env.PI_CODING_AGENT_DIR = path.join(fx.home, ".pi", "agent");
 });
 afterEach(async () => {
+	for (const k of ENV_KEYS) {
+		if (savedEnv[k] === undefined) delete process.env[k];
+		else process.env[k] = savedEnv[k];
+	}
 	await fx.cleanup();
 });
 
@@ -26,6 +37,7 @@ const claude = (mcpServers: unknown) => put([".claude.json"], { mcpServers });
 const opencode = (mcp: unknown) => put([".config", "opencode", "opencode.json"], { mcp });
 const codex = (toml: string) => put([".codex", "config.toml"], toml);
 const pi = (mcpServers: unknown) => put([".pi", "agent", "mcp.json"], { mcpServers });
+const ref = (n: string): string => ["$", "{", n, "}"].join("");
 const run = () => importMcp(fx.home, { now: NOW });
 
 describe("importMcp", () => {
@@ -44,8 +56,8 @@ describe("importMcp", () => {
 	});
 
 	it("de-duplicates the same server registered under two names and unions env names", async () => {
-		await claude({ a: { command: "npx", args: ["-y", "x"], env: { TOKEN_A: "${TOKEN_A}" } } });
-		await pi({ b: { command: "npx", args: ["-y", "x"], env: { OTHER: "${OTHER}" } } });
+		await claude({ a: { command: "npx", args: ["-y", "x"], env: { TOKEN_A: ref("TOKEN_A") } } });
+		await pi({ b: { command: "npx", args: ["-y", "x"], env: { OTHER: ref("OTHER") } } });
 		const r = await run();
 		expect(r.servers).toHaveLength(1);
 		expect(r.servers[0]?.env).toEqual(["OTHER", "TOKEN_A"]);
@@ -97,7 +109,7 @@ describe("importMcp", () => {
 			b: {
 				type: "remote",
 				url: "https://h.example/mcp",
-				headers: { Authorization: "Bearer ${B_TOK}" },
+				headers: { Authorization: `Bearer ${ref("B_TOK")}` },
 			},
 		});
 		const r = await run();
@@ -110,7 +122,7 @@ describe("importMcp", () => {
 		await claude({
 			s: {
 				command: "srv",
-				args: ["--api-key", KEY, "--token=" + KEY, "--verbose", "--auth", "${AUTH}"],
+				args: ["--api-key", KEY, `--token=${KEY}`, "--verbose", "--auth", ref("AUTH")],
 			},
 		});
 		const r = await run();
@@ -118,11 +130,11 @@ describe("importMcp", () => {
 		const s = r.servers[0];
 		expect(s?.args).toEqual([
 			"--api-key",
-			"${MCP_S_API_KEY}",
-			"--token=${MCP_S_TOKEN}",
+			ref("MCP_S_API_KEY"),
+			`--token=${ref("MCP_S_TOKEN")}`,
 			"--verbose",
 			"--auth",
-			"${AUTH}",
+			ref("AUTH"),
 		]);
 		expect(s?.env).toEqual(["MCP_S_API_KEY", "MCP_S_TOKEN"]);
 		expect(r.inlineSecrets.map((x) => x.key)).toEqual(["api-key", "token"]);
@@ -134,6 +146,11 @@ describe("importMcp", () => {
 		const r = await run();
 		expect(r.servers).toHaveLength(1);
 		expect(r.conflicts).toEqual([]);
+		expect(r.servers[0]?.env).toEqual(["MCP_S_API_KEY"]);
+		expect(r.inlineSecrets).toEqual([
+			{ server: "s", key: "api-key", source: ".claude.json" },
+			{ server: "s", key: "api-key", source: ".pi/agent/mcp.json" },
+		]);
 	});
 
 	it("strips credentials from URLs and secret query parameters", async () => {
@@ -142,8 +159,12 @@ describe("importMcp", () => {
 		});
 		const r = await run();
 		expect(JSON.stringify(r)).not.toContain(KEY);
-		expect(r.servers[0]?.url).toBe("https://h.example/mcp?x=1");
-		expect(r.inlineSecrets.map((x) => x.key).sort()).toEqual(["url:apiKey", "url:userinfo"]);
+		expect(r.servers[0]?.url).toBe("https://h.example/mcp");
+		expect(r.inlineSecrets.map((x) => x.key).sort()).toEqual([
+			"url:apiKey",
+			"url:userinfo",
+			"url:x",
+		]);
 	});
 
 	it("maps Codex url servers, bearer and env_var names, and http headers", async () => {
@@ -219,5 +240,170 @@ describe("importMcp", () => {
 		const r = await run();
 		expect(r.servers[0]?.id).toBe("my-server");
 		expect(r.servers[1]?.id).toMatch(/^server-[0-9a-f]{8}$/);
+	});
+
+	it("scrubs secrets in docker -e, --env=, --header and bare token args", async () => {
+		await claude({
+			d: {
+				command: "docker",
+				args: [
+					"run",
+					"-e",
+					`API_TOKEN=${KEY}`,
+					`--env=DB_PASSWORD=${KEY}`,
+					"-e",
+					"LOG_LEVEL=debug",
+					"--header",
+					`Authorization: Bearer ${KEY}`,
+					"-H",
+					`X-Api-Key: ${KEY}`,
+					KEY,
+					"img:latest",
+				],
+			},
+		});
+		const r = await run();
+		expect(JSON.stringify(r)).not.toContain(KEY);
+		const args = r.servers[0]?.args ?? [];
+		expect(args).toContain(`API_TOKEN=${ref("MCP_D_API_TOKEN")}`);
+		expect(args).toContain(`--env=DB_PASSWORD=${ref("MCP_D_DB_PASSWORD")}`);
+		expect(args).toContain("LOG_LEVEL=debug");
+		expect(args).toContain(`Authorization: Bearer ${ref("MCP_D_AUTHORIZATION")}`);
+		expect(args).toContain("img:latest");
+		expect(r.servers[0]?.env).toEqual(
+			expect.arrayContaining(["MCP_D_API_TOKEN", "MCP_D_DB_PASSWORD", "MCP_D_AUTHORIZATION"]),
+		);
+		expect(r.inlineSecrets.length).toBeGreaterThanOrEqual(5);
+	});
+
+	it("scrubs URLs passed as args and path tokens, query values and fragments", async () => {
+		await claude({
+			p: {
+				command: "mcp-remote",
+				args: [`https://u:${KEY}@h.example/a?sig=${KEY}#token=${KEY}`],
+			},
+			q: {
+				type: "http",
+				url: `https://h.example/v1/${KEY}/mcp?sig=${KEY}&k=${ref("K")}#frag-${KEY}`,
+			},
+		});
+		const r = await run();
+		expect(JSON.stringify(r)).not.toContain(KEY);
+		expect(r.servers.find((s) => s.id === "p")?.args).toEqual(["https://h.example/a"]);
+		const q = r.servers.find((s) => s.id === "q");
+		expect(q?.url).toBe(`https://h.example/v1/${ref("MCP_Q_URL_TOKEN")}/mcp?k=${ref("K")}`);
+		expect(q?.env).toEqual(["MCP_Q_URL_TOKEN"]);
+		expect(r.inlineSecrets.map((x) => x.key)).toEqual(
+			expect.arrayContaining(["url:path", "url:sig", "url:fragment", "url:userinfo"]),
+		);
+	});
+
+	it("skips a server with an unparseable url without echoing it", async () => {
+		await claude({ bad: { type: "http", url: `not a url ${KEY}` } });
+		const r = await run();
+		expect(r.servers).toEqual([]);
+		expect(r.unmapped).toContain(".claude.json:bad: unparseable url");
+		expect(JSON.stringify(r)).not.toContain(KEY);
+	});
+
+	it("never echoes parse error text from malformed config files", async () => {
+		await put([".claude.json"], `{"mcpServers": {"a": "${KEY}" oops`);
+		await codex(`[mcp_servers.a]\ncommand = "${KEY}\nbroken = [`);
+		const r = await run();
+		expect(JSON.stringify(r)).not.toContain(KEY);
+		expect(r.unmapped).toContain(".claude.json: invalid JSON");
+		expect(
+			r.unmapped.some((u) => /^config\.toml: invalid TOML at line \d+ column \d+$/.test(u)),
+		).toBe(true);
+	});
+
+	it("reports unreadable config files and continues", async () => {
+		await fs.mkdir(path.join(fx.home, ".claude.json"), { recursive: true });
+		await pi({ ok: { command: "x" } });
+		const r = await run();
+		expect(r.unmapped).toContain(".claude.json: unreadable (EISDIR)");
+		expect(r.servers).toHaveLength(1);
+	});
+
+	it("reports Codex cwd, timeouts, enabled=false and Claude headersHelper", async () => {
+		await codex(
+			[
+				"[mcp_servers.c]",
+				'command = "x"',
+				'cwd = "/work"',
+				"startup_timeout_sec = 30",
+				"enabled = false",
+				"",
+			].join("\n"),
+		);
+		await claude({ h: { type: "http", url: "https://h.example/m", headersHelper: "./get.sh" } });
+		const text = (await run()).unmapped.join("\n");
+		expect(text).toContain("codex:c: cwd not mapped");
+		expect(text).toContain("codex:c: startup_timeout_sec not mapped");
+		expect(text).toContain("codex:c: disabled in source; imported as enabled");
+		expect(text).toContain("claude:h: headersHelper not mapped");
+	});
+
+	it("honors CODEX_HOME, XDG_CONFIG_HOME and PI_CODING_AGENT_DIR", async () => {
+		process.env.CODEX_HOME = path.join(fx.home, "cx");
+		process.env.XDG_CONFIG_HOME = path.join(fx.home, "xdg");
+		process.env.PI_CODING_AGENT_DIR = path.join(fx.home, "pia");
+		await put(["cx", "config.toml"], '[mcp_servers.cx]\ncommand = "a"\n');
+		await put(["xdg", "opencode", "opencode.json"], { mcp: { oc: { command: ["b"] } } });
+		await put(["pia", "mcp.json"], { mcpServers: { pi1: { command: "c" } } });
+		const r = await run();
+		expect(r.servers.map((s) => s.id).sort()).toEqual(["cx", "oc", "pi1"]);
+	});
+
+	it("leaks no secret substring from servers, unmapped or conflicts (all harnesses)", async () => {
+		const secrets = [
+			"sk-abcdefghijklmnop1234",
+			"ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+			"xoxb-1111-2222-abcdefgh",
+			"AKIAABCDEFGHIJKLMNOP",
+			"Zx9Qp3Lm7Rt2Vb5Nc8Kd4Hs",
+			"hunter2-plain-password",
+			"cookie-secret-value",
+			"query-secret-value",
+		];
+		const [a, b, c, d, e, f, g, h] = secrets as [
+			string,
+			string,
+			string,
+			string,
+			string,
+			string,
+			string,
+			string,
+		];
+		await claude({
+			dk: { command: "docker", args: ["run", "-e", `GH_TOKEN=${b}`, `--env=PASSWORD=${f}`, e] },
+			hd: { command: "x", args: ["--header", `Cookie: ${g}`, "-H", `Authorization: Basic ${a}`] },
+			ur: { type: "http", url: `https://me:${f}@h.example/${c}/m?sig=${h}#t=${d}` },
+			pa: { command: "mcp-remote", args: [`https://h.example/x?token=${h}`] },
+			ev: { command: "x", env: { SECRET_ONE: a } },
+			bad: { type: "http", url: `:// ${d}` },
+		});
+		await codex(
+			[
+				"[mcp_servers.ur]",
+				`url = "https://me:${f}@h.example/${c}/other"`,
+				"[mcp_servers.ur.http_headers]",
+				`X-Key = "${a}"`,
+				"",
+			].join("\n"),
+		);
+		await opencode({
+			oc: { type: "remote", url: "https://o.example/m", headers: { Authorization: a } },
+		});
+		await put([".pi", "agent", "mcp.json"], `{ "mcpServers": ${a} `);
+		const r = await run();
+		const out = JSON.stringify({
+			servers: r.servers,
+			unmapped: r.unmapped,
+			conflicts: r.conflicts,
+		});
+		for (const secret of secrets) expect(out).not.toContain(secret);
+		expect(r.inlineSecrets.length).toBeGreaterThan(8);
 	});
 });

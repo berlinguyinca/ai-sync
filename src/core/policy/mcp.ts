@@ -1,29 +1,34 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, TomlError } from "smol-toml";
 import { rewritePathsForRepo } from "../path-rewriter.js";
+import {
+	type InlineSecret,
+	recordSecret,
+	refName,
+	refsIn,
+	type SecretCtx,
+	scrubArgs,
+	scrubUrl,
+} from "./mcp-scrub.js";
 import { EnvName, type HarnessId, McpServer } from "./schema.js";
 
 /**
  * Import of MCP servers from Claude, Codex, OpenCode and Pi into one de-duplicated list
- * (spec §The policy source, §Secrets). Inline secret values are never kept: they are reported
- * by name and location in `inlineSecrets`, and the server references them by variable name.
+ * (spec §The policy source, §Secrets). Fail closed: secret values are never kept. They are
+ * reported by name and location in `inlineSecrets`, and the server references them by variable
+ * name. `servers`, `unmapped` and `conflicts` are safe to commit.
  */
 
-export interface InlineSecret {
-	server: string;
-	key: string;
-	/** Config file relative to home, e.g. `.config/opencode/opencode.json`. */
-	source: string;
-}
+export type { InlineSecret };
 
 export interface McpImport {
 	servers: McpServer[];
 	inlineSecrets: InlineSecret[];
 	/** Same server name with a different definition in another harness; the first one wins. */
 	conflicts: string[];
-	/** Entries or fields that could not be mapped, one human-readable line each. */
+	/** Entries or fields that could not be mapped, one human-readable line each (no values). */
 	unmapped: string[];
 }
 
@@ -51,15 +56,14 @@ interface RawServer {
 	notes: string[];
 }
 
+/** A normalized server. `realEnv` are real variable names; `placeholders` come from scrubbing. */
 interface Normalized {
 	server: McpServer;
 	identity: string;
+	realEnv: string[];
+	placeholders: string[];
+	secrets: InlineSecret[];
 }
-
-const SENSITIVE = /(key|token|secret|passw|auth|credential)/i;
-const REF =
-	/^(?:\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|\{env:([A-Za-z_][A-Za-z0-9_]*)\})$/;
-const REF_IN_TEXT = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
 function isObject(v: unknown): v is Json {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -67,13 +71,6 @@ function isObject(v: unknown): v is Json {
 
 function toRepo(value: string, home: string): string {
 	return JSON.parse(rewritePathsForRepo(JSON.stringify(value), home)) as string;
-}
-
-function upperSnake(s: string): string {
-	return s
-		.replace(/[^A-Za-z0-9]+/g, "_")
-		.replace(/^_+|_+$/g, "")
-		.toUpperCase();
 }
 
 function slugOf(name: string): string {
@@ -85,78 +82,14 @@ function slugOf(name: string): string {
 	return `server-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
 }
 
-function refName(value: unknown): string | null {
-	if (typeof value !== "string") return null;
-	const m = REF.exec(value.trim());
-	return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
-}
-
-function refsIn(value: string): string[] {
-	return [...value.matchAll(REF_IN_TEXT)].map((m) => m[1] ?? m[2] ?? "");
-}
-
-interface SecretCtx {
-	name: string;
-	source: string;
-	secrets: InlineSecret[];
-}
-
-function secretName(ctx: SecretCtx, key: string): string {
-	return `MCP_${upperSnake(ctx.name)}_${upperSnake(key)}`;
-}
-
-function recordSecret(ctx: SecretCtx, key: string): void {
-	ctx.secrets.push({ server: ctx.name, key, source: ctx.source });
-}
-
-/** Replaces inline values of secret-looking flags with `${MCP_<SERVER>_<FLAG>}` placeholders. */
-function scrubArgs(
-	args: string[],
-	ctx: SecretCtx,
-): { args: string[]; idArgs: string[]; envNames: string[] } {
-	const out: string[] = [];
-	const idArgs: string[] = [];
-	const envNames: string[] = [];
-	/** Returns the placeholder, or null when the value is already a reference or empty. */
-	const scrub = (flag: string, value: string): string | null => {
-		if (refName(value) !== null || value === "") return null;
-		const env = secretName(ctx, flag);
-		recordSecret(ctx, flag);
-		envNames.push(env);
-		return `\${${env}}`;
-	};
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i] as string;
-		const eq = arg.indexOf("=");
-		const flag = arg.replace(/^-+/, "").split("=")[0] as string;
-		const sensitive = arg.startsWith("-") && SENSITIVE.test(flag);
-		if (sensitive && eq > 0) {
-			const placeholder = scrub(flag, arg.slice(eq + 1));
-			out.push(placeholder === null ? arg : `${arg.slice(0, eq + 1)}${placeholder}`);
-			idArgs.push(placeholder === null ? arg : `${arg.slice(0, eq + 1)}<secret>`);
-			continue;
-		}
-		out.push(arg);
-		idArgs.push(arg);
-		const next = args[i + 1];
-		if (sensitive && eq < 0 && next !== undefined && !next.startsWith("-")) {
-			const placeholder = scrub(flag, next);
-			out.push(placeholder ?? next);
-			idArgs.push(placeholder === null ? next : "<secret>");
-			i++;
-		}
-	}
-	return { args: out, idArgs, envNames };
-}
-
 /** Env variable NAMES for env entries and headers; inline values become `inlineSecrets`. */
-function envNamesOf(raw: RawServer, ctx: SecretCtx, unmapped: string[]): string[] {
+function realEnvOf(raw: RawServer, ctx: SecretCtx, unmapped: string[]): string[] {
 	const names: string[] = [...raw.envRefs];
 	for (const [key, value] of Object.entries(raw.env)) {
 		names.push(key);
-		const ref = refName(value);
-		if (ref !== null || value === "" || value === undefined) continue;
-		recordSecret(ctx, key);
+		if (typeof value === "string" && value !== "" && refName(value) === null) {
+			recordSecret(ctx, key);
+		}
 	}
 	for (const [header, value] of Object.entries(raw.headers)) {
 		const text = typeof value === "string" ? value : "";
@@ -168,29 +101,14 @@ function envNamesOf(raw: RawServer, ctx: SecretCtx, unmapped: string[]): string[
 	return names;
 }
 
-/** Drops credentials from a URL (userinfo and secret-looking query params), recording each. */
-function scrubUrl(url: string, ctx: SecretCtx): string {
-	let parsed: URL;
-	try {
-		parsed = new URL(url);
-	} catch {
-		return url;
-	}
-	if (parsed.username !== "" || parsed.password !== "") {
-		recordSecret(ctx, "url:userinfo");
-		parsed.username = "";
-		parsed.password = "";
-	}
-	for (const key of [...parsed.searchParams.keys()]) {
-		if (!SENSITIVE.test(key) || refName(parsed.searchParams.get(key)) !== null) continue;
-		recordSecret(ctx, `url:${key}`);
-		parsed.searchParams.delete(key);
-	}
-	return parsed.href;
+interface Entry {
+	norm: Normalized;
+	harnesses: HarnessId[];
+	realEnv: Set<string>;
 }
 
 interface Collected {
-	byName: Map<string, { norm: Normalized; sources: string[] }>;
+	byId: Map<string, Entry>;
 	secrets: InlineSecret[];
 	conflicts: string[];
 	unmapped: string[];
@@ -199,35 +117,47 @@ interface Collected {
 }
 
 function normalize(raw: RawServer, c: Collected): Normalized | null {
-	const ctx: SecretCtx = { name: raw.name, source: raw.source, secrets: [] };
+	const id = slugOf(raw.name);
+	const ctx: SecretCtx = { id, source: raw.source, secrets: [], placeholders: [] };
 	const label = `${raw.harness}:${raw.name}`;
 	const scrubbed = scrubArgs(
 		raw.args.map((a) => toRepo(a, c.home)),
 		ctx,
 	);
-	const env = [...envNamesOf(raw, ctx, c.unmapped), ...scrubbed.envNames];
+	const real = realEnvOf(raw, ctx, c.unmapped);
 	const url = raw.url === undefined ? undefined : scrubUrl(raw.url, ctx);
 	const command = raw.command === undefined ? undefined : toRepo(raw.command, c.home);
-	c.secrets.push(...ctx.secrets);
 	for (const note of raw.notes) c.unmapped.push(`${label}: ${note}`);
-	const badEnv = env.filter((n) => !EnvName.safeParse(n).success);
+	if (raw.url !== undefined && url === null) {
+		c.unmapped.push(`${raw.source}:${raw.name}: unparseable url`);
+		c.secrets.push(...ctx.secrets);
+		return null;
+	}
+	const badEnv = real.filter((n) => !EnvName.safeParse(n).success);
 	for (const n of badEnv) c.unmapped.push(`${label}: env name ${n} is not a valid variable name`);
+	const realEnv = real.filter((n) => !badEnv.includes(n));
 	const server = {
-		id: slugOf(raw.name),
+		id,
 		provenance: { source: `import:${raw.harness}`, addedAt: c.addedAt },
 		transport: raw.transport,
 		...(command !== undefined ? { command } : {}),
 		...(raw.transport === "stdio" ? { args: scrubbed.args } : {}),
-		...(url !== undefined ? { url } : {}),
-		env: [...new Set(env.filter((n) => !badEnv.includes(n)))].sort(),
+		...(url ? { url: url.out } : {}),
+		env: [...new Set([...realEnv, ...ctx.placeholders])].sort(),
 	};
 	const parsed = McpServer.safeParse(server);
+	c.secrets.push(...ctx.secrets);
 	if (!parsed.success) {
 		c.unmapped.push(`${label}: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
 		return null;
 	}
-	const identity = JSON.stringify([raw.transport, command ?? null, scrubbed.idArgs, url ?? null]);
-	return { server: parsed.data, identity };
+	const identity = JSON.stringify([
+		raw.transport,
+		command ?? null,
+		scrubbed.idArgs,
+		url?.id ?? null,
+	]);
+	return { server: parsed.data, identity, realEnv, placeholders: ctx.placeholders, secrets: [] };
 }
 
 function describe(n: Normalized): string {
@@ -235,45 +165,70 @@ function describe(n: Normalized): string {
 	return s.transport === "stdio" ? [s.command, ...(s.args ?? [])].join(" ") : `${s.url}`;
 }
 
+function remapSecrets(c: Collected, from: string, to: string, before: number): void {
+	for (let i = before; i < c.secrets.length; i++) {
+		const sec = c.secrets[i] as InlineSecret;
+		if (sec.server === from) c.secrets[i] = { ...sec, server: to };
+	}
+}
+
+/**
+ * Adds a server. A duplicate (same identity) contributes only its real env names; its own
+ * placeholders are dropped and its inline secrets are re-attributed to the surviving server.
+ */
 function collect(raw: RawServer, c: Collected): void {
+	const before = c.secrets.length;
 	const norm = normalize(raw, c);
 	if (norm === null) return;
-	const dupById = [...c.byName.values()].find((e) => e.norm.identity === norm.identity);
-	const same = c.byName.get(norm.server.id);
-	if (dupById !== undefined) {
-		dupById.norm.server.env = [...new Set([...dupById.norm.server.env, ...norm.server.env])].sort();
-		dupById.sources.push(raw.harness);
+	const dup = [...c.byId.values()].find((e) => e.norm.identity === norm.identity);
+	if (dup !== undefined) {
+		for (const n of norm.realEnv) dup.realEnv.add(n);
+		dup.norm.server.env = [...new Set([...dup.realEnv, ...dup.norm.placeholders])].sort();
+		dup.harnesses.push(raw.harness);
+		remapSecrets(c, norm.server.id, dup.norm.server.id, before);
 		return;
 	}
+	const same = c.byId.get(norm.server.id);
 	if (same !== undefined) {
 		c.conflicts.push(
-			`${norm.server.id}: ${same.sources[0]} (${describe(same.norm)}) vs ${raw.harness} (${describe(norm)})`,
+			`${norm.server.id}: ${same.harnesses[0]} (${describe(same.norm)}) vs ${raw.harness} (${describe(norm)})`,
 		);
 		return;
 	}
-	c.byName.set(norm.server.id, { norm, sources: [raw.harness] });
+	c.byId.set(norm.server.id, {
+		norm,
+		harnesses: [raw.harness],
+		realEnv: new Set(norm.realEnv),
+	});
 }
 
-async function readText(file: string): Promise<string | null> {
+type Text = { text: string } | { error: string } | null;
+
+async function readText(file: string, label: string): Promise<Text> {
 	try {
-		return await fs.readFile(file, "utf8");
+		return { text: await fs.readFile(file, "utf8") };
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-		throw err;
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return null;
+		return { error: `${label}: unreadable (${code ?? "unknown"})` };
 	}
 }
 
 type Parsed = { data: Json } | { error: string } | null;
 
-async function readConfig(file: string, kind: "json" | "toml"): Promise<Parsed> {
-	const text = await readText(file);
-	if (text === null) return null;
+/** Parse errors never include the library message: it can quote file content. */
+async function readConfig(file: string, label: string, kind: "json" | "toml"): Promise<Parsed> {
+	const read = await readText(file, label);
+	if (read === null || "error" in read) return read;
 	const name = path.basename(file);
 	try {
-		const data: unknown = kind === "json" ? JSON.parse(text) : parseToml(text);
+		const data: unknown = kind === "json" ? JSON.parse(read.text) : parseToml(read.text);
 		return isObject(data) ? { data } : { error: `${name}: not an object` };
 	} catch (err) {
-		return { error: `${name}: ${err instanceof Error ? err.message : String(err)}` };
+		if (err instanceof TomlError) {
+			return { error: `${name}: invalid TOML at line ${err.line} column ${err.column}` };
+		}
+		return { error: `${name}: invalid ${kind === "json" ? "JSON" : "TOML"}` };
 	}
 }
 
@@ -318,8 +273,16 @@ function readClaudeLike(name: string, v: unknown, harness: HarnessId, source: st
 	raw.url = url;
 	raw.env = record(v.env);
 	raw.headers = record(v.headers);
+	if (v.headersHelper !== undefined) raw.notes.push("headersHelper not mapped");
 	return { raw };
 }
+
+const CODEX_UNMAPPED = [
+	"cwd",
+	"startup_timeout_sec",
+	"startup_timeout_ms",
+	"tool_timeout_sec",
+] as const;
 
 function readCodexServer(name: string, v: unknown, source: string) {
 	if (!isObject(v)) return { error: `codex:${name}: not an object` };
@@ -337,6 +300,8 @@ function readCodexServer(name: string, v: unknown, source: string) {
 	];
 	const bearer = str(v.bearer_token_env_var);
 	if (bearer !== undefined) raw.envRefs.push(bearer);
+	for (const f of CODEX_UNMAPPED) if (v[f] !== undefined) raw.notes.push(`${f} not mapped`);
+	if (v.enabled === false) raw.notes.push("disabled in source; imported as enabled");
 	return { raw };
 }
 
@@ -377,33 +342,54 @@ function ingest(servers: unknown, read: Reader, c: Collected, at: string): void 
 }
 
 interface SourceDef {
-	file: string[];
+	/** Config file path and the label reported for it (never an absolute home path). */
+	locate: (home: string) => { file: string; source: string };
 	kind: "json" | "toml";
 	pick: (data: Json) => unknown;
 	read: (source: string) => Reader;
 }
 
+/**
+ * The config file under `$ENV` when set, else under `<home>/<fallback>`. The label is
+ * home-relative when possible, otherwise `$ENV/<rel>`; never an absolute path.
+ */
+function under(
+	home: string,
+	env: string,
+	fallback: string[],
+	rel: string[],
+): { file: string; source: string } {
+	const override = process.env[env];
+	const base = override ? override : path.join(home, ...fallback);
+	const file = path.join(base, ...rel);
+	const relHome = path.relative(home, file);
+	const inHome = !relHome.startsWith("..") && !path.isAbsolute(relHome);
+	const source = inHome ? relHome.split(path.sep).join("/") : `$${env}/${rel.join("/")}`;
+	return { file, source };
+}
+
+// Mirrors getCodexConfigDir / getOpenCodeConfigDir / getPiConfigDir, relative to `home`.
 const SOURCES: SourceDef[] = [
 	{
-		file: [".claude.json"],
+		locate: (home) => ({ file: path.join(home, ".claude.json"), source: ".claude.json" }),
 		kind: "json",
 		pick: (d) => d.mcpServers,
 		read: (s) => (n, v) => readClaudeLike(n, v, "claude", s),
 	},
 	{
-		file: [".codex", "config.toml"],
+		locate: (home) => under(home, "CODEX_HOME", [".codex"], ["config.toml"]),
 		kind: "toml",
 		pick: (d) => d.mcp_servers,
 		read: (s) => (n, v) => readCodexServer(n, v, s),
 	},
 	{
-		file: [".config", "opencode", "opencode.json"],
+		locate: (home) => under(home, "XDG_CONFIG_HOME", [".config"], ["opencode", "opencode.json"]),
 		kind: "json",
 		pick: (d) => d.mcp,
 		read: (s) => (n, v) => readOpenCodeServer(n, v, s),
 	},
 	{
-		file: [".pi", "agent", "mcp.json"],
+		locate: (home) => under(home, "PI_CODING_AGENT_DIR", [".pi", "agent"], ["mcp.json"]),
 		kind: "json",
 		pick: (d) => d.mcpServers,
 		read: (s) => (n, v) => readClaudeLike(n, v, "pi", s),
@@ -411,14 +397,14 @@ const SOURCES: SourceDef[] = [
 ];
 
 /**
- * Reads MCP servers from `~/.claude.json`, `~/.codex/config.toml`,
- * `~/.config/opencode/opencode.json` and `~/.pi/agent/mcp.json` (all relative to `home`).
+ * Reads MCP servers from `~/.claude.json`, `$CODEX_HOME|~/.codex/config.toml`,
+ * `$XDG_CONFIG_HOME|~/.config/opencode/opencode.json` and `$PI_CODING_AGENT_DIR|~/.pi/agent/mcp.json`.
  * Servers with the same transport and command/args or URL are merged; the same name with a
  * different definition is reported in `conflicts` and the first definition wins.
  */
 export async function importMcp(home: string, options: ImportMcpOptions = {}): Promise<McpImport> {
 	const c: Collected = {
-		byName: new Map(),
+		byId: new Map(),
 		secrets: [],
 		conflicts: [],
 		unmapped: [],
@@ -426,14 +412,14 @@ export async function importMcp(home: string, options: ImportMcpOptions = {}): P
 		home,
 	};
 	for (const def of SOURCES) {
-		const source = def.file.join("/");
-		const parsed = await readConfig(path.join(home, ...def.file), def.kind);
+		const { file, source } = def.locate(home);
+		const parsed = await readConfig(file, path.basename(file), def.kind);
 		if (parsed === null) continue;
 		if ("error" in parsed) c.unmapped.push(parsed.error);
 		else ingest(def.pick(parsed.data), def.read(source), c, source);
 	}
 	return {
-		servers: [...c.byName.values()].map((e) => e.norm.server),
+		servers: [...c.byId.values()].map((e) => e.norm.server),
 		inlineSecrets: c.secrets,
 		conflicts: c.conflicts,
 		unmapped: c.unmapped,
