@@ -209,11 +209,12 @@ policy/
     a value after a credential flag whose reference name is not an upper-case
     env name (`--token $HOME_secret`), and unquoted nested JSON under a
     sensitive key in free text (the whole balanced `{...}`/`[...]` span is
-    replaced). Remaining known limits: Windows `/password x` (space-separated),
-    a `}`/`]` inside a string value of such unquoted nested JSON ends the
-    replaced span early, and the escape/backslash handling is capped at 8
-    consecutive backslashes per quote (longer runs are not matched, which
-    keeps scrub time linear). Name collisions are checked before de-duplication:
+    replaced; an unbalanced span is replaced to the end of the text, which
+    over-scrubs but fails closed). Matching starts only at the beginning of a
+    backslash run (any length), so scrub time stays linear. Remaining known
+    limits: Windows `/password x` (space-separated), a `}`/`]` inside a string
+    value of such unquoted nested JSON ends the replaced span early, and a flag
+    name split by quotes (`--tok'en' x`). Name collisions are checked before de-duplication:
     the first definition seen under a server name (even one merged into a
     differently named server) is compared with every later definition of that
     name, and a different one is reported in `conflicts` and dropped. Deferred

@@ -102,3 +102,42 @@ describe("issue #446: reporting and ordering", () => {
 		expect(r.conflicts.some((c) => c.startsWith("bar:"))).toBe(true);
 	});
 });
+
+describe("issue #446 review round 1", () => {
+	const P = (n: string): string => ref(`MCP_SRV_${n}`);
+
+	it("does not re-scrub the placeholder left by nested JSON redaction", () => {
+		const c = ctx();
+		expect(scrubCommand(`run --cfg {"auth":{"p":"${S}"}}`, c)).toBe(
+			`run --cfg {"auth":${P("AUTH")}}`,
+		);
+		expect(c.secrets).toHaveLength(1);
+		expect(c.placeholders).toEqual(["MCP_SRV_AUTH"]);
+	});
+
+	for (const k of [9, 10, 100, 5000]) {
+		it(`fails closed for ${k} backslashes before a quote`, () => {
+			const bs = "\\".repeat(k);
+			expect(cmd(`{"password":${bs}"${S}"}`)).not.toContain(S);
+			expect(cmd(`${bs}"password${bs}":${bs}"${S}${bs}"`)).not.toContain(S);
+			expect(cmd(`{"auth":${bs}{"p":"${S}"}}`)).not.toContain(S);
+		});
+	}
+
+	const exact: Array<[string, string, string]> = [
+		[`tool '--token'=${S}`, `tool '--token'=${P("TOKEN")}`, "quoted flag, eq, bare"],
+		[`tool "--token"=${S}`, `tool "--token"=${P("TOKEN")}`, "dq flag, eq, bare"],
+		[`tool "--api-key"='${S}'`, `tool "--api-key"='${P("API_KEY")}'`, "dq flag, eq, sq value"],
+		[`tool "--token"="${S}"`, `tool "--token"="${P("TOKEN")}"`, "dq flag, eq, dq value"],
+		[`tool --token $'${S}'`, `tool --token "${P("TOKEN")}"`, "ANSI-C after flag"],
+		[`tool --api-key=$'${S}'`, `tool --api-key="${P("API_KEY")}"`, "ANSI-C after eq"],
+	];
+	for (const [input, out, name] of exact) {
+		it(`scrubs ${name} exactly`, () => {
+			const c = ctx();
+			expect(scrubCommand(input, c)).toBe(out);
+			expect(c.secrets).toHaveLength(1);
+			expect(c.placeholders).toHaveLength(1);
+		});
+	}
+});

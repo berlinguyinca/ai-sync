@@ -39,11 +39,11 @@ const URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
 const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
 const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|\$?'(?:[^'\\]|\\.)*'`;
 const ASSIGN_RE = new RegExp(
-	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=(${QUOTED}|[^\s'"]+)`,
+	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)(['"]?)=(${QUOTED}|[^\s'"]+)`,
 	"g",
 );
 const FLAGVAL_RE = new RegExp(
-	String.raw`(^|[\s;&|(,'"\`{])(--?[A-Za-z][A-Za-z0-9_.-]*)(['"]?)(\s+|(?=['"]))(${QUOTED}|[^\s'"-][^\s'"]*)`,
+	String.raw`(^|[\s;&|(,'"\`{])(--?[A-Za-z][A-Za-z0-9_.-]*)(?!['"]?=)(['"]?)(\s+|(?=['"]))(${QUOTED}|[^\s'"-][^\s'"]*)`,
 	"g",
 );
 const WINSWITCH_RE = new RegExp(
@@ -52,10 +52,10 @@ const WINSWITCH_RE = new RegExp(
 );
 const HEADER_NAME_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)/g;
 const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
-// Backslash runs are capped and anchored (lookbehind) so long runs cannot cause quadratic scans.
+// Matches start only at the beginning of a backslash run (lookbehind), so long runs stay linear.
 const JSONKV_RE =
-	/((?<!\\)\\{0,8}"([A-Za-z0-9_.-]+)\\{0,8}"\s*:\s*)(\\{0,8}"[^"\\]*\\{0,8}"|[^\s,}\]"'\\{[]+)/g;
-const SENSITIVE_OPEN_RE = /(?<!\\)\\{0,8}"([A-Za-z0-9_.-]+)\\{0,8}"\s*:\s*(?=[{[])/g;
+	/((?<!\\)\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|(?!\$\{)[^\s,}\]"'\\{[]+)/g;
+const SENSITIVE_OPEN_RE = /(?<!\\)\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*(?=[{[])/g;
 const placeholderState = new WeakMap<
 	SecretCtx,
 	{ used: Set<string>; next: Map<string, number>; size: number }
@@ -161,7 +161,8 @@ function unquote(v: string): { quote: string; bare: string } {
 		return { quote: esc, bare: v.slice(2, -2) };
 	}
 	if (v.startsWith("$'") && v.length >= 3 && v.endsWith("'")) {
-		return { quote: "'", bare: v.slice(2, -1) };
+		// Double quotes so the placeholder that replaces the value still expands.
+		return { quote: '"', bare: v.slice(2, -1) };
 	}
 	const q = v[0];
 	return (q === '"' || q === "'") && v.length >= 2 && v.endsWith(q)
@@ -247,11 +248,11 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 		if (open !== "" && val.length <= open.length + close.length) return m;
 		return `${head}${open}${placeholder(ctx, key, fb)}${close}`;
 	});
-	out = out.replace(ASSIGN_RE, (m, lead: string, name: string, val: string) => {
+	out = out.replace(ASSIGN_RE, (m, lead: string, name: string, cq: string, val: string) => {
 		const { quote, bare } = unquote(val);
 		const key = name.replace(/^-+/, "");
 		if (!needsScrub(key, bare)) return m;
-		return `${lead}${name}=${quote}${placeholder(ctx, key, fb)}${quote}`;
+		return `${lead}${name}${cq}=${quote}${placeholder(ctx, key, fb)}${quote}`;
 	});
 	out = out.replace(WINSWITCH_RE, (m, lead: string, name: string, sep: string, val: string) => {
 		const { quote, bare } = unquote(val);
