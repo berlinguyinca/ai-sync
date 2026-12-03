@@ -1,7 +1,10 @@
+import * as path from "node:path";
 import type { Environment } from "../environment.js";
+import { findEnvSkillBackups } from "../skill-backups.js";
 import { claudeVerifier } from "./claude.js";
 import { genericVerifier } from "./generic.js";
 import type { Verifier, VerifyOptions, VerifyResult } from "./types.js";
+import { MAX_ISSUES } from "./types.js";
 
 export type { Verifier, VerifyIssue, VerifyOptions, VerifyResult } from "./types.js";
 
@@ -20,5 +23,19 @@ export async function verifyEnvironment(
 	env: Environment,
 	options?: VerifyOptions,
 ): Promise<VerifyResult> {
-	return getVerifier(env.id).verify(env, options);
+	const result = await getVerifier(env.id).verify(env, options);
+	const configDir = env.getConfigDir();
+	for (const backup of await findEnvSkillBackups(env)) {
+		if (result.errors.length >= MAX_ISSUES) {
+			result.truncated = true;
+			break;
+		}
+		result.errors.push({
+			path: path.relative(configDir, backup),
+			problem: "backup directory inside skills dir (run `ai-sync verify --fix-backups`)",
+			code: "BACKUP_IN_SKILL_DIR",
+		});
+		result.ok = false;
+	}
+	return result;
 }
