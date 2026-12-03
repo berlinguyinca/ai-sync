@@ -1,0 +1,395 @@
+/**
+ * Secret scrubbing for imported MCP servers. Fail closed and heuristic: anything that looks like
+ * a credential is replaced by a `${MCP_<SERVER>_<KEY>}` placeholder (or removed) and recorded in
+ * `inlineSecrets`; the value itself never leaves this module. Placeholder names and recorded keys
+ * come only from validated identifiers, never from raw argument or URL text.
+ */
+
+export interface InlineSecret {
+	server: string;
+	key: string;
+	/** Config file relative to home, e.g. `.config/opencode/opencode.json`. */
+	source: string;
+}
+
+export interface SecretCtx {
+	/** Stable server id (slug), used in placeholder names and `inlineSecrets`. */
+	id: string;
+	source: string;
+	secrets: InlineSecret[];
+	/** Placeholder variable names introduced by scrubbing. */
+	placeholders: string[];
+}
+
+const SENSITIVE =
+	/(key|token|secret|passw|pwd|auth|passphrase|cred|credential|cookie|signature|bearer|dsn|connection[-_.]?string|sig$|(^|[-_.])(pw|pat)$)/i;
+const TOKEN_SOURCE =
+	"(?<![A-Za-z])sk-[A-Za-z0-9_-]{6,}|(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|xox[abps]-|ctx7sk-|glpat-)[A-Za-z0-9_-]{6,}|AKIA[0-9A-Z]{16}|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+";
+const TOKEN_SHAPE = new RegExp(TOKEN_SOURCE);
+const ENTROPY = /^[A-Za-z0-9_-]{20,}$/;
+const IDENT = /^[A-Za-z_][A-Za-z0-9_.-]{0,40}$/;
+const FLAG = /^-{1,2}[A-Za-z0-9_.-]+$/;
+const REF =
+	/^(?:\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|\{env:([A-Za-z_][A-Za-z0-9_]*)\})$/;
+const REF_IN_TEXT = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
+const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
+const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
+const URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
+const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
+const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+const ASSIGN_RE = new RegExp(
+	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=(${QUOTED}|[^\s'"]+)`,
+	"g",
+);
+const FLAGVAL_RE = new RegExp(
+	String.raw`(^|[\s;&|(,'"\`{])(--?[A-Za-z][A-Za-z0-9_.-]*)(\s+)(${QUOTED}|[^\s'"-][^\s'"]*)`,
+	"g",
+);
+const HEADER_NAME_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)/g;
+const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
+const JSONKV_RE = /(\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|[^\s,}\]"'\\{[]+)/g;
+const placeholderState = new WeakMap<
+	SecretCtx,
+	{ used: Set<string>; next: Map<string, number>; size: number }
+>();
+
+export function refName(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const m = REF.exec(value.trim());
+	return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
+}
+
+export function refsIn(value: string): string[] {
+	return [...value.matchAll(REF_IN_TEXT)].map((m) => m[1] ?? m[2] ?? "");
+}
+
+const ENV_REF_RE =
+	/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|(?<![A-Za-z0-9_])\$([A-Za-z_][A-Za-z0-9_]*)|%(?![0-9A-Fa-f]{2}%)([A-Za-z_][A-Za-z0-9_]*)%|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** Variable names referenced in free text as `${V}`, `$V`, `%V%` or `{env:V}` (names only). */
+export function envRefsIn(value: string): string[] {
+	return [...value.matchAll(ENV_REF_RE)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4] ?? "");
+}
+
+function upperSnake(s: string): string {
+	return s
+		.replace(/[^A-Za-z0-9]+/g, "_")
+		.replace(/^_+|_+$/g, "")
+		.toUpperCase();
+}
+
+/** True for known token shapes and for long mixed letter/digit strings. */
+export function secretLike(value: string): boolean {
+	if (TOKEN_SHAPE.test(value)) return true;
+	return ENTROPY.test(value) && /[A-Za-z]/.test(value) && /[0-9]/.test(value);
+}
+
+/** `raw` when it is a safe identifier that is not itself secret-looking, else `fallback`. */
+export function ident(raw: string, fallback: string): string {
+	return IDENT.test(raw) && !secretLike(raw) ? raw : fallback;
+}
+
+export function recordSecret(ctx: SecretCtx, key: string): void {
+	ctx.secrets.push({ server: ctx.id, key, source: ctx.source });
+}
+
+/** Records the secret under `key` and returns `${MCP_<SERVER>_<NAME>}`. */
+function placeholderFor(ctx: SecretCtx, name: string, key: string): string {
+	const base = `MCP_${upperSnake(ctx.id)}_${upperSnake(name) || "VALUE"}`;
+	let state = placeholderState.get(ctx);
+	if (state === undefined || state.size !== ctx.placeholders.length) {
+		state = { used: new Set(ctx.placeholders), next: new Map(), size: ctx.placeholders.length };
+		placeholderState.set(ctx, state);
+	}
+	let full = base;
+	let n = state.next.get(base) ?? 2;
+	while (state.used.has(full)) full = `${base}_${n++}`;
+	state.next.set(base, n);
+	recordSecret(ctx, key);
+	ctx.placeholders.push(full);
+	state.used.add(full);
+	state.size = ctx.placeholders.length;
+	return ["$", "{", full, "}"].join("");
+}
+
+function placeholder(ctx: SecretCtx, key: string, fallback: string): string {
+	const safe = ident(key, fallback);
+	return placeholderFor(ctx, safe, safe);
+}
+
+/** Identity form of scrubbed text: the server-specific part of placeholder names removed. */
+export function neutral(text: string, ctx: SecretCtx): string {
+	return text.replaceAll(`MCP_${upperSnake(ctx.id)}_`, "MCP_");
+}
+
+function needsScrub(key: string, value: string): boolean {
+	if (value === "" || refName(value) !== null) return false;
+	return SENSITIVE.test(key) || secretLike(value);
+}
+
+function jsonLike(text: string): boolean {
+	const t = text.trim();
+	return /^[{[]/.test(t) && !t.startsWith("{{") && !t.startsWith("{env:");
+}
+
+/**
+ * True when `body` mixes references with literal text that looks like a credential. Strict mode
+ * (sensitive header or scheme) treats any alphanumeric remainder as a credential.
+ */
+function refsHideSecret(body: string, strict: boolean): boolean {
+	const rest = body.replace(REF_IN_TEXT, "");
+	return strict ? /[A-Za-z0-9]/.test(rest) : secretLike(rest) || secretLike(body);
+}
+
+function unquote(v: string): { quote: string; bare: string } {
+	const esc = /^\\["']/.exec(v)?.[0];
+	if (esc !== undefined && v.length >= 4 && v.endsWith(esc)) {
+		return { quote: esc, bare: v.slice(2, -2) };
+	}
+	const q = v[0];
+	return (q === '"' || q === "'") && v.length >= 2 && v.endsWith(q)
+		? { quote: q, bare: v.slice(1, -1) }
+		: { quote: "", bare: v };
+}
+
+// --- URLs -----------------------------------------------------------------------------------
+
+function safeDecode(seg: string): string {
+	try {
+		return decodeURIComponent(seg);
+	} catch {
+		return seg;
+	}
+}
+
+function scrubSegment(seg: string, ctx: SecretCtx): { text: string; changed: boolean } {
+	const decoded = safeDecode(seg);
+	const hasRef = refsIn(decoded).length > 0;
+	const rest = hasRef ? decoded.replace(REF_IN_TEXT, "") : decoded;
+	if (secretLike(rest) || secretLike(decoded)) {
+		return { text: placeholderFor(ctx, "URL_TOKEN", "url:path"), changed: true };
+	}
+	return { text: hasRef ? decoded : seg, changed: false };
+}
+
+/**
+ * Drops userinfo and fragment (any scheme), keeps only query params whose value is exactly a
+ * `${VAR}` reference, and replaces token-looking path segments. Returns null when unparseable.
+ */
+export function scrubUrl(raw: string, ctx: SecretCtx): string | null {
+	let parsed: URL;
+	try {
+		parsed = new URL(raw);
+	} catch {
+		return null;
+	}
+	let changed = false;
+	if (parsed.username !== "" || parsed.password !== "") {
+		recordSecret(ctx, "url:userinfo");
+		changed = true;
+	}
+	if (parsed.hash !== "") {
+		recordSecret(ctx, "url:fragment");
+		changed = true;
+	}
+	const kept: string[] = [];
+	for (const [k, v] of parsed.searchParams) {
+		const safeKey = ident(k, "");
+		if (safeKey !== "" && /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(v)) {
+			kept.push(`${encodeURIComponent(safeKey)}=${v}`);
+		} else {
+			recordSecret(ctx, `url:${ident(k, "query")}`);
+			changed = true;
+		}
+	}
+	const rawHost = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^/?#@]*@)?([^/?#]*)/.exec(raw)?.[1] ?? "";
+	const host =
+		refsIn(rawHost).length > 0 && !refsHideSecret(rawHost, false) ? rawHost : parsed.host;
+	const segs = parsed.pathname.split("/").map((s) => scrubSegment(s, ctx));
+	if (segs.some((s) => s.changed)) changed = true;
+	if (!changed) return raw;
+	const query = kept.length > 0 ? `?${kept.join("&")}` : "";
+	return `${parsed.protocol}//${host}${segs.map((s) => s.text).join("/")}${query}`;
+}
+
+// --- inline text ----------------------------------------------------------------------------
+
+/** Redacts credentials embedded anywhere in free text (shell strings, commands, values). */
+function redactInline(text: string, ctx: SecretCtx, fb: string): string {
+	let out = text.replace(URL_RE, (m) => scrubUrl(m, ctx) ?? placeholder(ctx, "url", "url"));
+	out = out.replace(BEARER_RE, (m, scheme: string, ws: string, tok: string) =>
+		refName(tok) !== null || (refsIn(tok).length > 0 && !refsHideSecret(tok, true))
+			? m
+			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
+	);
+	out = out.replace(JSONKV_RE, (m, head: string, key: string, val: string) => {
+		if (!SENSITIVE.test(key) || refName(val) !== null || val === "") return m;
+		const open = /^\\*"/.exec(val)?.[0] ?? "";
+		const close = open === "" ? "" : (/\\*"$/.exec(val)?.[0] ?? "");
+		if (open !== "" && val.length <= open.length + close.length) return m;
+		return `${head}${open}${placeholder(ctx, key, fb)}${close}`;
+	});
+	out = out.replace(ASSIGN_RE, (m, lead: string, name: string, val: string) => {
+		const { quote, bare } = unquote(val);
+		const key = name.replace(/^-+/, "");
+		if (!needsScrub(key, bare)) return m;
+		return `${lead}${name}=${quote}${placeholder(ctx, key, fb)}${quote}`;
+	});
+	out = out.replace(FLAGVAL_RE, (m, lead: string, flag: string, ws: string, val: string) => {
+		const { quote, bare } = unquote(val);
+		const key = flag.replace(/^-+/, "");
+		if (!SENSITIVE.test(key)) {
+			// Fail closed: a quoted payload after any flag may itself be a command line.
+			return quote === "" ? m : `${lead}${flag}${ws}${quote}${scrubValue(bare, ctx, fb)}${quote}`;
+		}
+		if (bare === "" || refName(bare) !== null) return m;
+		return `${lead}${flag}${ws}${quote}${placeholder(ctx, key, fb)}${quote}`;
+	});
+	out = redactHeaders(out, ctx, fb);
+	return out.replace(new RegExp(TOKEN_SOURCE, "g"), () => placeholder(ctx, "token", fb));
+}
+
+/** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
+function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
+	let out = "";
+	let last = 0;
+	for (const m of text.matchAll(HEADER_NAME_RE)) {
+		const [whole = "", lead = "", name = "", ws = ""] = m;
+		const start = (m.index ?? 0) + whole.length;
+		if (start < last || !SENSITIVE.test(name)) continue;
+		HEADER_VALUE_RE.lastIndex = start;
+		const val = HEADER_VALUE_RE.exec(text)?.[0] ?? "";
+		if (val.trim() === "") continue;
+		const body = val.replace(/^(Bearer|Basic)\s+/i, "");
+		if (refName(body.trim()) !== null) continue;
+		if (refsIn(body).length > 0 && !refsHideSecret(body, true)) continue;
+		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
+		last = start + val.length;
+	}
+	return out + text.slice(last);
+}
+
+// --- JSON -----------------------------------------------------------------------------------
+
+function scrubJsonValue(v: unknown, sensitive: boolean, ctx: SecretCtx, fb: string): unknown {
+	if (Array.isArray(v)) return v.map((x) => scrubJsonValue(x, sensitive, ctx, fb));
+	if (typeof v === "object" && v !== null) {
+		const out: Record<string, unknown> = {};
+		for (const [k, x] of Object.entries(v)) {
+			const key = redactInline(k, ctx, fb);
+			out[key] = scrubJsonValue(x, sensitive || SENSITIVE.test(k), ctx, ident(k, fb));
+		}
+		return out;
+	}
+	if (v === null || v === "" || (typeof v === "string" && refName(v) !== null)) return v;
+	if (sensitive) return placeholder(ctx, fb, fb);
+	return typeof v === "string" ? scrubValue(v, ctx, fb) : v;
+}
+
+/** JSON objects/arrays: sensitive keys and token-shaped values are replaced; unparseable is secret. */
+function scrubJson(text: string, ctx: SecretCtx, fb: string): string {
+	try {
+		return JSON.stringify(scrubJsonValue(JSON.parse(text), false, ctx, fb));
+	} catch {
+		return placeholder(ctx, fb, fb);
+	}
+}
+
+// --- values and args ------------------------------------------------------------------------
+
+/** Scrubs one value of unknown shape (JSON, token, or free text with embedded credentials). */
+function scrubValue(value: string, ctx: SecretCtx, fb: string): string {
+	if (value === "" || refName(value) !== null) return value;
+	const t = value.trim();
+	if (jsonLike(t)) return scrubJson(t, ctx, fb);
+	if (secretLike(value) && ENTROPY.test(value)) return placeholder(ctx, fb, fb);
+	return redactInline(value, ctx, fb);
+}
+
+function scrubHeaderValue(value: string, ctx: SecretCtx, fb: string): string {
+	const m = HEADER.exec(value);
+	if (m === null) return placeholder(ctx, "header", fb);
+	const [, name = "", rest = ""] = m;
+	const scheme = /^(Bearer|Basic)\s+/i.exec(rest)?.[0] ?? "";
+	const body = rest.slice(scheme.length);
+	const strict = SENSITIVE.test(name) || scheme !== "";
+	if (body === "" || refName(body) !== null) return value;
+	if (refsIn(body).length > 0) {
+		return refsHideSecret(body, strict) ? `${name}: ${scheme}${placeholder(ctx, name, fb)}` : value;
+	}
+	if (SENSITIVE.test(name) || scheme !== "" || secretLike(body)) {
+		return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;
+	}
+	return scrubValue(value, ctx, fb);
+}
+
+function scrubAssign(name: string, value: string, prefix: string, ctx: SecretCtx, fb: string) {
+	if (needsScrub(name, value) && (!jsonLike(value) || SENSITIVE.test(name))) {
+		return `${prefix}${name}=${placeholder(ctx, name, fb)}`;
+	}
+	return `${prefix}${name}=${scrubValue(value, ctx, ident(name, fb))}`;
+}
+
+/** One CLI arg; `prev` is the preceding arg (to recognise `-e NAME=v`, `--header V`, `--flag V`). */
+function scrubArg(arg: string, prev: string | undefined, index: number, ctx: SecretCtx): string {
+	const fb = `ARG${index}`;
+	if (prev !== undefined && HEADER_FLAGS.has(prev)) return scrubHeaderValue(arg, ctx, fb);
+	if (prev !== undefined && FLAG.test(prev) && !/^--[A-Za-z]/.test(arg)) {
+		const flag = prev.replace(/^-+/, "");
+		if (SENSITIVE.test(flag) && !HEADER_FLAGS.has(prev)) {
+			return refName(arg) !== null ? arg : placeholder(ctx, flag, fb);
+		}
+	}
+	if (arg.startsWith("-")) return scrubFlagArg(arg, ctx, fb);
+	const assign = ENV_ASSIGN.exec(arg);
+	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", "", ctx, fb);
+	return scrubValue(arg, ctx, fb);
+}
+
+function scrubFlagArg(arg: string, ctx: SecretCtx, fb: string): string {
+	const attached = /^(-[A-Za-z])([A-Z_][A-Z0-9_]*)=([\s\S]*)$/.exec(arg);
+	if (attached !== null) {
+		return scrubAssign(attached[2] ?? "", attached[3] ?? "", attached[1] ?? "", ctx, fb);
+	}
+	const eq = arg.indexOf("=");
+	if (eq < 0) {
+		const h = /^(-H)(\S[\s\S]*)$/.exec(arg);
+		return h === null ? scrubValue(arg, ctx, fb) : `-H${scrubHeaderValue(h[2] ?? "", ctx, fb)}`;
+	}
+	const flag = arg.slice(0, eq);
+	const value = arg.slice(eq + 1);
+	if (HEADER_FLAGS.has(flag)) return `${flag}=${scrubHeaderValue(value, ctx, fb)}`;
+	const name = flag.replace(/^-+/, "");
+	if (SENSITIVE.test(name) && value !== "" && refName(value) === null) {
+		return `${flagOut(flag, fb)}=${placeholder(ctx, name, fb)}`;
+	}
+	const assign = ENV_ASSIGN.exec(value);
+	if (assign !== null) return scrubAssign(assign[1] ?? "", assign[2] ?? "", `${flag}=`, ctx, fb);
+	if (!jsonLike(value) && needsScrub(name, value)) {
+		return `${flagOut(flag, fb)}=${placeholder(ctx, name, fb)}`;
+	}
+	return `${flagOut(flag, fb)}=${scrubValue(value, ctx, ident(name, fb))}`;
+}
+
+/** A flag name safe to emit; anything odd (or secret-looking) is replaced by `--<fallback>`. */
+function flagOut(flag: string, fb: string): string {
+	return /^-{1,2}[A-Za-z0-9_.-]{1,40}$/.test(flag) && !secretLike(flag) ? flag : `--${fb}`;
+}
+
+/** Scrubs a command string (which may carry flags, tokens or URLs). */
+export function scrubCommand(command: string, ctx: SecretCtx): string {
+	return scrubValue(command, ctx, "COMMAND");
+}
+
+export interface ScrubbedArgs {
+	args: string[];
+	/** Scrubbed args with the server-specific part of placeholder names removed. */
+	idArgs: string[];
+}
+
+/** Scrubs every arg regardless of the flag that precedes it. */
+export function scrubArgs(args: string[], ctx: SecretCtx): ScrubbedArgs {
+	const out = args.map((arg, i) => scrubArg(arg, args[i - 1], i, ctx));
+	return { args: out, idArgs: out.map((a) => neutral(a, ctx)) };
+}

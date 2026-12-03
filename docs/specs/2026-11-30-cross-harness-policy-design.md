@@ -170,6 +170,40 @@ policy/
   harness's MCP config. A server that cannot run in a harness (transport it
   doesn't support) is reported as `unsupported` by the check, never silently
   dropped. Secret values are referenced by name (see "Secrets").
+  - **Import:** `importMcp(home)` reads `~/.claude.json` `mcpServers`,
+    Codex `[mcp_servers.*]`, OpenCode `mcp` and Pi `~/.pi/agent/mcp.json`.
+    Servers with the same transport and command/args or URL collapse into one
+    (env names unioned); the same name with a different definition is a
+    `conflict` and the first one wins. Inline env, header, URL-credential and
+    secret-looking CLI-arg values are never stored: they are listed in
+    `inlineSecrets` (server, key, source file) and secret CLI args become a
+    `${MCP_<SERVER>_<KEY>}` placeholder with that name added to `env`. Variable
+    references in args, URL or command (`${V}`, `$V`, `%V%`, `{env:V}`) are
+    recorded as env names only. Env keys, header names and `env_vars` entries
+    must be safe identifiers (env names `^[A-Z][A-Z0-9_]*$`); others are
+    rejected and reported as `ENTRY<n>`/`HEADER<n>`. Headers
+    and other fields with no abstract equivalent are listed in `unmapped`.
+    Scrubbing is heuristic: values after short flags (e.g. `-p secret`) are
+    not detected, argv-style JSON array args (`["--api-key","value"]`, where
+    the flag and its value are separate elements) are not scrubbed, a plain arg
+    that is not behind a credential flag and has no known token shape (e.g.
+    `Tr0ub4dor$Horse`) is kept verbatim, and flags that are credentials but
+    whose name lacks a known term (key, token, secret, passw/pwd/pw, pat, auth,
+    bearer, dsn, connection-string, ...) are not detected. Benign flags that
+    contain such a term (`--max-tokens`, `--author`) are scrubbed anyway (fail
+    closed). Quoted payloads (`sh -c '...'`, any `--flag '...'`) are scrubbed
+    recursively. Known limits: attached short flags (`-pSECRET`),
+    `curl -u user:pass`, plain base64 containing `+/=`, URL path parameters
+    (`;jsessionid=...`), and a value that follows a credential flag but itself
+    starts with `--<letter>` (`--password --Hunter2`) are not detected. PowerShell
+    `$env:X=` assignments, credential flags whose name is not in the sensitive
+    list (`--session`, `--sas`), a secret-looking server id (kept in
+    `servers[].id`), and an upper-case Codex `env_vars` entry that is really a
+    value (treated as an env name) are also not detected. Repeated
+    credential flags get `_2`, `_3` suffixed placeholders. An env entry that
+    only references another variable (`API_KEY: ${OTHER}`) is listed in
+    `unmapped`. Env references are read from scrubbed text only. Review
+    `policy/import-report.json` and `mcp.yaml` before committing.
 - **Skills:** one physical copy per machine, exposed to every harness. Today
   autospec is copied three times, OpenCode gets it as `agent/*.md` copies, and
   ucd-hpc is missing from OpenCode. The builder picks the exposure mechanism
