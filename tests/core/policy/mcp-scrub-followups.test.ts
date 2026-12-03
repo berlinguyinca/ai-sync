@@ -141,3 +141,52 @@ describe("issue #446 review round 1", () => {
 		});
 	}
 });
+
+describe("issue #446 review round 2", () => {
+	const B = "\\".repeat(100_000);
+	const timed: Array<[string, string]> = [
+		["sensitive value, backslash run", `x {"password":${B}"abc"}`],
+		["sensitive value, runs both sides", `{"password":${B}"${B}"}`],
+		["sensitive value, unclosed", `{"password":${B}"hunter22xx"`],
+		["long alphanumeric run", "b".repeat(100_000)],
+		["long scheme-like run", `${"a".repeat(100_000)}:/`],
+		["long digit run", "1".repeat(100_000)],
+		["long dash run", "-".repeat(100_000)],
+		["long dash-word run", "--a".repeat(50_000)],
+		["long space run", " ".repeat(100_000)],
+		["long quote run", '"'.repeat(100_000)],
+		["long apostrophe run", "'".repeat(100_000)],
+		["long colon run", ":".repeat(100_000)],
+		["long slash run", "/a".repeat(50_000)],
+		["long equals run", "a=".repeat(50_000)],
+		["long brace run", "{".repeat(100_000)],
+		["long bracket run", '{"auth":'.concat("[".repeat(100_000))],
+		["repeated key run", '"auth":'.repeat(20_000)],
+		["header-like run", "a:".repeat(50_000)],
+		["bearer run", `Bearer${" ".repeat(100_000)}`],
+		["unclosed dq assigns", 'a="'.repeat(30_000)],
+		["escaped quote pairs", 'a=\\"b '.repeat(20_000)],
+		["unclosed sq flags", "--a '".repeat(30_000)],
+		["dollar run", "$".repeat(100_000)],
+		["percent run", "%a".repeat(50_000)],
+	];
+	for (const [name, text] of timed) {
+		it(`scrubs ${name} in under 1s`, () => {
+			const t0 = performance.now();
+			cmd(text);
+			args([text]);
+			args(["--x", text]);
+			expect(performance.now() - t0).toBeLessThan(1000);
+		});
+	}
+
+	it("keeps Unix path pairs and still scrubs Windows switches", () => {
+		const c = ctx();
+		const out = scrubArgs(["run", "-v", "/secrets:/run/secrets", "img"], c).args;
+		expect(out).toEqual(["run", "-v", "/secrets:/run/secrets", "img"]);
+		expect(cmd("docker -v /keys:/keys img")).toBe("docker -v /keys:/keys img");
+		expect(c.secrets).toHaveLength(0);
+		expect(cmd(`tool /password:${S}`)).not.toContain(S);
+		expect(args([`/password:${S}`])).not.toContain(S);
+	});
+});

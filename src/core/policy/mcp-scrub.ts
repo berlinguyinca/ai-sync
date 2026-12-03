@@ -35,7 +35,7 @@ const REF_IN_TEXT = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]
 const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
-const URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
+const URL_RE = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
 const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
 const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|\$?'(?:[^'\\]|\\.)*'`;
 const ASSIGN_RE = new RegExp(
@@ -244,7 +244,7 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	out = out.replace(JSONKV_RE, (m, head: string, key: string, val: string) => {
 		if (!SENSITIVE.test(key) || refName(val) !== null || val === "") return m;
 		const open = /^\\*"/.exec(val)?.[0] ?? "";
-		const close = open === "" ? "" : (/\\*"$/.exec(val)?.[0] ?? "");
+		const close = open === "" ? "" : (/(?<!\\)\\*"$/.exec(val)?.[0] ?? "");
 		if (open !== "" && val.length <= open.length + close.length) return m;
 		return `${head}${open}${placeholder(ctx, key, fb)}${close}`;
 	});
@@ -257,7 +257,7 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	out = out.replace(WINSWITCH_RE, (m, lead: string, name: string, sep: string, val: string) => {
 		const { quote, bare } = unquote(val);
 		const key = name.slice(1);
-		if (!SENSITIVE.test(key) || bare === "" || safeRef(bare)) return m;
+		if (!SENSITIVE.test(key) || bare === "" || bare.startsWith("/") || safeRef(bare)) return m;
 		return `${lead}${name}${sep}${quote}${placeholder(ctx, key, fb)}${quote}`;
 	});
 	out = out.replace(
