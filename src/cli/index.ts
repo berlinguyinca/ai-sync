@@ -8,6 +8,7 @@ import { registerBootstrapCommand } from "./commands/bootstrap.js";
 import { registerEnvCommand } from "./commands/env.js";
 import { registerFabricCommand } from "./commands/fabric.js";
 import { registerFragmentCommand } from "./commands/fragment.js";
+import { registerHookCommand } from "./commands/hook.js";
 import { registerInitCommand } from "./commands/init.js";
 import { registerInstallSkillsCommand } from "./commands/install-skills.js";
 import { registerLinkCommand } from "./commands/link.js";
@@ -82,6 +83,7 @@ registerResolveCommand(program);
 registerFabricCommand(program);
 registerVerifyCommand(program);
 registerPolicyCommand(program);
+registerHookCommand(program);
 
 export { program };
 
@@ -99,8 +101,10 @@ if (isDirectRun) {
 	// (unless --no-update-check is present)
 	const skipUpdate = process.argv.includes("--no-update-check");
 	const isUpdateCommand = process.argv.includes("update");
+	// Hooks run on every tool call: no startup update probe (latency).
+	const isHookCommand = process.argv.slice(2).find((a) => !a.startsWith("-")) === "hook";
 
-	if (!skipUpdate && !isUpdateCommand) {
+	if (!skipUpdate && !isUpdateCommand && !isHookCommand) {
 		startupUpdateCheck().then((res) => {
 			if (res) console.log(pc.cyan(res.notice));
 			if (res?.warning) console.log(pc.yellow(res.warning));
