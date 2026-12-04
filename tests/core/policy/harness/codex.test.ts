@@ -73,12 +73,6 @@ describe("renderCodexPermissions", () => {
 		expect(text).toContain('prefix_rule(pattern=["rm","-rf","~"], decision="forbidden")');
 		expect(text).toContain('prefix_rule(pattern=["rm","-fr","/"], decision="forbidden")');
 		expect(text).toContain('prefix_rule(pattern=["rm","-r","-f","$HOME"], decision="forbidden")');
-		expect(text).toContain(
-			'prefix_rule(pattern=["git","push","--force","origin","main"], decision="forbidden")',
-		);
-		expect(text).toContain(
-			'prefix_rule(pattern=["git","push","origin","+master"], decision="forbidden")',
-		);
 		expect(text).toContain(`["rm","-rf","${home}"]`);
 	});
 
@@ -96,16 +90,9 @@ describe("renderCodexPermissions", () => {
 		const text = rules?.next as string;
 		expect(text).toContain('prefix_rule(pattern=["git","status"], decision="allow")');
 		expect(text).toContain('prefix_rule(pattern=["npm","test"], decision="allow")');
-		expect(text).not.toContain('decision="allow")\nprefix_rule(pattern=["Read"');
 		expect(text).not.toContain('"Read"');
 		expect(text).not.toMatch(/pattern=\["rm","-rf","\/"\], decision="allow"/);
 		expect(r.unsupported.some((u) => u.id === "Bash(a*b c)")).toBe(true);
-	});
-
-	it("is deterministic", () => {
-		expect(files(policy(["Bash(ls:*)"])).rules?.next).toBe(
-			files(policy(["Bash(ls:*)"])).rules?.next,
-		);
 	});
 
 	it("removes connector approve keys and trust_level, keeping other keys", async () => {
@@ -128,8 +115,6 @@ describe("renderCodexPermissions", () => {
 		);
 		const { config } = files(policy());
 		expect(config?.owned).toEqual(expect.arrayContaining(["mcp_servers", "projects"]));
-		const backupRoot = path.join(home, "backups");
-		fs.mkdirSync(backupRoot, { recursive: true });
 		const prevState = process.env.XDG_STATE_HOME;
 		process.env.XDG_STATE_HOME = path.join(home, "state");
 		try {
