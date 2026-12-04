@@ -42,6 +42,56 @@ function rmPrefixes(home: string): Prefix[] {
 	return out;
 }
 
+type Pattern = (string | string[])[];
+
+/** Alternation rules covering what flat prefixes cannot enumerate cheaply. */
+function rmPatterns(home: string): Pattern[] {
+	const cmds = ["rm", "/bin/rm", "/usr/bin/rm"];
+	const flags = [
+		...RM_FLAGS.map((f) => f[0] as string),
+		"-rfv",
+		"-Rfv",
+		"-rvf",
+		"-vrf",
+		"-fv",
+	].filter((f, i, a) => a.indexOf(f) === i && f.startsWith("-"));
+	const targets = [
+		...RM_TARGETS,
+		"~/*",
+		"$HOME/",
+		"$HOME/*",
+		"${HOME}",
+		"${HOME}/",
+		...(home === "" || home === "/" ? [] : [home]),
+	];
+	const opts: string[][] = [
+		[],
+		["--"],
+		["--no-preserve-root"],
+		["-v"],
+		["--no-preserve-root", "--"],
+	];
+	const out: Pattern[] = [];
+	for (const o of opts) {
+		out.push([cmds, flags, ...o, targets]);
+		out.push([["sudo"], cmds, flags, ...o, targets]);
+		out.push([cmds, ["-r", "-R", "--recursive"], ["-f", "--force"], ...o, targets]);
+		out.push([cmds, ["-f", "--force"], ["-r", "-R", "--recursive"], ...o, targets]);
+	}
+	return out;
+}
+
+function forcePushPatterns(): Pattern[] {
+	const flags = PUSH_FLAGS;
+	const remotes = ["origin", "upstream"];
+	const refs = PROTECTED.flatMap((b) => [b, `+${b}`, `HEAD:${b}`, `refs/heads/${b}`, `+HEAD:${b}`]);
+	return [
+		["git", "push", flags, remotes, refs],
+		["git", "push", remotes, refs, flags],
+		["git", "push", remotes, PROTECTED.map((b) => `+${b}`)],
+	];
+}
+
 function forcePushPrefixes(): Prefix[] {
 	const out: Prefix[] = [];
 	for (const b of PROTECTED) {
@@ -62,10 +112,19 @@ function floorPrefixes(rules: FloorRule[], home: string): Prefix[] {
 	];
 }
 
+function floorPatterns(rules: FloorRule[], home: string): Pattern[] {
+	const kinds = new Set(rules.map((r) => r.kind));
+	return [
+		...(kinds.has("rm-root") ? rmPatterns(home) : []),
+		...(kinds.has("force-push-main") ? forcePushPatterns() : []),
+	];
+}
+
 const UNSUPPORTED_REASON: Record<FloorRule["kind"], string | null> = {
-	"rm-root": null,
+	"rm-root":
+		"execpolicy matches command prefixes only: flags after the target, other flag spellings and unusual home spellings are not blocked; enforce with a hook",
 	"force-push-main":
-		"execpolicy matches command prefixes only: force flags after the refspec and a bare `git push --force` on the current branch are not blocked",
+		"execpolicy matches command prefixes only: remotes other than origin/upstream, `git -C` forms and a bare `git push --force` on the current branch are not blocked",
 	"ssh-destructive":
 		"execpolicy cannot match a remote command after an arbitrary ssh host; enforce with a hook",
 };
@@ -88,13 +147,14 @@ function allowPrefix(entry: string): Prefix | "skip" | null {
 	return cmd.split(/\s+/);
 }
 
-const rule = (p: Prefix, decision: "allow" | "forbidden"): string =>
+const rule = (p: Pattern, decision: "allow" | "forbidden"): string =>
 	`prefix_rule(pattern=${JSON.stringify(p)}, decision="${decision}")`;
 
 function renderRules(p: Policy, home: string): { text: string; unsupported: Unsupported[] } {
 	const floor = p.permissions.denyFloor;
 	const lines = [RULES_HEADER];
 	for (const v of floorPrefixes(floor, home)) lines.push(rule(v, "forbidden"));
+	for (const v of floorPatterns(floor, home)) lines.push(rule(v, "forbidden"));
 	const unsupported = floorUnsupported(floor);
 	for (const entry of resolveAllow(p.permissions)) {
 		const prefix = allowPrefix(entry);
@@ -127,7 +187,7 @@ function stripKey(v: unknown, key: string): { value: unknown; removed: boolean }
 	let removed = false;
 	const out: PlainObject = {};
 	for (const [k, child] of Object.entries(v)) {
-		if (k === key) {
+		if (k === key && !isObject(child)) {
 			removed = true;
 			continue;
 		}

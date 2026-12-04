@@ -85,7 +85,7 @@ describe("renderCodexPermissions", () => {
 	it("reports floor variants it cannot express as prefixes", () => {
 		const { r } = files(policy());
 		const ids = r.unsupported.map((u) => u.id).sort();
-		expect(ids).toEqual(["force-push-main", "ssh-destructive"]);
+		expect(ids).toEqual(["force-push-main", "rm-root", "ssh-destructive"]);
 		expect(r.unsupported.every((u) => u.harness === "codex" && u.reason.length > 0)).toBe(true);
 	});
 
@@ -158,6 +158,11 @@ describe("renderCodexPermissions", () => {
 		expect(again?.owned).not.toContain("projects");
 	});
 
+	it("does not strip an approve table, only scalar approve settings", () => {
+		fs.writeFileSync(cfg(), "[mcp_servers.x.tools.approve]\nk = 1\n");
+		expect(files(policy()).config?.owned).not.toContain("mcp_servers");
+	});
+
 	it("keeps non-trust keys of a project table", () => {
 		fs.writeFileSync(cfg(), '[projects."/x"]\ntrust_level = "trusted"\nother = 1\n');
 		const next = files(policy()).config?.next as Record<string, unknown>;
@@ -188,9 +193,18 @@ describe("renderCodexPermissions", () => {
 			["rm", "-rf", "~"],
 			["rm", "-fr", "/"],
 			["git", "push", "--force", "origin", "main"],
+			["rm", "-rfv", "/"],
+			["rm", "-rf", "--", "/"],
+			["rm", "-rf", "--no-preserve-root", "/"],
+			["/bin/rm", "-rf", "/"],
+			["rm", "-rf", "$HOME/"],
+			["git", "push", "-f", "origin", "HEAD:main"],
+			["git", "push", "origin", "main", "--force"],
+			["git", "push", "-f", "upstream", "master"],
 		]) {
 			expect(check(...cmd)).toContain("forbidden");
 		}
 		expect(check("git", "status")).toContain("allow");
+		expect(check("rm", "-rf", "./build")).not.toContain("forbidden");
 	});
 });
