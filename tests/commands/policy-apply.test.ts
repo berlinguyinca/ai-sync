@@ -106,13 +106,15 @@ describe("policy apply", () => {
 		await runCli("apply", "--repo", fx.repoDir);
 		expect(process.exitCode).toBe(0);
 		expect(await read(codexFile())).toContain("Be very terse.");
+		const backups = path.join(getStateDir(), "backups", "policy");
+		expect((await fs.readdir(backups, { recursive: true })).length).toBeGreaterThan(0);
 	});
 
 	it("text already in the policy (just imported) is not foreign; a stale block is", async () => {
 		await writeRule("style", "Be terse.");
 		await fs.writeFile(claudeFile(), "Be terse.\n");
 		await handlePolicyApply({ repoDir: fx.repoDir });
-		expect(process.exitCode).toBeUndefined();
+		expect(await read(claudeFile())).toContain("<!-- ai-sync:rule style -->");
 		await fs.writeFile(
 			codexFile(),
 			"<!-- ai-sync:rule gone -->\nOld rule text.\n<!-- /ai-sync:rule -->\n",

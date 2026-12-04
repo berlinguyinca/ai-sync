@@ -32,7 +32,6 @@ function paragraphs(text: string): string[] {
 		.filter(Boolean);
 }
 
-/** Paragraphs of every rule body: already-imported text is not foreign. */
 function knownParagraphs(policy: Policy, rendered: readonly RenderedFile[]): Set<string> {
 	const known = new Set<string>();
 	for (const r of policy.rules) for (const p of paragraphs(r.body)) known.add(p);
@@ -50,18 +49,17 @@ async function readIfExists(file: string): Promise<string | null> {
 }
 
 const firstLineOf = (text: string): string =>
-	text
-		.split("\n")
-		.find((l) => l.trim() !== "")
-		?.trim() ?? "";
+	(text.split("\n").find((l) => l.trim()) ?? "")
+		.replaceAll(/\p{Cc}/gu, " ")
+		.trim()
+		.slice(0, 120);
 
 const ownedIds = (f: RenderedFile): string[] =>
 	scanMarkdown(f.content, "rendered rules").blocks.map((b) => b.id);
 
 /**
- * Foreign = text outside `ai-sync:rule` markers that is not in the policy, or a marker block
- * whose id the policy no longer renders (writing would silently drop it). Blocks the policy
- * does render are owned and overwritten (previous content is backed up by `writeOwned`).
+ * Foreign = text outside markers that is not in the policy, or a marker block the policy no
+ * longer renders. Rendered blocks are overwritten (`writeOwned` backs them up).
  */
 function foreignIn(current: string, file: RenderedFile, known: Set<string>): string | null {
 	const scan = scanMarkdown(current, file.relPath);
@@ -76,9 +74,9 @@ type Planned = { file: string; rendered: RenderedFile; current: string | null };
 
 /**
  * Writes the rendered rule files (and any `extraFiles`) via `writeOwned`. If any rules
- * file holds foreign content, nothing at all is written and the offenders are returned.
- * Every merge is dry-run first, so a malformed file aborts before the first write.
- * The caller must hold the sync lock.
+ * file holds foreign content, nothing is written and the offenders are returned. After that
+ * check, `writeOwned` runs file by file, so a later I/O failure can leave earlier files written.
+ * Merges are dry-run first. The caller must hold the sync lock.
  */
 export async function applyPolicy(
 	policy: Policy,

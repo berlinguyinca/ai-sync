@@ -355,7 +355,7 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				if (outcome.kind === "foreign") {
 					io.err(pc.red("Policy apply refused: files contain content not in the policy."));
 					for (const f of outcome.files) io.err(`  ${f.path}: ${f.firstLine}`);
-					io.err("Nothing was written; remove the text or import it first.");
+					io.err("Nothing was written; remove the text or stale rule block first.");
 					process.exitCode = EXIT_ERROR;
 					return;
 				}
