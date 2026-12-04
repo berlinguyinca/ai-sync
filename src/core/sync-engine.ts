@@ -25,7 +25,7 @@ import { detectRepoVersion, migrateToV3 } from "./migration.js";
 import { expandPathsForLocal, PathRewriteError, rewritePathsForRepo } from "./path-rewriter.js";
 import type { ProvisionResult } from "./provisioner.js";
 import { discoverTools, preflightCheck, provision, writeManifest } from "./provisioner.js";
-import { scanDirectory } from "./scanner.js";
+import { type AllowlistFn, scanDirectory } from "./scanner.js";
 import { loadSyncConfig, type SyncConfig } from "./sync-config.js";
 import {
 	advanceJournal,
@@ -107,13 +107,16 @@ async function pathExists(
 	target: string,
 	what: string,
 	mode: number = fsConstants.F_OK,
+	op = "push",
 ): Promise<boolean> {
 	try {
 		await fs.access(target, mode);
 		return true;
 	} catch (err) {
 		if (isNotFound(err)) return false;
-		throw new SyncError(`push: cannot access ${what} ${target} (${errCode(err)})`, { cause: err });
+		throw new SyncError(`${op}: cannot access ${what} ${target} (${errCode(err)})`, {
+			cause: err,
+		});
 	}
 }
 
@@ -128,6 +131,48 @@ export async function readLocalFile(srcPath: string): Promise<string | null> {
 	} catch (err) {
 		if (isNotFound(err)) return null;
 		throw new SyncError(`push: cannot read ${srcPath} (${errCode(err)})`, { cause: err });
+	}
+}
+
+/**
+ * Reads a file during pull/status. Absent (ENOENT/ENOTDIR) is a normal answer and returns
+ * null; any other failure throws SyncError naming the path (never contents).
+ */
+async function readIfPresent(file: string): Promise<string | null> {
+	try {
+		return await fs.readFile(file, "utf-8");
+	} catch (err) {
+		if (isNotFound(err)) return null;
+		throw new SyncError(`pull: cannot read ${file} (${errCode(err)})`, { cause: err });
+	}
+}
+
+/**
+ * Scans a directory that may not exist yet. A missing directory yields []; any other
+ * failure (EACCES, EIO, ...) throws SyncError instead of being read as "empty".
+ */
+async function scanIfPresent(
+	dir: string,
+	allowlistFn: AllowlistFn,
+	skipped?: string[],
+): Promise<string[]> {
+	try {
+		await fs.access(dir);
+	} catch (err) {
+		if (isNotFound(err)) return [];
+		throw new SyncError(`pull: cannot access ${dir} (${errCode(err)})`, { cause: err });
+	}
+	return scanDirectory(dir, allowlistFn, skipped);
+}
+
+/** Counts files under `dir` (0 when it does not exist); other failures throw SyncError. */
+async function countFilesIfPresent(dir: string): Promise<number> {
+	try {
+		const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+		return entries.filter((e) => e.isFile()).length;
+	} catch (err) {
+		if (isNotFound(err)) return 0;
+		throw new SyncError(`status: cannot read ${dir} (${errCode(err)})`, { cause: err });
 	}
 }
 
@@ -863,13 +908,10 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			const repoSubdir = getRepoSubdir(syncRepoDir, env.id, 2);
 			const allowlistFn = makeAllowlistFn(env, syncConfig);
 			const contents = new Map<string, string>();
-			try {
-				const repoFiles = await scanDirectory(repoSubdir, allowlistFn);
-				for (const f of repoFiles) {
-					contents.set(f, await fs.readFile(path.join(repoSubdir, f), "utf-8"));
-				}
-			} catch {
-				// Repo subdir doesn't exist yet
+			// A repo subdir that does not exist yet yields no files; other errors throw.
+			for (const f of await scanIfPresent(repoSubdir, allowlistFn)) {
+				const content = await readIfPresent(path.join(repoSubdir, f));
+				if (content !== null) contents.set(f, content);
 			}
 			prePullContents.set(env.id, contents);
 		}
@@ -880,26 +922,31 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			const backupBaseDir = path.join(path.dirname(syncRepoDir), ".ai-sync-backups");
 			const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
 			backupDir = path.join(backupBaseDir, timestamp);
-			await fs.mkdir(backupDir, { recursive: true });
+			try {
+				await fs.mkdir(backupDir, { recursive: true });
+			} catch (err) {
+				throw new SyncError(`pull: cannot create backup directory ${backupDir} (${errCode(err)})`, {
+					cause: err,
+				});
+			}
 
+			// A backup failure aborts the pull before any git operation. Only a config dir
+			// that does not exist (environment not installed) is skipped.
 			for (const env of envs) {
 				const configDir = env.getConfigDir();
 				try {
-					await fs.access(configDir);
-					const envBackupDir = path.join(backupDir, env.id);
 					const allowlistFn = makeAllowlistFn(env, syncConfig);
-					const existingFiles = await scanDirectory(configDir, allowlistFn);
-					if (existingFiles.length > 0) {
-						await fs.mkdir(envBackupDir, { recursive: true });
-						for (const relativePath of existingFiles) {
-							const srcPath = path.join(configDir, relativePath);
-							const destPath = path.join(envBackupDir, relativePath);
-							await fs.mkdir(path.dirname(destPath), { recursive: true });
-							await fs.copyFile(srcPath, destPath);
-						}
+					const existingFiles = await scanIfPresent(configDir, allowlistFn);
+					const envBackupDir = path.join(backupDir, env.id);
+					for (const relativePath of existingFiles) {
+						const destPath = path.join(envBackupDir, relativePath);
+						await fs.mkdir(path.dirname(destPath), { recursive: true });
+						await fs.copyFile(path.join(configDir, relativePath), destPath);
 					}
-				} catch {
-					// Config dir doesn't exist, nothing to back up
+				} catch (err) {
+					throw new SyncError(`pull: backup of ${env.id} failed (${errCode(err)})`, {
+						cause: err,
+					});
 				}
 			}
 
@@ -929,16 +976,14 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 				const prePull = prePullContents.get(env.id) ?? new Map<string, string>();
 
 				let repoFiles: string[] = [];
-				try {
-					await fs.access(repoSubdir);
-					const skipped: string[] = [];
-					repoFiles = await scanDirectory(repoSubdir, allowlistFn, skipped);
-					for (const s of skipped) skippedLinks.push(`${env.id}: ${s}`);
-				} catch {
+				if (!(await pathExists(repoSubdir, "repo directory", fsConstants.F_OK, "pull"))) {
 					// No files for this environment in repo
 					perEnvironment[env.id] = { filesApplied: 0, fileChanges: [] };
 					continue;
 				}
+				const skipped: string[] = [];
+				repoFiles = await scanDirectory(repoSubdir, allowlistFn, skipped);
+				for (const s of skipped) skippedLinks.push(`${env.id}: ${s}`);
 
 				verboseLog(options, `Found ${repoFiles.length} files in repo for ${env.id}`);
 
@@ -974,12 +1019,8 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 					}
 
 					// Read local file content
-					let localContent: string | null = null;
-					try {
-						localContent = await fs.readFile(destPath, "utf-8");
-					} catch {
-						// File doesn't exist locally
-					}
+					// Absent locally means the remote file is new here; other errors throw.
+					const localContent = await readIfPresent(destPath);
 
 					// Get pre-pull base content (expanded for comparison)
 					const rawBase = prePull.get(relativePath);
@@ -1093,8 +1134,8 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 				// Handle deletions: remove local files no longer in repo
 				if (!options.dryRun) {
-					try {
-						const localFiles = await scanDirectory(configDir, allowlistFn);
+					{
+						const localFiles = await scanIfPresent(configDir, allowlistFn);
 						for (const localFile of localFiles) {
 							if (!repoFileSet.has(localFile)) {
 								const wasInRepo = prePull.has(localFile);
@@ -1111,8 +1152,9 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 								}
 								// Remote deleted this file — check for local modifications
 								let localModified = false;
-								try {
-									const localData = await fs.readFile(path.join(configDir, localFile), "utf-8");
+								// A file that vanished since the scan counts as unmodified.
+								const localData = await readIfPresent(path.join(configDir, localFile));
+								if (localData !== null) {
 									const rawBase = prePull.get(localFile);
 									let baseData = rawBase;
 									if (rawBase !== undefined && needsPathRewrite(localFile, env)) {
@@ -1124,8 +1166,6 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 										}
 									}
 									localModified = localData !== baseData;
-								} catch {
-									// Can't read, treat as unmodified
 								}
 
 								if (localModified && !options.force) {
@@ -1151,8 +1191,6 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 								}
 							}
 						}
-					} catch {
-						// Nothing to clean up
 					}
 				}
 
@@ -1175,13 +1213,10 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 		// Snapshot repo state before pull for merge detection
 		const v1PrePull = new Map<string, string>();
-		try {
-			const prePullFiles = await scanDirectory(syncRepoDir, makeDefaultAllowlistFn(syncConfig));
-			for (const f of prePullFiles) {
-				v1PrePull.set(f, await fs.readFile(path.join(syncRepoDir, f), "utf-8"));
-			}
-		} catch {
-			// Repo might not have files yet
+		const prePullFiles = await scanIfPresent(syncRepoDir, makeDefaultAllowlistFn(syncConfig));
+		for (const f of prePullFiles) {
+			const content = await readIfPresent(path.join(syncRepoDir, f));
+			if (content !== null) v1PrePull.set(f, content);
 		}
 
 		// Create backup
@@ -1190,17 +1225,22 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		// Fallback: check if old backup dir exists (migration from claude-sync)
 		const oldBackupDir = path.join(path.dirname(syncRepoDir), ".claude-sync-backups");
 		let effectiveBackupBase = backupBaseDir;
-		try {
-			await fs.access(oldBackupDir);
+		if (await pathExists(oldBackupDir, "backup directory", fsConstants.F_OK, "pull")) {
 			effectiveBackupBase = oldBackupDir;
-		} catch {
-			// use new path
 		}
-		backupDir = await createBackup(
-			claudeDir,
-			effectiveBackupBase,
-			makeDefaultAllowlistFn(syncConfig),
-		);
+		// v1 has a single config dir, so a missing one is also a failed backup: any backup
+		// failure aborts the pull before any git operation.
+		try {
+			backupDir = await createBackup(
+				claudeDir,
+				effectiveBackupBase,
+				makeDefaultAllowlistFn(syncConfig),
+			);
+		} catch (err) {
+			throw new SyncError(`pull: backup of ${claudeDir} failed (${errCode(err)})`, {
+				cause: err,
+			});
+		}
 		verboseLog(options, `Backup created at ${backupDir}`);
 
 		// Fetch + rebase under the journal; a conflict stops before any local write
@@ -1226,12 +1266,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			}
 
 			// Read local file
-			let localContent: string | null = null;
-			try {
-				localContent = await fs.readFile(destPath, "utf-8");
-			} catch {
-				// Doesn't exist locally
-			}
+			const localContent = await readIfPresent(destPath);
 
 			// Get pre-pull base (expanded for comparison)
 			const rawBase = v1PrePull.get(relativePath);
@@ -1280,15 +1315,21 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 				if (!wasInRepo) continue;
 
 				let localModified = false;
-				try {
-					const localData = await fs.readFile(path.join(claudeDir, localFile), "utf-8");
+				// A file that vanished since the scan counts as unmodified.
+				const localData = await readIfPresent(path.join(claudeDir, localFile));
+				if (localData !== null) {
 					const rawBase = v1PrePull.get(localFile);
 					const isSettings = path.basename(localFile) === "settings.json";
-					const baseData =
-						rawBase !== undefined && isSettings ? expandPathsForLocal(rawBase, homeDir) : rawBase;
+					let baseData = rawBase;
+					if (rawBase !== undefined && isSettings) {
+						try {
+							baseData = expandPathsForLocal(rawBase, homeDir);
+						} catch (err) {
+							if (!(err instanceof PathRewriteError)) throw err;
+							baseData = undefined; // unusable base: treat as locally modified
+						}
+					}
 					localModified = localData !== baseData;
-				} catch {
-					// Can't read
 				}
 
 				if (localModified && !options.force) {
@@ -1432,17 +1473,9 @@ export async function syncStatus(options: SyncOptions): Promise<SyncStatusResult
 			let localFiles: string[] = [];
 			let repoFiles: string[] = [];
 
-			try {
-				localFiles = await scanDirectory(configDir, allowlistFn);
-			} catch {
-				// Config dir doesn't exist
-			}
-
-			try {
-				repoFiles = await scanDirectory(repoSubdir, allowlistFn);
-			} catch {
-				// Repo subdir doesn't exist
-			}
+			// Missing dirs read as empty; other failures throw SyncError.
+			localFiles = await scanIfPresent(configDir, allowlistFn);
+			repoFiles = await scanIfPresent(repoSubdir, allowlistFn);
 
 			verboseLog(
 				options,
@@ -1488,17 +1521,7 @@ export async function syncStatus(options: SyncOptions): Promise<SyncStatusResult
 			}
 
 			// Count excluded files
-			let excludedCount = 0;
-			try {
-				const allEntries = await fs.readdir(configDir, {
-					recursive: true,
-					withFileTypes: true,
-				});
-				const totalFiles = allEntries.filter((e) => e.isFile()).length;
-				excludedCount = totalFiles - localFiles.length;
-			} catch {
-				// Config dir doesn't exist
-			}
+			const excludedCount = (await countFilesIfPresent(configDir)) - localFiles.length;
 
 			totalSynced += localFiles.length;
 			totalExcluded += excludedCount;
@@ -1545,15 +1568,7 @@ export async function syncStatus(options: SyncOptions): Promise<SyncStatusResult
 		}
 
 		// Count excluded files
-		try {
-			const allEntries = await fs.readdir(claudeDir, {
-				recursive: true,
-				withFileTypes: true,
-			});
-			totalExcluded = allEntries.filter((e) => e.isFile()).length - localFiles.length;
-		} catch {
-			// Can't read
-		}
+		totalExcluded = (await countFilesIfPresent(claudeDir)) - localFiles.length;
 		totalSynced = localFiles.length;
 	}
 
