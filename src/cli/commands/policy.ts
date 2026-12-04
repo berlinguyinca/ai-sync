@@ -5,10 +5,13 @@ import pc from "picocolors";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { getEnabledEnvironments } from "../../core/env-config.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
+import { type ApplyOutcome, applyPolicy } from "../../core/policy/apply.js";
 import {
 	type DiffItem,
+	defaultHarnessDirs,
 	diffExitCode,
 	diffPolicy,
+	dirExists,
 	type PolicyDiffReport,
 } from "../../core/policy/diff.js";
 import {
@@ -26,8 +29,10 @@ import {
 	getHomeDir,
 	getOpenCodeConfigDir,
 	getPiConfigDir,
+	getStateDir,
 	getSyncRepoDir,
 } from "../../platform/paths.js";
+import { reportLockBusy } from "../lock-busy.js";
 
 const EXIT_LOCK_BUSY = 75;
 const EXIT_ERROR = 1;
@@ -215,6 +220,33 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	return diffPolicy(files, []);
 }
 
+export type PolicyApplyOptions = PolicyDiffOptions & { lockTimeoutMs?: number };
+
+/**
+ * Writes the rendered rules into each enabled harness's config dir (never creating one)
+ * under the sync lock. Refuses, writing nothing, when a target holds foreign content.
+ */
+export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<ApplyOutcome> {
+	const repoDir = opts.repoDir ?? getSyncRepoDir();
+	return withSyncLock(
+		repoDir,
+		async () => {
+			const loaded = await loadPolicy(repoDir);
+			if (loaded.kind === "absent") return { kind: "applied", changed: [] } as const;
+			const dirs = defaultHarnessDirs();
+			const ctx = { home: getHomeDir(), os: process.platform };
+			const targets = opts.harness ? [opts.harness] : enabledHarnesses();
+			const present: HarnessId[] = [];
+			for (const h of targets) if (await dirExists(dirs[h])) present.push(h);
+			const rendered = present.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
+			const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
+			const backupRoot = path.join(getStateDir(), "backups", "policy", `${stamp}-${process.pid}`);
+			return applyPolicy(loaded.policy, rendered, { dirs, backupRoot });
+		},
+		{ timeoutMs: opts.lockTimeoutMs },
+	);
+}
+
 function statusColor(status: DiffItem["status"]): string {
 	if (status === "in-sync") return pc.green(status);
 	if (status === "differs" || status === "missing") return pc.red(status);
@@ -303,6 +335,37 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				process.exitCode = diffExitCode(report);
 			} catch (error) {
 				fail(io, "Policy diff", error);
+			}
+		});
+
+	policy
+		.command("apply")
+		.description(
+			"Write the rendered rules to each harness (exit 1 if a file holds foreign content)",
+		)
+		.option("--harness <id>", `Only this harness (${HARNESS_ORDER.join("|")})`)
+		.addOption(repoOption())
+		.action(async (opts: { harness?: string; repo?: string }) => {
+			try {
+				const outcome = await handlePolicyApply({
+					repoDir: opts.repo,
+					harness: parseHarness(opts.harness),
+					lockTimeoutMs: io.lockTimeoutMs,
+				});
+				if (outcome.kind === "foreign") {
+					io.err(pc.red("Policy apply refused: files contain content not in the policy."));
+					for (const f of outcome.files) io.err(`  ${f.path}: ${f.firstLine}`);
+					io.err("Nothing was written; remove the text or stale rule block first.");
+					process.exitCode = EXIT_ERROR;
+					return;
+				}
+				const n = outcome.changed.length;
+				io.out(pc.green(`Applied policy: ${n} file${n === 1 ? "" : "s"} changed.`));
+				for (const f of outcome.changed) io.out(`  ${f}`);
+				process.exitCode = 0;
+			} catch (error) {
+				if (error instanceof LockBusyError) reportLockBusy(error, "Policy apply");
+				else fail(io, "Policy apply", error);
 			}
 		});
 }

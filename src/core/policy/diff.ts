@@ -64,7 +64,7 @@ async function readIfExists(file: string): Promise<string | null> {
 }
 
 /** Only ENOENT/ENOTDIR mean "absent"; other errors (e.g. EACCES) propagate. */
-async function dirExists(dir: string): Promise<boolean> {
+export async function dirExists(dir: string): Promise<boolean> {
 	try {
 		return (await fs.stat(dir)).isDirectory();
 	} catch (error) {
