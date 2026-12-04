@@ -48,9 +48,14 @@ export async function handleDenyFloor(stdin: string): Promise<HookResult> {
 			? (tool_input as Record<string, unknown>).command
 			: undefined;
 	if (typeof command !== "string") return block("Bash input has no command; failing closed");
-	const hit = matchDenyFloor(command, BUILTIN_FLOOR, {
-		cwd: typeof cwd === "string" ? cwd : undefined,
-	});
+	let hit: ReturnType<typeof matchDenyFloor>;
+	try {
+		hit = matchDenyFloor(command, BUILTIN_FLOOR, {
+			cwd: typeof cwd === "string" ? cwd : undefined,
+		});
+	} catch {
+		return block("matcher error; failing closed");
+	}
 	return hit ? { exit: EXIT_BLOCK, stderr: hit.message } : { exit: 0 };
 }
 
@@ -66,7 +71,10 @@ export function registerHookCommand(program: Command): void {
 		.command("deny-floor")
 		.description("Claude PreToolUse hook: block deny-floor Bash commands (reads payload on stdin)")
 		.action(async () => {
-			const result = await handleDenyFloor(await readStdin());
+			// Claude only treats exit 2 as blocking: any failure here must also exit 2.
+			const result = await readStdin().then(handleDenyFloor, () =>
+				block("could not read hook input; failing closed"),
+			);
 			if (result.stderr) process.stderr.write(`${result.stderr}\n`);
 			process.exitCode = result.exit;
 		});
