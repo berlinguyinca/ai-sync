@@ -11,6 +11,7 @@ import {
 	defaultHarnessDirs,
 	diffExitCode,
 	diffPolicy,
+	dirExists,
 	type PolicyDiffReport,
 } from "../../core/policy/diff.js";
 import {
@@ -219,20 +220,7 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	return diffPolicy(files, []);
 }
 
-export interface PolicyApplyOptions {
-	repoDir?: string;
-	harness?: HarnessId;
-	lockTimeoutMs?: number;
-}
-
-async function isDir(dir: string): Promise<boolean> {
-	try {
-		return (await fs.stat(dir)).isDirectory();
-	} catch (err) {
-		if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return false;
-		throw err;
-	}
-}
+export type PolicyApplyOptions = PolicyDiffOptions & { lockTimeoutMs?: number };
 
 /**
  * Writes the rendered rules into each enabled harness's config dir (never creating one)
@@ -249,7 +237,7 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 			const ctx = { home: getHomeDir(), os: process.platform };
 			const targets = opts.harness ? [opts.harness] : enabledHarnesses();
 			const present: HarnessId[] = [];
-			for (const h of targets) if (await isDir(dirs[h])) present.push(h);
+			for (const h of targets) if (await dirExists(dirs[h])) present.push(h);
 			const rendered = present.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
 			const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
 			const backupRoot = path.join(getStateDir(), "backups", "policy", `${stamp}-${process.pid}`);
@@ -367,7 +355,7 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				if (outcome.kind === "foreign") {
 					io.err(pc.red("Policy apply refused: files contain content not in the policy."));
 					for (const f of outcome.files) io.err(`  ${f.path}: ${f.firstLine}`);
-					io.err("Nothing was written. Run `ai-sync policy import` or remove the text.");
+					io.err("Nothing was written; remove the text or import it first.");
 					process.exitCode = EXIT_ERROR;
 					return;
 				}

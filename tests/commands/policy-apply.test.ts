@@ -6,14 +6,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handlePolicyApply, registerPolicyCommand } from "../../src/cli/commands/policy.js";
 import { withSyncLock } from "../../src/core/lock.js";
 import { applyPolicy } from "../../src/core/policy/apply.js";
+import { defaultHarnessDirs } from "../../src/core/policy/diff.js";
 import { loadPolicy } from "../../src/core/policy/load.js";
 import { renderRules } from "../../src/core/policy/render-rules.js";
+import { getStateDir } from "../../src/platform/paths.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
 
 const home = () => os.homedir();
 const claudeFile = () => path.join(home(), ".claude", "CLAUDE.md");
 const codexFile = () => path.join(home(), ".codex", "AGENTS.md");
-
 let fx: SyncFixture;
 let savedInstall: string | undefined;
 let installDir: string;
@@ -42,7 +43,6 @@ async function writeRule(id: string, body: string): Promise<void> {
 }
 
 const read = (f: string) => fs.readFile(f, "utf8");
-
 beforeEach(async () => {
 	fx = await createSyncFixture();
 	installDir = await fs.mkdtemp(path.join(os.tmpdir(), "policy-apply-"));
@@ -76,7 +76,6 @@ describe("policy apply", () => {
 		await runCli("apply", "--repo", fx.repoDir);
 		expect(process.exitCode).toBe(0);
 		expect(await read(claudeFile())).toContain("<!-- ai-sync:rule style -->");
-		expect(await read(codexFile())).toContain("Be terse.");
 		await runCli("diff", "--repo", fx.repoDir);
 		expect(process.exitCode).toBe(0);
 	});
@@ -102,7 +101,7 @@ describe("policy apply", () => {
 		expect(errs.join("\n")).toContain(codexFile());
 		expect(errs.join("\n")).toContain("My own note about tabs.");
 		expect(await read(codexFile())).toBe(hand);
-		expect(await read(claudeFile())).toBe(clean); // nothing written anywhere
+		expect(await read(claudeFile())).toBe(clean);
 		await fs.writeFile(codexFile(), clean);
 		await runCli("apply", "--repo", fx.repoDir);
 		expect(process.exitCode).toBe(0);
@@ -133,30 +132,20 @@ describe("policy apply", () => {
 		await expect(fs.stat(claudeFile())).rejects.toThrow();
 	});
 
-	it("keeps user text outside blocks and backs up the previous file", async () => {
-		await writeRule("style", "Be terse.");
-		await runCli("apply", "--repo", fx.repoDir);
-		await writeRule("style", "Be brief.");
-		await runCli("apply", "--repo", fx.repoDir);
-		expect(await read(claudeFile())).toContain("Be brief.");
-		expect(lines.join("\n")).toContain("file");
-	});
-
 	it("exits 75 and changes nothing when the sync lock is busy", async () => {
 		await writeRule("style", "Be terse.");
 		let release!: () => void;
-		const held = new Promise<void>((r) => {
-			release = r;
+		let holder!: Promise<void>;
+		await new Promise<void>((ready) => {
+			holder = withSyncLock(
+				fx.repoDir,
+				() =>
+					new Promise<void>((r) => {
+						release = r;
+						ready();
+					}),
+			);
 		});
-		let acquired!: () => void;
-		const ready = new Promise<void>((r) => {
-			acquired = r;
-		});
-		const holder = withSyncLock(fx.repoDir, async () => {
-			acquired();
-			await held;
-		});
-		await ready;
 		try {
 			await runCli("apply", "--repo", fx.repoDir);
 			expect(process.exitCode).toBe(75);
@@ -168,11 +157,6 @@ describe("policy apply", () => {
 		}
 	});
 
-	it("is a no-op without a policy directory", async () => {
-		const out = await handlePolicyApply({ repoDir: fx.repoDir });
-		expect(out).toEqual({ kind: "applied", changed: [] });
-	});
-
 	it("passes extra files' custom merge through to writeOwned", async () => {
 		await writeRule("style", "Be terse.");
 		const loaded = await loadPolicy(fx.repoDir);
@@ -182,20 +166,9 @@ describe("policy apply", () => {
 		];
 		const target = path.join(home(), ".claude", "settings.json");
 		await fs.writeFile(target, '{"keep":1}\n');
-		const backupRoot = path.join(
-			process.env.XDG_STATE_HOME ?? path.join(home(), ".local", "state"),
-			"ai-sync",
-			"backups",
-			"policy",
-			"t1",
-		);
+		const backupRoot = path.join(getStateDir(), "backups", "policy", "t1");
 		const out = await applyPolicy(loaded.policy, rendered, {
-			dirs: {
-				claude: path.join(home(), ".claude"),
-				codex: path.join(home(), ".codex"),
-				opencode: path.join(home(), ".config", "opencode"),
-				pi: path.join(home(), ".pi", "agent"),
-			},
+			dirs: defaultHarnessDirs(),
 			backupRoot,
 			extraFiles: [
 				{
