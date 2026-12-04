@@ -762,7 +762,7 @@ async function rebaseUnderJournal(
 	if (outcome.kind === "conflict") {
 		await clearJournal();
 		// Nothing was applied, so this run's backup holds nothing worth keeping.
-		await fs.rm(backupDir, { recursive: true, force: true });
+		if (backupDir !== "") await fs.rm(backupDir, { recursive: true, force: true });
 		return outcome.files;
 	}
 	await advanceJournal("applying");
