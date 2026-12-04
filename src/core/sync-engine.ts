@@ -944,6 +944,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 						await fs.copyFile(path.join(configDir, relativePath), destPath);
 					}
 				} catch (err) {
+					if (err instanceof SyncError) throw err;
 					throw new SyncError(`pull: backup of ${env.id} failed (${errCode(err)})`, {
 						cause: err,
 					});
@@ -1134,61 +1135,59 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 				// Handle deletions: remove local files no longer in repo
 				if (!options.dryRun) {
-					{
-						const localFiles = await scanIfPresent(configDir, allowlistFn);
-						for (const localFile of localFiles) {
-							if (!repoFileSet.has(localFile)) {
-								const wasInRepo = prePull.has(localFile);
-								if (!wasInRepo) {
-									// Never in repo — local-only file, leave it alone
-									continue;
-								}
-								if (
-									!allowlistFn.followExternalSymlinks &&
-									(await destEscapesRoot(configRootReal, path.join(configDir, localFile)))
-								) {
-									skippedLinks.push(`${env.id}: ${localFile}`);
-									continue;
-								}
-								// Remote deleted this file — check for local modifications
-								let localModified = false;
-								// A file that vanished since the scan counts as unmodified.
-								const localData = await readIfPresent(path.join(configDir, localFile));
-								if (localData !== null) {
-									const rawBase = prePull.get(localFile);
-									let baseData = rawBase;
-									if (rawBase !== undefined && needsPathRewrite(localFile, env)) {
-										try {
-											baseData = expandPathsForLocal(rawBase, homeDir, localFile);
-										} catch (err) {
-											if (!(err instanceof PathRewriteError)) throw err;
-											baseData = undefined; // unusable base: treat as locally modified
-										}
+					const localFiles = await scanIfPresent(configDir, allowlistFn);
+					for (const localFile of localFiles) {
+						if (!repoFileSet.has(localFile)) {
+							const wasInRepo = prePull.has(localFile);
+							if (!wasInRepo) {
+								// Never in repo — local-only file, leave it alone
+								continue;
+							}
+							if (
+								!allowlistFn.followExternalSymlinks &&
+								(await destEscapesRoot(configRootReal, path.join(configDir, localFile)))
+							) {
+								skippedLinks.push(`${env.id}: ${localFile}`);
+								continue;
+							}
+							// Remote deleted this file — check for local modifications
+							let localModified = false;
+							// A file that vanished since the scan counts as unmodified.
+							const localData = await readIfPresent(path.join(configDir, localFile));
+							if (localData !== null) {
+								const rawBase = prePull.get(localFile);
+								let baseData = rawBase;
+								if (rawBase !== undefined && needsPathRewrite(localFile, env)) {
+									try {
+										baseData = expandPathsForLocal(rawBase, homeDir, localFile);
+									} catch (err) {
+										if (!(err instanceof PathRewriteError)) throw err;
+										baseData = undefined; // unusable base: treat as locally modified
 									}
-									localModified = localData !== baseData;
 								}
+								localModified = localData !== baseData;
+							}
 
-								if (localModified && !options.force) {
-									verboseLog(options, `Conflict (remote deleted, local modified): ${localFile}`);
-									envConflicts.push({
-										path: localFile,
-										type: "deleted",
-									});
-									allConflicts.push({
-										path: `${env.id}/${localFile}`,
-										type: "deleted",
-									});
-								} else {
-									await fs.rm(path.join(configDir, localFile));
-									envChanges.push({
-										path: localFile,
-										type: "deleted",
-									});
-									allFileChanges.push({
-										path: `${env.id}/${localFile}`,
-										type: "deleted",
-									});
-								}
+							if (localModified && !options.force) {
+								verboseLog(options, `Conflict (remote deleted, local modified): ${localFile}`);
+								envConflicts.push({
+									path: localFile,
+									type: "deleted",
+								});
+								allConflicts.push({
+									path: `${env.id}/${localFile}`,
+									type: "deleted",
+								});
+							} else {
+								await fs.rm(path.join(configDir, localFile));
+								envChanges.push({
+									path: localFile,
+									type: "deleted",
+								});
+								allFileChanges.push({
+									path: `${env.id}/${localFile}`,
+									type: "deleted",
+								});
 							}
 						}
 					}
