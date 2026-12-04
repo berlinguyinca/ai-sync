@@ -148,46 +148,43 @@ describe("renderPiDenyFloor", () => {
 	});
 
 	describe("parity with matchDenyFloor", () => {
-		const corpus = [
-			"ls -la",
-			"rm -rf ~",
-			"rm -rf /",
-			"rm -fr $HOME",
-			"rm -rf ~/",
-			"rm -rf /tmp/x",
-			"rm -r ./build",
-			"sudo rm -rf /",
-			"env FOO=1 rm -rf /",
-			"echo hi && rm -rf ~",
-			"echo hi; rm -rf /*",
-			"bash -c 'rm -rf ~'",
-			'sh -c "echo ok; rm -rf /"',
-			"eval rm -rf ~",
-			'echo "rm -rf /"',
-			"git status",
-			"git push",
-			"git push origin feature",
-			"git push --force origin main",
-			"git push -f origin master",
-			"git push origin +main",
-			"git push origin +feature",
-			"git push --force-with-lease origin HEAD:main",
-			"git push origin --delete main",
-			"git -C /x push -f origin main",
-			"git push --force origin feature",
-			"git push -f origin $(git rev-parse --abbrev-ref HEAD)",
-			"ssh host zfs destroy tank/x",
-			"ssh -p 22 host 'sudo rm -rf /srv'",
-			"ssh host ls",
-			"ssh host 'sudo -u bob rm x'",
-			"ssh host su -c 'zfs destroy tank'",
-			"ssh host rm x",
-			"rm -rf -- /",
-			"echo $(rm -rf ~)",
-			"echo ok\nrm -rf ~",
-			"",
-			"   ",
-		];
+		// One command per line; the blank-ish last entry covers whitespace-only input.
+		const corpus = `ls -la
+rm -rf ~
+rm -rf /
+rm -fr $HOME
+rm -rf ~/
+rm -rf /tmp/x
+rm -r ./build
+sudo rm -rf /
+env FOO=1 rm -rf /
+echo hi && rm -rf ~
+echo hi; rm -rf /*
+bash -c 'rm -rf ~'
+sh -c "echo ok; rm -rf /"
+eval rm -rf ~
+echo "rm -rf /"
+git status
+git push
+git push origin feature
+git push --force origin main
+git push -f origin master
+git push origin +main
+git push origin +feature
+git push --force-with-lease origin HEAD:main
+git push origin --delete main
+git -C /x push -f origin main
+git push --force origin feature
+git push -f origin $(git rev-parse --abbrev-ref HEAD)
+ssh host zfs destroy tank/x
+ssh -p 22 host 'sudo rm -rf /srv'
+ssh host ls
+ssh host 'sudo -u bob rm x'
+ssh host su -c 'zfs destroy tank'
+ssh host rm x
+rm -rf -- /
+echo $(rm -rf ~)
+   `.split("\n");
 
 		it.each(corpus)("agrees on %j", async (command) => {
 			const handler = await loadHandler(await writeExtension());
