@@ -1,0 +1,373 @@
+import { execFileSync } from "node:child_process";
+import * as path from "node:path";
+import { parse } from "shell-quote";
+import type { FloorRule, Permissions } from "./schema.js";
+
+/**
+ * Deny-floor matcher and union allow model.
+ * See docs/specs/2026-11-30-cross-harness-policy-design.md (§Hard-deny floor).
+ *
+ * One matcher reused by every hook and renderer. The floor always beats the allow list.
+ * A miss is a security failure, so ambiguity resolves toward blocking where the command
+ * shape is clearly destructive, and toward allowing where it cannot be a floor command.
+ */
+
+export interface FloorHit {
+	ruleId: string;
+	message: string;
+}
+
+export interface MatchOptions {
+	/** Directory used to resolve the current branch for a force push with no refspec. */
+	cwd?: string;
+}
+
+type Segment = string[];
+
+const MAX_DEPTH = 4;
+const KEYWORDS = new Set(["{", "}", "!", "then", "do", "else", "elif", "if", "while", "until"]);
+const PROTECTED_BRANCHES = new Set(["main", "master"]);
+
+const base = (tok: string): string => path.posix.basename(tok);
+
+/** Tokenize into command segments split on `;`, `&&`, `||`, `|`, `&`, subshells and newlines. */
+function toSegments(command: string): Segment[] {
+	const prepared = command.replace(/\r?\n/g, " ; ").replace(/`/g, " ; ");
+	const parsed = parse(prepared, (key) => `$${key}`);
+	const segments: Segment[] = [];
+	let cur: Segment = [];
+	const flush = (): void => {
+		if (cur.length > 0) segments.push(cur);
+		cur = [];
+	};
+	for (const t of parsed) {
+		if (typeof t === "string") cur.push(t);
+		else if (!("op" in t)) continue;
+		else if (t.op === "glob") cur.push(t.pattern);
+		else flush();
+	}
+	flush();
+	return segments;
+}
+
+const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** Wrapper options that consume the following token. */
+const WRAPPER_ARG_OPTS: Record<string, Set<string>> = {
+	sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U"]),
+	doas: new Set(["-u", "-C"]),
+	env: new Set(["-u", "-C", "-S"]),
+	nice: new Set(["-n"]),
+	timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+	xargs: new Set(["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"]),
+	stdbuf: new Set(["-i", "-o", "-e"]),
+	ionice: new Set(["-c", "-n", "-p"]),
+};
+/** Wrappers whose first positional argument is not the wrapped command. */
+const WRAPPER_POSITIONALS: Record<string, number> = { timeout: 1 };
+const WRAPPERS = new Set([
+	"sudo",
+	"doas",
+	"env",
+	"command",
+	"nohup",
+	"nice",
+	"time",
+	"exec",
+	"builtin",
+	"timeout",
+	"xargs",
+	"busybox",
+	"setsid",
+	"stdbuf",
+	"ionice",
+]);
+
+/** Drop leading assignments, keywords and wrappers (sudo, env, command, ...). */
+function stripPrefix(seg: Segment): Segment {
+	let i = 0;
+	while (i < seg.length) {
+		const tok = seg[i] as string;
+		if (KEYWORDS.has(tok) || ASSIGNMENT_RE.test(tok)) {
+			i++;
+			continue;
+		}
+		const name = base(tok);
+		if (!WRAPPERS.has(name)) break;
+		i++;
+		const withArg = WRAPPER_ARG_OPTS[name] ?? new Set<string>();
+		while (i < seg.length) {
+			const next = seg[i] as string;
+			if (next === "--") {
+				i++;
+				break;
+			}
+			if (next.startsWith("-") && next.length > 1) {
+				i += withArg.has(next) ? 2 : 1;
+			} else if (name === "env" && ASSIGNMENT_RE.test(next)) i++;
+			else break;
+		}
+		i += Math.min(WRAPPER_POSITIONALS[name] ?? 0, Math.max(0, seg.length - i));
+	}
+	return seg.slice(i);
+}
+
+function normalizeTarget(arg: string): string {
+	let t = arg.replace(/\/+/g, "/");
+	for (;;) {
+		const next = t.replace(/\/(\.|\*)?$/, "");
+		if (next === t) break;
+		t = next;
+	}
+	return t;
+}
+
+function isRootOrHome(arg: string): boolean {
+	const raw = arg.replace(/\/+/g, "/");
+	if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw)) return true;
+	const t = normalizeTarget(arg);
+	if (t === "" || t === "~" || t === "$HOME") return true;
+	const home = process.env.HOME;
+	return home !== undefined && home !== "/" && home !== "" && t === normalizeTarget(home);
+}
+
+function isRecursiveFlag(tok: string): boolean {
+	if (tok === "--recursive") return true;
+	return /^-[A-Za-z]+$/.test(tok) && /[rR]/.test(tok);
+}
+
+function matchRmRoot(args: string[]): boolean {
+	let recursive = false;
+	const targets: string[] = [];
+	let endOpts = false;
+	for (const a of args) {
+		if (!endOpts && a === "--") endOpts = true;
+		else if (!endOpts && a.startsWith("-") && a.length > 1) recursive ||= isRecursiveFlag(a);
+		else targets.push(a);
+	}
+	return recursive && targets.some(isRootOrHome);
+}
+
+const GIT_GLOBAL_WITH_ARG = new Set([
+	"-C",
+	"-c",
+	"--git-dir",
+	"--work-tree",
+	"--namespace",
+	"--exec-path",
+]);
+const PUSH_WITH_ARG = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
+
+function refDestination(ref: string): string {
+	const stripped = ref.replace(/^\+/, "");
+	const dst = stripped.includes(":") ? (stripped.split(":").pop() as string) : stripped;
+	return dst.replace(/^refs\/heads\//, "");
+}
+
+function currentBranch(cwd: string | undefined): string | null {
+	try {
+		const out = execFileSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], {
+			cwd,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+			timeout: 5000,
+		});
+		return out.trim() || null;
+	} catch {
+		return null;
+	}
+}
+
+function matchForcePush(args: string[], opts: MatchOptions): boolean {
+	let i = 0;
+	while (i < args.length && (args[i] as string).startsWith("-")) {
+		i += GIT_GLOBAL_WITH_ARG.has(args[i] as string) ? 2 : 1;
+	}
+	if (args[i] !== "push") return false;
+	let force = false;
+	let allRefs = false;
+	const positional: string[] = [];
+	let endOpts = false;
+	for (let j = i + 1; j < args.length; j++) {
+		const a = args[j] as string;
+		if (!endOpts && a === "--") endOpts = true;
+		else if (!endOpts && PUSH_WITH_ARG.has(a)) j++;
+		else if (!endOpts && a.startsWith("--")) {
+			if (a === "--force" || a.startsWith("--force-with-lease") || a === "--force-if-includes") {
+				force = true;
+			}
+			if (a === "--all" || a === "--mirror") allRefs = true;
+			if (a === "--delete") force = true;
+		} else if (!endOpts && a.startsWith("-") && a.length > 1) {
+			if (/f/.test(a)) force = true;
+		} else positional.push(a);
+	}
+	const refspecs = positional.slice(1);
+	if (refspecs.some((r) => r.startsWith("+") && PROTECTED_BRANCHES.has(refDestination(r)))) {
+		return true;
+	}
+	if (!force) return false;
+	if (refspecs.some((r) => PROTECTED_BRANCHES.has(refDestination(r)))) return true;
+	if (refspecs.some((r) => /[$()]/.test(r))) return true;
+	const dsts = refspecs.map(refDestination);
+	if (dsts.some((d) => d === "HEAD" || d === "@")) {
+		const branch = currentBranch(opts.cwd);
+		return branch !== null && PROTECTED_BRANCHES.has(branch);
+	}
+	if (refspecs.length > 0) return false;
+	if (allRefs) return true;
+	const branch = currentBranch(opts.cwd);
+	return branch !== null && PROTECTED_BRANCHES.has(branch);
+}
+
+/** Does a remote command (text after the ssh host) run `zfs destroy` or `sudo rm`? */
+function remoteDestructive(remote: string, sudo = false, depth = 0): boolean {
+	if (depth > MAX_DEPTH) return false;
+	for (const seg of toSegments(remote)) {
+		const cmd = stripPrefix(seg);
+		if (cmd.length === 0) continue;
+		const name = base(cmd[0] as string);
+		const escalated = sudo || seg.some((t) => ["sudo", "doas"].includes(base(t)) && t !== cmd[0]);
+		if (name === "zfs" && cmd.slice(1).find((t) => !t.startsWith("-")) === "destroy") return true;
+		if (name === "rm" && escalated) return true;
+		const inner = name === "su" ? suInner(cmd.slice(1)) : innerCommand(name, cmd.slice(1));
+		if (inner !== null && remoteDestructive(inner, escalated || name === "su", depth + 1))
+			return true;
+	}
+	return false;
+}
+
+function suInner(args: string[]): string | null {
+	const c = args.indexOf("-c");
+	return c >= 0 && c + 1 < args.length ? (args[c + 1] as string) : null;
+}
+
+const SSH_WITH_ARG = new Set([
+	"-p",
+	"-i",
+	"-l",
+	"-o",
+	"-F",
+	"-J",
+	"-L",
+	"-R",
+	"-D",
+	"-b",
+	"-c",
+	"-E",
+	"-e",
+	"-I",
+	"-m",
+	"-O",
+	"-S",
+	"-W",
+	"-w",
+	"-B",
+]);
+
+function matchSsh(args: string[]): boolean {
+	let i = 0;
+	while (i < args.length && (args[i] as string).startsWith("-")) {
+		i += SSH_WITH_ARG.has(args[i] as string) ? 2 : 1;
+	}
+	return remoteDestructive(args.slice(i + 1).join(" "));
+}
+
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+
+function innerCommand(name: string, args: string[]): string | null {
+	if (name === "eval") return args.join(" ");
+	if (!SHELLS.has(name)) return null;
+	const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+	return c >= 0 && c + 1 < args.length ? (args[c + 1] as string) : null;
+}
+
+function matchKinds(seg: Segment, kinds: Set<string>, opts: MatchOptions): string | null {
+	const cmd = stripPrefix(seg);
+	if (cmd.length === 0) return null;
+	const name = base(cmd[0] as string);
+	const args = cmd.slice(1);
+	if (kinds.has("rm-root") && name === "rm" && matchRmRoot(args)) return "rm-root";
+	if (kinds.has("force-push-main") && name === "git" && matchForcePush(args, opts)) {
+		return "force-push-main";
+	}
+	if (kinds.has("ssh-destructive") && name === "ssh" && matchSsh(args)) return "ssh-destructive";
+	return null;
+}
+
+function firstKind(
+	command: string,
+	kinds: Set<string>,
+	opts: MatchOptions,
+	depth: number,
+): string | null {
+	if (depth > MAX_DEPTH) return null;
+	for (const seg of toSegments(command)) {
+		const kind = matchKinds(seg, kinds, opts);
+		if (kind !== null) return kind;
+		const cmd = stripPrefix(seg);
+		if (cmd.length === 0) continue;
+		const inner = innerCommand(base(cmd[0] as string), cmd.slice(1));
+		if (inner !== null) {
+			const nested = firstKind(inner, kinds, opts, depth + 1);
+			if (nested !== null) return nested;
+		}
+	}
+	return null;
+}
+
+/**
+ * Return the first floor rule a command violates, or `null`. Matching is driven by each
+ * rule's `kind`; the hit carries the rule's own `id`.
+ */
+export function matchDenyFloor(
+	command: string,
+	floor: FloorRule[],
+	opts: MatchOptions = {},
+): FloorHit | null {
+	if (floor.length === 0 || command.trim() === "") return null;
+	const byKind = new Map<string, FloorRule>();
+	for (const rule of floor) if (!byKind.has(rule.kind)) byKind.set(rule.kind, rule);
+	const kind = firstKind(command, new Set(byKind.keys()), opts, 0);
+	if (kind === null) return null;
+	const rule = byKind.get(kind) as FloorRule;
+	return {
+		ruleId: rule.id,
+		message: `Blocked by the deny floor (${rule.id}): this command is never allowed in any harness. Find another way to do this, or report it at the end of the task.`,
+	};
+}
+
+/** Extract the shell command from an allow entry such as `Bash(rm -rf x:*)`. */
+function allowCommand(entry: string): string {
+	const m = /^Bash\((.*)\)$/s.exec(entry);
+	const inner = m?.[1] ?? entry;
+	return inner.replace(/(:\*|\s\*)$/, "");
+}
+
+const WILDCARD_PROBES = [" /", " ~", " origin main"];
+
+/** An entry overlaps the floor if it names a floor command or is a prefix wildcard covering one. */
+function overlapsFloor(entry: string, floor: FloorRule[]): boolean {
+	const cmd = allowCommand(entry);
+	if (matchDenyFloor(cmd, floor) !== null) return true;
+	const wildcard = /(:\*|\s\*)$/.test(entry.replace(/^Bash\((.*)\)$/s, "$1"));
+	const openEnded = (cmd.split(/\s+/).pop() ?? "").startsWith("-");
+	return (
+		wildcard &&
+		openEnded &&
+		WILDCARD_PROBES.some((probe) => matchDenyFloor(cmd + probe, floor) !== null)
+	);
+}
+
+/** Union allow list: trimmed, deduplicated, minus entries that would allow a floor command. */
+export function resolveAllow(p: Permissions): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of p.allow) {
+		const entry = raw.trim();
+		if (entry === "" || seen.has(entry)) continue;
+		seen.add(entry);
+		if (!overlapsFloor(entry, p.denyFloor)) out.push(entry);
+	}
+	return out;
+}
