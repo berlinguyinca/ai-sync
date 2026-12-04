@@ -2,8 +2,8 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { mergeMarkdown, scanMarkdown, verifyMarkdown } from "./merge-markdown.js";
 import type { RenderedFile } from "./render-rules.js";
-import type { Policy } from "./schema.js";
-import { type HarnessRender, writeOwned } from "./write.js";
+import type { HarnessId, Policy } from "./schema.js";
+import { type HarnessRender, planOwned, writeOwned } from "./write.js";
 
 /** A rules file holding text the policy did not produce (one line only, never more). */
 export interface ForeignFile {
@@ -12,7 +12,7 @@ export interface ForeignFile {
 }
 
 export type ApplyOutcome =
-	| { kind: "applied"; changed: string[] }
+	| { kind: "applied"; changed: string[]; skipped?: HarnessId[] }
 	| { kind: "foreign"; files: ForeignFile[] };
 
 export interface ApplyOptions {
@@ -98,6 +98,8 @@ export async function applyPolicy(
 		const ids = ownedIds(p.rendered);
 		verifyMarkdown(p.current, mergeMarkdown(p.current, p.rendered.content, ids), ids);
 	}
+	// Dry-run every extra file before the first write so one bad file leaves all untouched.
+	for (const { path: file, ...rest } of opts.extraFiles ?? []) await planOwned({ ...rest, file });
 	const changed: string[] = [];
 	const { backupRoot } = opts;
 	for (const p of planned) {

@@ -277,6 +277,8 @@ describe("policy diff", () => {
 		const block = "<!-- ai-sync:rule style -->\nBe terse.\n<!-- /ai-sync:rule -->\n";
 		await fs.writeFile(claudeFile(), block);
 		await fs.writeFile(codexFile(), block);
+		await runCli("apply", "--repo", fx.repoDir);
+		process.exitCode = undefined;
 		await runCli("diff", "--repo", fx.repoDir);
 		expect(process.exitCode).toBe(0);
 		await fs.writeFile(codexFile(), block.replace("terse", "verbose"));
@@ -290,7 +292,7 @@ describe("policy diff", () => {
 		await writeRule("style", "Be terse.");
 		const report = await handlePolicyDiff({ repoDir: fx.repoDir, harness: "codex" });
 		expect(report.items.every((i) => i.harness === "codex")).toBe(true);
-		expect(report.items.length).toBe(1);
+		expect(report.items.map((i) => i.path).sort()).toEqual(["AGENTS.md", "floor-enforced"]);
 	});
 
 	it("rejects an unknown harness with exit 1 and JSON stays clean", async () => {
@@ -303,8 +305,8 @@ describe("policy diff", () => {
 	it("accepts a valid --harness through the CLI", async () => {
 		await writeRule("style", "Be terse.");
 		await runCli("diff", "--harness", "codex", "--repo", fx.repoDir);
-		expect(lines.length).toBe(1);
-		expect(lines[0]).toContain("codex");
+		expect(lines.length).toBe(2);
+		expect(lines.every((l) => l.includes("codex"))).toBe(true);
 		expect(process.exitCode).toBe(1);
 	});
 
