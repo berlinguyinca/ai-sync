@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { getLockPath, LockBusyError, withSyncLock } from "../../src/core/lock.js";
+import { getLockPath, LockBusyError, sameId, withSyncLock } from "../../src/core/lock.js";
 import { getStateDir } from "../../src/platform/paths.js";
 import {
 	buildLockBundle,
@@ -277,5 +277,121 @@ fs.utimesSync(lockPath, t, t);`);
 			expect(r).toBe("ok");
 		}
 		expect(fs.existsSync(getLockPath())).toBe(false);
+	});
+	/** Spawns a holder, SIGKILLs it and waits for exit; its lock dir and record stay behind. */
+	async function killedHolder(): Promise<void> {
+		const holder = spawnHolder(lockBundle, repoDir, 60_000);
+		await waitForHeld(holder);
+		const closed = new Promise<void>((r) => holder.on("close", () => r()));
+		holder.kill("SIGKILL");
+		await closed;
+	}
+
+	it("never reaps a dead holder whose record has no birthtime identity (birth 0)", async () => {
+		await killedHolder();
+		fs.writeFileSync(`${getLockPath()}.pid`, JSON.stringify({ ...readRecord(), birth: "0" }));
+		const err = await withSyncLock(repoDir, async () => "never", { timeoutMs: 600 }).catch(
+			(e: unknown) => e,
+		);
+		expect(err).toBeInstanceOf(LockBusyError);
+		expect(fs.existsSync(getLockPath())).toBe(true);
+	}, 20_000);
+
+	it("never reaps a dead holder whose record has no birth field", async () => {
+		await killedHolder();
+		const { birth: _birth, ...rest } = readRecord();
+		fs.writeFileSync(`${getLockPath()}.pid`, JSON.stringify(rest));
+		const err = await withSyncLock(repoDir, async () => "never", { timeoutMs: 600 }).catch(
+			(e: unknown) => e,
+		);
+		expect(err).toBeInstanceOf(LockBusyError);
+	}, 20_000);
+
+	it("recovers a SIGKILLed holder with a 70 s old heartbeat using the default timeout", async () => {
+		await killedHolder();
+		const old = new Date(Date.now() - 70_000);
+		fs.utimesSync(getLockPath(), old, old);
+		expect(await withSyncLock(repoDir, async () => "recovered")).toBe("recovered");
+		expect(fs.existsSync(getLockPath())).toBe(false);
+	}, 20_000);
+
+	it("does not reap a dead holder's lock dir past the reap cap", async () => {
+		await killedHolder();
+		const old = new Date(Date.now() - 110_000);
+		fs.utimesSync(getLockPath(), old, old);
+		const err = await withSyncLock(repoDir, async () => "never", { timeoutMs: 600 }).catch(
+			(e: unknown) => e,
+		);
+		expect(err).toBeInstanceOf(LockBusyError);
+	}, 20_000);
+
+	it("sameId requires ino and a real, equal birthtime", () => {
+		expect(sameId({ ino: "1", birth: "5" }, { ino: "1", birth: "5" })).toBe(true);
+		expect(sameId({ ino: "1", birth: "5" }, { ino: "1", birth: "6" })).toBe(false);
+		expect(sameId({ ino: "1", birth: "5" }, { ino: "2", birth: "5" })).toBe(false);
+		expect(sameId({ ino: "1", birth: "0" }, { ino: "1", birth: "0" })).toBe(false);
+		expect(sameId({ ino: "1" }, { ino: "1" })).toBe(false);
+		expect(sameId({}, {})).toBe(false);
+	});
+
+	describe("in-process compromise", () => {
+		let warnings: string[];
+		let realWarn: typeof console.warn;
+
+		beforeEach(() => {
+			warnings = [];
+			realWarn = console.warn;
+			console.warn = (...a: unknown[]) => {
+				warnings.push(a.join(" "));
+			};
+		});
+		afterEach(() => {
+			console.warn = realWarn;
+		});
+
+		async function untilCompromised(): Promise<void> {
+			const stop = Date.now() + 20_000;
+			while (warnings.length === 0 && Date.now() < stop)
+				await new Promise((r) => setTimeout(r, 50));
+			expect(warnings.join("\n")).toContain("compromised");
+		}
+
+		it("removes its own dir after a mtime change compromises it", async () => {
+			await withSyncLock(
+				repoDir,
+				async () => {
+					const t = new Date(Date.now() - 50_000);
+					fs.utimesSync(getLockPath(), t, t);
+					await untilCompromised();
+				},
+				{ updateMs: 1000 },
+			);
+			expect(fs.existsSync(getLockPath())).toBe(false);
+		}, 30_000);
+
+		it("leaves a successor's lock dir alone when ours was replaced", async () => {
+			await withSyncLock(
+				repoDir,
+				async () => {
+					fs.rmSync(getLockPath(), { recursive: true, force: true });
+					fs.mkdirSync(getLockPath());
+					const other = new Date(Date.now() - 30_000);
+					fs.utimesSync(getLockPath(), other, other);
+					await untilCompromised();
+				},
+				{ updateMs: 1000 },
+			);
+			expect(fs.existsSync(getLockPath())).toBe(true);
+		}, 30_000);
+
+		it("releases the lock and rethrows when the pid file cannot be written", async () => {
+			const blocker = `${getLockPath()}.pid.${process.pid}.tmp`;
+			fs.mkdirSync(path.dirname(blocker), { recursive: true });
+			fs.mkdirSync(blocker);
+			await expect(withSyncLock(repoDir, async () => "never")).rejects.toThrow();
+			expect(fs.existsSync(getLockPath())).toBe(false);
+			fs.rmSync(blocker, { recursive: true });
+			expect(await withSyncLock(repoDir, async () => "ok")).toBe("ok");
+		});
 	});
 });
