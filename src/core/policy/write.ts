@@ -15,7 +15,14 @@ export type Format = "json" | "toml" | "markdown" | "text";
 
 /** One file a harness renderer wants written; see `writeOwned` for field meaning. */
 export interface HarnessRender {
-	files: { path: string; format: Format; owned: string[]; next: unknown }[];
+	files: {
+		path: string;
+		format: Format;
+		owned: string[];
+		next: unknown;
+		/** Custom merge to pass to `writeOwned` (e.g. Claude hooks). */
+		merge?: (current: string | null, next: unknown) => string;
+	}[];
 	unsupported: Unsupported[];
 }
 
