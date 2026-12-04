@@ -88,7 +88,7 @@ describe("importPermissions", () => {
 		await claude({
 			allow: [
 				"Bash(bash /home/u/run-once.sh)",
-				"Bash(python3 scripts/fix.py:*)",
+				"Bash(python3 scripts/fix.py)",
 				"Bash(git show 3f2a9c1d4e5b6a7980123456789abcdef0123456)",
 				"Bash(kill:*)",
 				"Bash(npm run build:*)",
@@ -151,5 +151,57 @@ describe("importPermissions", () => {
 		const r = await importPermissions(fx.home);
 		expect(r.allow).toEqual([]);
 		expect(r.report.denies).toEqual([{ harness: "claude", entry: "Bash(x:*)" }]);
+	});
+
+	it("a broader or differently spelled deny removes the allow (deny wins across harnesses)", async () => {
+		await claude({
+			allow: ["Bash(rm -rf /tmp/x)", "Bash(curl *)", "Bash(git push:*)", "Bash(ls *)"],
+			deny: ["Bash(rm:*)"],
+			ask: ["Bash(git push:*)"],
+		});
+		await codexRules('prefix_rule(pattern=["curl"], decision="forbidden")\n');
+		const r = await importPermissions(fx.home);
+		expect(r.allow).toEqual(["Bash(ls:*)"]);
+		expect(r.report.dropped.map((d) => d.reason).sort()).toEqual([
+			"ask in claude",
+			"denied in claude",
+			"denied in codex",
+		]);
+	});
+
+	it("keeps unparseable forbidden rules as denies without echoing rule text", async () => {
+		await codexRules(
+			'prefix_rule(pattern=["git", ["add","commit"]], decision="forbidden", justification="tok-SECRET")\nprefix_rule(pattern=["ls"], decision="allow", justification="why")\n',
+		);
+		const r = await importPermissions(fx.home);
+		expect(r.allow).toEqual(["Bash(ls:*)"]);
+		expect(r.report.denies).toHaveLength(1);
+		expect(JSON.stringify(r)).not.toContain("tok-SECRET");
+	});
+
+	it("reports OpenCode blanket deny and treats ask/prompt as blocking", async () => {
+		await opencode({ bash: { "*": "deny", "git *": "ask" } });
+		await claude({ allow: ["Bash(git status:*)"] });
+		const r = await importPermissions(fx.home);
+		expect(r.report.denies).toEqual([{ harness: "opencode", entry: "Bash(*)" }]);
+		expect(r.allow).toEqual([]);
+	});
+
+	it("keeps durable relative script prefixes but drops absolute or exact script runs", async () => {
+		await claude({
+			allow: ["Bash(./scripts/test.sh:*)", "Bash(/opt/x/run.sh:*)", "Bash(./one.sh)"],
+		});
+		const r = await importPermissions(fx.home);
+		expect(r.allow).toEqual(["Bash(./scripts/test.sh:*)"]);
+	});
+
+	it("does not modify any config file", async () => {
+		await claude({ allow: ["Bash(ls:*)"] });
+		const file = path.join(fx.home, ".claude", "settings.json");
+		const before = await fs.readFile(file, "utf8");
+		const mtime = (await fs.stat(file)).mtimeMs;
+		await importPermissions(fx.home);
+		expect(await fs.readFile(file, "utf8")).toBe(before);
+		expect((await fs.stat(file)).mtimeMs).toBe(mtime);
 	});
 });

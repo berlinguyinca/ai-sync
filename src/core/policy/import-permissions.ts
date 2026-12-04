@@ -28,6 +28,12 @@ interface Found {
 	harness: HarnessId;
 	entry: string;
 }
+/** Collected entries; `asks` (prompt/ask) block an allow just like a deny does. */
+interface Sink {
+	found: Found[];
+	denies: Found[];
+	asks: Found[];
+}
 
 const isObject = (v: unknown): v is Json =>
 	typeof v === "object" && v !== null && !Array.isArray(v);
@@ -70,7 +76,11 @@ export function staleReason(entry: string): string | null {
 		return "contains a process id literal";
 	}
 	const target = INTERPRETERS.has(name) ? toks.slice(1).find((t) => !t.startsWith("-")) : toks[0];
-	if (target !== undefined && SCRIPT_EXT.test(target)) return "runs a single script file";
+	const wildcard = /(:\*|\s\*)\)$/.test(entry);
+	const absolute = target?.startsWith("/") === true || target?.startsWith("~") === true;
+	if (target !== undefined && SCRIPT_EXT.test(target) && (!wildcard || absolute)) {
+		return "runs a single script file";
+	}
 	if (toks.some((t) => /^[0-9a-f]{40}$/.test(t))) return "contains a commit SHA literal";
 	return null;
 }
@@ -105,26 +115,35 @@ function readTokens(s: string): string[] | null {
 	return toks;
 }
 
-const RULE_RE =
-	/^\s*prefix_rule\(\s*pattern\s*=\s*\[(.*)\]\s*,\s*decision\s*=\s*"([a-z]+)"\s*\)\s*$/;
+const RULE_RE = /^\s*prefix_rule\(\s*pattern\s*=\s*\[(.*?)\]\s*,(.*)\)\s*$/;
+const DECISION_RE = /decision\s*=\s*"([a-z]+)"/;
 
 const shellEntry = (cmd: string): string => `Bash(${cmd})`;
 const prefixEntry = (cmd: string): string => `Bash(${cmd}:*)`;
 
-function parseCodexRules(text: string, found: Found[], denies: Found[], report: Report): void {
-	for (const line of text.split(/\r?\n/)) {
+function toEntry(toks: string[]): string {
+	const isShell = INTERPRETERS.has(path.posix.basename(toks[0] as string)) && toks.length > 1;
+	return isShell ? shellEntry(toks.join(" ")) : prefixEntry(toks.join(" "));
+}
+
+function parseCodexRules(text: string, file: string, sink: Sink, report: Report): void {
+	for (const [i, line] of text.split(/\r?\n/).entries()) {
 		if (line.trim() === "" || line.trim().startsWith("#")) continue;
 		const m = RULE_RE.exec(line);
 		const toks = m === null ? null : readTokens(m[1] as string);
 		if (m === null || toks === null || toks.length === 0) {
-			report.unmapped.push(`codex rules: unparseable rule skipped: ${line.trim().slice(0, 80)}`);
+			// Never echo rule text (it may hold secrets); fail closed on a possible deny.
+			const where = `codex rules ${file}:${i + 1}`;
+			if (/forbidden|prompt/.test(line)) {
+				sink.denies.push({ harness: "codex", entry: `unparsed deny/prompt rule at ${where}` });
+			} else report.unmapped.push(`${where}: unparseable rule skipped`);
 			continue;
 		}
-		const decision = m[2];
-		if (decision !== "allow" && decision !== "forbidden") continue;
-		const isShell = INTERPRETERS.has(path.posix.basename(toks[0] as string)) && toks.length > 1;
-		const entry = isShell ? shellEntry(toks.join(" ")) : prefixEntry(toks.join(" "));
-		(decision === "allow" ? found : denies).push({ harness: "codex", entry });
+		const decision = DECISION_RE.exec(m[2] as string)?.[1];
+		const entry = toEntry(toks);
+		if (decision === "allow") sink.found.push({ harness: "codex", entry });
+		else if (decision === "forbidden") sink.denies.push({ harness: "codex", entry });
+		else if (decision === "prompt") sink.asks.push({ harness: "codex", entry });
 	}
 }
 
@@ -135,23 +154,27 @@ function openCodeEntry(pattern: string): string | null {
 	return m === null ? shellEntry(pattern) : prefixEntry(m[1] as string);
 }
 
-function parseOpenCode(bash: unknown, found: Found[], denies: Found[], report: Report): void {
+function parseOpenCode(bash: unknown, sink: Sink, report: Report): void {
 	if (typeof bash === "string") {
 		if (bash === "allow") report.unmapped.push("opencode permission.bash: blanket allow (posture)");
+		else if (bash === "deny") sink.denies.push({ harness: "opencode", entry: "Bash(*)" });
 		return;
 	}
 	if (!isObject(bash)) return;
 	for (const [pattern, action] of Object.entries(bash)) {
 		const entry = openCodeEntry(pattern);
-		if (action === "allow" && entry === null) {
-			report.unmapped.push("opencode permission.bash: blanket `*` allow (posture)");
-		} else if (entry === null) continue;
-		else if (action === "allow") found.push({ harness: "opencode", entry });
-		else if (action === "deny") denies.push({ harness: "opencode", entry });
+		if (entry === null) {
+			if (action === "allow") report.unmapped.push("opencode permission.bash: blanket `*` allow");
+			else if (action === "deny") sink.denies.push({ harness: "opencode", entry: "Bash(*)" });
+			continue;
+		}
+		if (action === "allow") sink.found.push({ harness: "opencode", entry });
+		else if (action === "deny") sink.denies.push({ harness: "opencode", entry });
+		else if (action === "ask") sink.asks.push({ harness: "opencode", entry });
 	}
 }
 
-async function readCodex(home: string, found: Found[], denies: Found[], report: Report) {
+async function readCodex(home: string, sink: Sink, report: Report) {
 	const dir = process.env.CODEX_HOME || path.join(home, ".codex");
 	let files: string[] = [];
 	try {
@@ -163,7 +186,7 @@ async function readCodex(home: string, found: Found[], denies: Found[], report: 
 	}
 	for (const f of files) {
 		const text = await readText(path.join(dir, "rules", f));
-		if (text !== null) parseCodexRules(text, found, denies, report);
+		if (text !== null) parseCodexRules(text, f, sink, report);
 	}
 	const toml = await readText(path.join(dir, "config.toml"));
 	if (toml === null) return;
@@ -182,11 +205,35 @@ async function readCodex(home: string, found: Found[], denies: Found[], report: 
 	}
 }
 
+/** Claude spells wildcards `Bash(x *)` and `Bash(x:*)`; use the second everywhere. */
+function normalizeEntry(raw: string): string {
+	const e = raw.trim();
+	const m = /^Bash\((.*?)\s+\*\)$/s.exec(e);
+	return m === null ? e : prefixEntry(m[1] as string);
+}
+
+const bashCmd = (entry: string): { cmd: string; prefix: boolean } | null => {
+	const m = /^Bash\((.*)\)$/s.exec(entry);
+	if (m === null) return null;
+	const inner = m[1] as string;
+	return inner.endsWith(":*")
+		? { cmd: inner.slice(0, -2), prefix: true }
+		: { cmd: inner, prefix: false };
+};
+
+/** Does a blocking entry (deny/ask) cover an allow entry: identical, or a broader prefix? */
+function covers(block: string, allow: string): boolean {
+	if (block === allow) return true;
+	const b = bashCmd(block);
+	const a = bashCmd(allow);
+	if (b === null || a === null || !b.prefix) return false;
+	return b.cmd === "*" || b.cmd === "" || a.cmd === b.cmd || a.cmd.startsWith(`${b.cmd} `);
+}
+
 /** Build the union allow list from the current harness configs under `home`. */
 export async function importPermissions(home: string): Promise<PermissionImport> {
 	const report: Report = { dropped: [], denies: [], unmapped: [] };
-	const found: Found[] = [];
-	const denies: Found[] = [];
+	const sink: Sink = { found: [], denies: [], asks: [] };
 
 	const claude = await readJson(
 		path.join(home, ".claude", "settings.json"),
@@ -195,11 +242,12 @@ export async function importPermissions(home: string): Promise<PermissionImport>
 	);
 	const perms = claude?.permissions;
 	if (isObject(perms)) {
-		for (const entry of strings(perms.allow)) found.push({ harness: "claude", entry });
-		for (const entry of strings(perms.deny)) denies.push({ harness: "claude", entry });
+		for (const entry of strings(perms.allow)) sink.found.push({ harness: "claude", entry });
+		for (const entry of strings(perms.deny)) sink.denies.push({ harness: "claude", entry });
+		for (const entry of strings(perms.ask)) sink.asks.push({ harness: "claude", entry });
 	}
 
-	await readCodex(home, found, denies, report);
+	await readCodex(home, sink, report);
 
 	const ocBase = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
 	const oc = await readJson(
@@ -207,21 +255,31 @@ export async function importPermissions(home: string): Promise<PermissionImport>
 		"opencode.json",
 		report,
 	);
-	if (isObject(oc?.permission)) parseOpenCode(oc.permission.bash, found, denies, report);
+	if (isObject(oc?.permission)) parseOpenCode(oc.permission.bash, sink, report);
 
-	report.denies = denies.map(({ harness, entry }) => ({ harness, entry: entry.trim() }));
-	const deniedBy = new Map(report.denies.map((d) => [d.entry, d.harness]));
+	const denySeen = new Set<string>();
+	for (const d of sink.denies) {
+		const entry = normalizeEntry(d.entry);
+		if (denySeen.has(`${d.harness}|${entry}`)) continue;
+		denySeen.add(`${d.harness}|${entry}`);
+		report.denies.push({ harness: d.harness, entry });
+	}
+	const blockers = [
+		...report.denies.map((d) => ({ ...d, kind: "denied" })),
+		...sink.asks.map((a) => ({ harness: a.harness, entry: normalizeEntry(a.entry), kind: "ask" })),
+	];
 
 	const seen = new Set<string>();
 	const allow: string[] = [];
-	for (const { entry: raw } of found) {
-		const entry = raw.trim();
+	for (const { entry: raw } of sink.found) {
+		const entry = normalizeEntry(raw);
 		if (entry === "" || seen.has(entry)) continue;
 		seen.add(entry);
-		const denier = deniedBy.get(entry);
+		const blocker = blockers.find((b) => covers(b.entry, entry));
 		const stale = staleReason(entry);
-		if (denier !== undefined) report.dropped.push({ entry, reason: `denied in ${denier}` });
-		else if (stale !== null) report.dropped.push({ entry, reason: stale });
+		if (blocker !== undefined) {
+			report.dropped.push({ entry, reason: `${blocker.kind} in ${blocker.harness}` });
+		} else if (stale !== null) report.dropped.push({ entry, reason: stale });
 		else allow.push(entry);
 	}
 	return { allow, report };
