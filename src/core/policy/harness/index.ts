@@ -43,6 +43,10 @@ export async function floorEnforcement(h: HarnessId, r: HarnessRender): Promise<
 			differing.push(`${file} (${why})`);
 		}
 	}
-	if (differing.length === 0) return { ...base, status: "in-sync" };
+	if (differing.length === 0) {
+		if (r.unsupported.length === 0) return { ...base, status: "in-sync" };
+		const ids = r.unsupported.map((u) => u.id).join(", ");
+		return { ...base, status: "in-sync", reason: `partial floor, not enforceable here: ${ids}` };
+	}
 	return { ...base, status: "differs", reason: `not enforced: ${differing.join(", ")}` };
 }

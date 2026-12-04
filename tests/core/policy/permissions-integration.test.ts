@@ -136,6 +136,8 @@ describe("permission renderers wired into policy diff / apply", () => {
 		await expect(fs.stat(claudeSettings())).rejects.toThrow();
 		await expect(fs.stat(piFloor())).rejects.toThrow();
 		expect(await fs.readFile(openCodeConfig(), "utf8")).toBe("{ not json");
+		await expect(fs.stat(path.join(getClaudeDir(), "CLAUDE.md"))).rejects.toThrow();
+		await expect(fs.stat(path.join(getCodexConfigDir(), "AGENTS.md"))).rejects.toThrow();
 		const items = await floorItems();
 		expect(items.find((i) => i.harness === "opencode")?.status).toBe("differs");
 	});
@@ -170,5 +172,16 @@ describe("permission renderers wired into policy diff / apply", () => {
 		expect(text).toContain("Bash(git status:*)");
 		expect(text).toContain("Bash(ls:*)");
 		expect(text).toContain("rm-root");
+	});
+
+	it("names floor kinds a harness cannot enforce in the floor-enforced reason", async () => {
+		const prov = "provenance:\n      source: import:test\n      addedAt: 2026-01-01T00:00:00Z";
+		await fs.writeFile(
+			path.join(fx.repoDir, "policy", "permissions.yaml"),
+			`posture: no-prompts\nallow: []\ndenyFloor:\n  - id: ssh\n    kind: ssh-destructive\n    pattern: ssh zfs destroy\n    ${prov}\n`,
+		);
+		await runCli("apply", "--repo", fx.repoDir);
+		const codex = (await floorItems()).find((i) => i.harness === "codex");
+		expect(codex?.reason).toContain("partial floor");
 	});
 });
