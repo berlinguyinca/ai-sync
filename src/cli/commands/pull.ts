@@ -68,6 +68,21 @@ export function registerPullCommand(program: Command): void {
 			}) => {
 				try {
 					const result = await handlePull({ ...opts, noProvision: !opts.provision });
+					if (result.conflict) {
+						console.error(
+							pc.red(
+								`Pull stopped: ${result.conflict.files.length} file(s) conflict with the remote. Nothing was applied locally.`,
+							),
+						);
+						for (const file of result.conflict.files) console.error(pc.red(`  ${file}`));
+						console.error(
+							pc.red(
+								"Resolve the conflict in the sync repo (or push your changes), then pull again.",
+							),
+						);
+						process.exitCode = 1;
+						return;
+					}
 					if (result.errors) {
 						for (const [envId, message] of Object.entries(result.errors)) {
 							console.error(pc.red(`  ${envId}: ${message}`));
