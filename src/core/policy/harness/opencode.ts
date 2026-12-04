@@ -50,7 +50,8 @@ export function toOpenCodeBashDeny(rule: FloorRule): string[] {
 function permissionBlock(p: Policy): PlainObject {
 	const bash: Record<string, string> = { "*": ALLOW };
 	for (const g of p.permissions.denyFloor.flatMap(toOpenCodeBashDeny)) bash[g] = DENY;
-	return { edit: ALLOW, webfetch: ALLOW, bash };
+	// Top-level `*` first: any permission key without an explicit entry would otherwise default to ask.
+	return { "*": ALLOW, edit: ALLOW, webfetch: ALLOW, bash };
 }
 
 /**

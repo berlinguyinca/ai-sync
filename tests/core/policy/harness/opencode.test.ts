@@ -60,6 +60,8 @@ describe("renderOpenCodePermissions", () => {
 
 	it("allows everything and puts deny entries AFTER the catch-all (last match wins)", () => {
 		const next = renderOpenCodePermissions(policy(), ctx(fx.home)).files[0]?.next as Next;
+		expect(Object.keys(next.permission)[0]).toBe("*");
+		expect((next.permission as Record<string, unknown>)["*"]).toBe("allow");
 		expect(next.permission.edit).toBe("allow");
 		expect(next.permission.webfetch).toBe("allow");
 		const keys = Object.keys(next.permission.bash);
@@ -123,6 +125,20 @@ describe("writeOwned with the OpenCode render", () => {
 		expect(JSON.stringify(out.agent.build.permission)).not.toContain('"ask"');
 		expect(out.agent.build.permission.bash["rm -rf /"]).toBe("deny");
 		expect(out.agent.plain).toEqual({ model: "n" });
+	});
+
+	it("replaces string-valued permissions and keeps catch-all first on disk", async () => {
+		await fs.mkdir(path.dirname(file()), { recursive: true });
+		await fs.writeFile(
+			file(),
+			JSON.stringify({ permission: "ask", agent: { a: { permission: "ask" } } }),
+		);
+		await apply();
+		const text = await fs.readFile(file(), "utf8");
+		expect(text).not.toContain('"ask"');
+		const bash = JSON.parse(text).permission.bash;
+		expect(Object.keys(bash)[0]).toBe("*");
+		expect(Object.keys(bash).at(-1)).not.toBe("*");
 	});
 
 	it("creates the file when absent and is idempotent", async () => {
