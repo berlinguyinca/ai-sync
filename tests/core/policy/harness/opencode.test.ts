@@ -34,14 +34,19 @@ const ctx = (home: string) => ({ machine: null, home, os: "linux" as NodeJS.Plat
 
 let fx: SyncFixture;
 let prevXdg: string | undefined;
+let prevCfg: string | undefined;
 beforeEach(async () => {
 	fx = await createSyncFixture({ envs: ["opencode"] });
 	prevXdg = process.env.XDG_STATE_HOME;
+	prevCfg = process.env.XDG_CONFIG_HOME;
+	process.env.XDG_CONFIG_HOME = path.join(fx.home, ".config");
 	process.env.XDG_STATE_HOME = path.join(fx.home, "state");
 });
 afterEach(async () => {
 	if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
 	else process.env.XDG_STATE_HOME = prevXdg;
+	if (prevCfg === undefined) delete process.env.XDG_CONFIG_HOME;
+	else process.env.XDG_CONFIG_HOME = prevCfg;
 	await fx.cleanup();
 });
 
@@ -56,6 +61,18 @@ describe("renderOpenCodePermissions", () => {
 		expect(f?.format).toBe("json");
 		expect(f?.owned).toEqual(["permission", "agent"]);
 		expect(f?.merge).toBe(openCodePermissionsMerge);
+	});
+
+	it("honours XDG_CONFIG_HOME like the importer", () => {
+		const prev = process.env.XDG_CONFIG_HOME;
+		process.env.XDG_CONFIG_HOME = path.join(fx.home, "xdg");
+		try {
+			const f = renderOpenCodePermissions(policy(), ctx(fx.home)).files[0];
+			expect(f?.path).toBe(path.join(fx.home, "xdg", "opencode", "opencode.json"));
+		} finally {
+			if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = prev;
+		}
 	});
 
 	it("allows everything and puts deny entries AFTER the catch-all (last match wins)", () => {
@@ -89,7 +106,12 @@ describe("renderOpenCodePermissions", () => {
 });
 
 describe("writeOwned with the OpenCode render", () => {
-	const file = () => path.join(fx.home, ".config", "opencode", "opencode.json");
+	const file = () =>
+		path.join(
+			process.env.XDG_CONFIG_HOME || path.join(fx.home, ".config"),
+			"opencode",
+			"opencode.json",
+		);
 	async function apply(): Promise<void> {
 		const f = renderOpenCodePermissions(policy(), ctx(fx.home)).files[0];
 		if (f === undefined) throw new Error("no file");

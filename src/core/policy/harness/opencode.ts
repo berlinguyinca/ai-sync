@@ -83,7 +83,11 @@ export function renderOpenCodePermissions(p: Policy, ctx: RenderCtx): HarnessRen
 	return {
 		files: [
 			{
-				path: path.join(ctx.home, ".config", "opencode", "opencode.json"),
+				path: path.join(
+					process.env.XDG_CONFIG_HOME || path.join(ctx.home, ".config"),
+					"opencode",
+					"opencode.json",
+				),
 				format: "json",
 				// `agent` is owned at top level only so the validator allows the nested
 				// `agent.*.permission` rewrite; the merge touches nothing else under it.
