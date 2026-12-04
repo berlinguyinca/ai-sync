@@ -1,11 +1,13 @@
 import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
+import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { loadSyncConfig } from "../../core/sync-config.js";
 import type { SyncPullResult } from "../../core/sync-engine.js";
 import { syncPull } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
 import { printFileChanges, printSkippedLinks } from "../format.js";
+import { reportLockBusy } from "../lock-busy.js";
 import { printVerifyResult, verifyEnvironments } from "./verify.js";
 
 /**
@@ -19,6 +21,8 @@ export interface PullOptions {
 	verbose?: boolean;
 	force?: boolean;
 	noProvision?: boolean;
+	/** How long to wait for the sync lock before giving up (default 30s). */
+	lockTimeoutMs?: number;
 }
 
 /**
@@ -27,16 +31,34 @@ export interface PullOptions {
  */
 export async function handlePull(options: PullOptions): Promise<SyncPullResult> {
 	const environments = getEnabledEnvironmentInstances();
-	return syncPull({
-		claudeDir: options.claudeDir ?? getClaudeDir(),
-		syncRepoDir: options.repoPath ?? getSyncRepoDir(),
-		environments,
-		dryRun: options.dryRun,
-		filterEnv: options.env,
-		verbose: options.verbose,
-		force: options.force,
-		noProvision: options.noProvision,
-	});
+	const syncRepoDir = options.repoPath ?? getSyncRepoDir();
+	try {
+		return await withSyncLock(
+			syncRepoDir,
+			() =>
+				syncPull({
+					claudeDir: options.claudeDir ?? getClaudeDir(),
+					syncRepoDir,
+					environments,
+					dryRun: options.dryRun,
+					filterEnv: options.env,
+					verbose: options.verbose,
+					force: options.force,
+					noProvision: options.noProvision,
+				}),
+			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
+		);
+	} catch (error) {
+		if (!(error instanceof LockBusyError)) throw error;
+		reportLockBusy(error, "pull");
+		return {
+			backupDir: "",
+			filesApplied: 0,
+			message: error.message,
+			fileChanges: [],
+			lockBusy: true,
+		};
+	}
 }
 
 /**
@@ -68,6 +90,7 @@ export function registerPullCommand(program: Command): void {
 			}) => {
 				try {
 					const result = await handlePull({ ...opts, noProvision: !opts.provision });
+					if (result.lockBusy) return;
 					if (result.conflict) {
 						console.error(
 							pc.red(
