@@ -21,24 +21,19 @@ const OWN_FLOOR_HOOK = /^ai-sync\s+hook\s+deny-floor\b/;
 
 /**
  * Floor kind -> Claude deny patterns. Entries without `:*` match exactly; `:*` is a
- * prefix match; `*` is a glob. These are a first line only: the PreToolUse hook runs
+ * prefix match; `*` is a glob (so no `/*` entries: they would also deny `rm -rf /tmp/x`).
+ * Rules are kind-templated: a rule's own `pattern` text is documentation only. These are a first line only: the PreToolUse hook runs
  * the full matcher (wrappers, subshells, ssh) that deny patterns cannot express.
  */
 const DENY_BY_KIND: Record<FloorRule["kind"], string[]> = {
 	"rm-root": [
 		"rm -rf /",
-		"rm -rf /*",
 		"rm -fr /",
-		"rm -fr /*",
 		"rm -rf ~",
 		"rm -rf ~/",
-		"rm -rf ~/*",
 		"rm -fr ~",
-		"rm -fr ~/*",
 		"rm -rf $HOME",
-		"rm -rf $HOME/*",
 		"rm -fr $HOME",
-		"rm -fr $HOME/*",
 	].map((c) => `Bash(${c})`),
 	"force-push-main": ["main", "master"].flatMap((b) => [
 		`Bash(git push --force origin ${b}:*)`,

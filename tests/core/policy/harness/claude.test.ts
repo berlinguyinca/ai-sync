@@ -67,6 +67,14 @@ describe("renderClaudePermissions", () => {
 		expect(JSON.stringify(next.hooks.PreToolUse)).toContain("ai-sync hook deny-floor");
 	});
 
+	it("does not deny ordinary recursive deletes and drops floor-overlapping allows", () => {
+		const next = renderClaudePermissions(policy(), ctx(fx.home)).files[0]?.next as {
+			permissions: { allow: string[]; deny: string[] };
+		};
+		expect(next.permissions.deny.some((d) => d.includes("/*"))).toBe(false);
+		expect(next.permissions.allow).not.toContain("Bash(rm -rf /)");
+	});
+
 	it("maps every floor kind to at least one deny pattern", () => {
 		for (const rule of FLOOR) {
 			const out = toClaudeDeny(rule);
