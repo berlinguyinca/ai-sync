@@ -204,4 +204,15 @@ describe("importPermissions", () => {
 		expect(await fs.readFile(file, "utf8")).toBe(before);
 		expect((await fs.stat(file)).mtimeMs).toBe(mtime);
 	});
+
+	it("an OpenCode blanket deny drops every Bash allow", async () => {
+		await opencode({ bash: { "*": "deny" } });
+		await claude({ allow: ["Bash(git status:*)", "Bash(ls)"] });
+		const r = await importPermissions(fx.home);
+		expect(r.allow).toEqual([]);
+		expect(r.report.dropped.map((d) => d.reason)).toEqual([
+			"denied in opencode",
+			"denied in opencode",
+		]);
+	});
 });

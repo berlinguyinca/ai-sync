@@ -132,7 +132,8 @@ function parseCodexRules(text: string, file: string, sink: Sink, report: Report)
 		const m = RULE_RE.exec(line);
 		const toks = m === null ? null : readTokens(m[1] as string);
 		if (m === null || toks === null || toks.length === 0) {
-			// Never echo rule text (it may hold secrets); fail closed on a possible deny.
+			// Never echo rule text (it may hold secrets). A possible deny is surfaced in report.denies
+			// for operator review; it cannot be matched against allows, so it is reporting-only.
 			const where = `codex rules ${file}:${i + 1}`;
 			if (/forbidden|prompt/.test(line)) {
 				sink.denies.push({ harness: "codex", entry: `unparsed deny/prompt rule at ${where}` });
@@ -216,6 +217,7 @@ const bashCmd = (entry: string): { cmd: string; prefix: boolean } | null => {
 	const m = /^Bash\((.*)\)$/s.exec(entry);
 	if (m === null) return null;
 	const inner = m[1] as string;
+	if (inner === "*") return { cmd: "*", prefix: true };
 	return inner.endsWith(":*")
 		? { cmd: inner.slice(0, -2), prefix: true }
 		: { cmd: inner, prefix: false };
