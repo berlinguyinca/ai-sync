@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { importMcp } from "../../../src/core/policy/mcp.js";
-import { type SecretCtx, scrubArgs } from "../../../src/core/policy/mcp-scrub.js";
+import { type SecretCtx, scrubArgs, scrubCommand } from "../../../src/core/policy/mcp-scrub.js";
 
 const ctx = (): SecretCtx => ({ id: "srv", source: "s", secrets: [], placeholders: [] });
 const args = (a: string[]): string => JSON.stringify(scrubArgs(a, ctx()).args);
@@ -23,6 +23,20 @@ describe("issue #456: composite header references need every name upper-case", (
 			expect(out).not.toContain(ref("b"));
 		});
 	}
+
+	it("scrubs each inline header independently, keeping scheme and the other header", () => {
+		const bad = `curl -H "Authorization: Bearer ${ref("a")}${ref("b")}" -H "X-Api-Key: ${ref("A")}${ref("B")}"`;
+		const out = scrubCommand(bad, ctx());
+		expect(out).toContain(`-H "X-Api-Key: ${ref("A")}${ref("B")}"`);
+		expect(out).not.toContain(ref("a"));
+		expect(out).toMatch(/-H "Authorization: Bearer \$\{MCP_SRV_[A-Z_0-9]+\}"/);
+		const reversed = `curl -H "X-Api-Key: ${ref("A")}${ref("B")}" -H "Authorization: Bearer ${ref("a")}${ref("b")}"`;
+		expect(scrubCommand(reversed, ctx())).toContain(`-H "X-Api-Key: ${ref("A")}${ref("B")}"`);
+		const safe = `curl -H "Authorization: Bearer ${ref("A")}${ref("B")}" -H "X-Api-Key: ${ref("A")}${ref("B")}"`;
+		expect(scrubCommand(safe, ctx())).toBe(safe);
+		const single = `curl -H 'Authorization: Bearer ${ref("a")}${ref("b")}' -H 'X-Foo: 1'`;
+		expect(scrubCommand(single, ctx())).toContain("-H 'X-Foo: 1'");
+	});
 
 	it("keeps upper-case composites and lone references", () => {
 		expect(args(["-H", `Authorization: Bearer ${ref("A")}${ref("B")}`])).toContain(

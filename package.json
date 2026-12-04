@@ -10,6 +10,7 @@
 		"test": "vitest run --reporter=verbose",
 		"test:coverage": "vitest run --coverage",
 		"test:perf": "vitest run --config vitest.perf.config.ts",
+		"gate": "npm run lint && npm run typecheck && npm run build && npm run test:coverage && npm run test:perf",
 		"lint": "biome check .",
 		"format": "biome format . --write",
 		"typecheck": "tsc --noEmit"

@@ -52,6 +52,9 @@ const WINSWITCH_RE = new RegExp(
 );
 const HEADER_NAME_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)/g;
 const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
+// Inside an enclosing quote the value ends at that quote's closing mark; the other quote is plain text.
+const HEADER_VALUE_DQ_RE = /(?:\\.|[^"\\])*/y;
+const HEADER_VALUE_SQ_RE = /(?:\\.|[^'\\])*/y;
 // Matches start only at the beginning of a backslash run (lookbehind), so long runs stay linear.
 const JSONKV_RE =
 	/((?<!\\)\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|(?!\$\{)[^\s,}\]"'\\{[]+)/g;
@@ -319,13 +322,16 @@ function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 		const [whole = "", lead = "", name = "", ws = ""] = m;
 		const start = (m.index ?? 0) + whole.length;
 		if (start < last || !SENSITIVE.test(name)) continue;
-		HEADER_VALUE_RE.lastIndex = start;
-		const val = HEADER_VALUE_RE.exec(text)?.[0] ?? "";
+		const valueRe =
+			lead === '"' ? HEADER_VALUE_DQ_RE : lead === "'" ? HEADER_VALUE_SQ_RE : HEADER_VALUE_RE;
+		valueRe.lastIndex = start;
+		const val = valueRe.exec(text)?.[0] ?? "";
 		if (val.trim() === "") continue;
-		const body = val.replace(/^(Bearer|Basic)\s+/i, "");
+		const scheme = /^(?:Bearer|Basic)\s+/i.exec(val)?.[0] ?? "";
+		const body = val.slice(scheme.length);
 		const lone = refName(body.trim()) !== null;
 		if (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)) continue;
-		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
+		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${scheme}${placeholder(ctx, name, fb)}`;
 		last = start + val.length;
 	}
 	return out + text.slice(last);

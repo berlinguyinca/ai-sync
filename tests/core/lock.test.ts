@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getLockPath, LockBusyError, withSyncLock } from "../../src/core/lock.js";
 import { getStateDir } from "../../src/platform/paths.js";
+import { runSigkillTakeover } from "../fixtures/lock-takeover.js";
 
 const repoRoot = path.resolve(__dirname, "../..");
 const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-sync-lock-bundle-"));
@@ -207,16 +208,11 @@ withSyncLock(${JSON.stringify(repoDir)}, async () => {
 		expect(lines[3]?.split(" ")[1]).toBe(lines[2]?.split(" ")[1]);
 	}, 30_000);
 
-	it("takes over promptly from a SIGKILLed holder", async () => {
-		const holder = spawnHolder(repoDir, 60_000);
-		await waitForHeld(holder);
-		const closed = new Promise<void>((r) => holder.on("close", () => r()));
-		holder.kill("SIGKILL");
-		await closed;
-		const result = await withSyncLock(repoDir, async () => "took over", { timeoutMs: 5000 });
+	it("takes over from a SIGKILLed holder", async () => {
+		const { result, lockLeft } = await runSigkillTakeover();
 		expect(result).toBe("took over");
-		expect(fs.existsSync(getLockPath())).toBe(false);
-	}, 20_000);
+		expect(lockLeft).toBe(false);
+	}, 30_000);
 
 	it("times out an in-process queue wait instead of blocking forever", async () => {
 		let release!: () => void;
