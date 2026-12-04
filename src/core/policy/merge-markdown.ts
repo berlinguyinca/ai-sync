@@ -136,3 +136,30 @@ export function verifyMarkdown(cur: string | null, merged: string, owned: string
 		throw new WriteError("merge would change text outside owned blocks; refusing to write");
 	}
 }
+
+/** Paragraphs outside every marker block, plus every block with its id and body. */
+export interface MarkdownScan {
+	outside: string[];
+	blocks: { id: string; body: string }[];
+}
+
+/**
+ * Splits a rules file into marker blocks and the paragraphs around them. Strict: any
+ * marker problem (nested, unterminated, stray close, bad fence) throws `WriteError`.
+ */
+export function scanMarkdown(text: string, what: string): MarkdownScan {
+	const lines = splitLines(text).map((l) => l.replace(/\r$/, ""));
+	const blocks = findBlocks(lines, what, null);
+	const inBlock = new Set<number>();
+	for (const b of blocks) for (let i = b.start; i < b.end; i++) inBlock.add(i);
+	const outside = lines
+		.filter((_, i) => !inBlock.has(i))
+		.join("\n")
+		.split(/\n[ \t]*\n/)
+		.map((p) => p.replace(/^\n+|\n+$/g, ""))
+		.filter((p) => p.trim() !== "");
+	return {
+		outside,
+		blocks: blocks.map((b) => ({ id: b.id, body: lines.slice(b.start + 1, b.end - 1).join("\n") })),
+	};
+}
