@@ -7,7 +7,8 @@ Git-backed sync tool for AI tool configurations (Claude Code, OpenCode) across m
 ```bash
 npm run build          # Build with tsup → dist/
 npm test               # Run Vitest tests
-npm run test:coverage  # Tests with coverage
+npm run test:coverage  # Tests with coverage (excludes tests/perf)
+npm run test:perf      # Serial scaling/timing suite (tests/perf); required gate step after test:coverage
 npm run lint           # Biome lint
 npm run format         # Biome format
 npm run typecheck      # tsc --noEmit

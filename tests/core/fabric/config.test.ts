@@ -37,11 +37,3 @@ describe("fabric config", () => {
 		}
 	});
 });
-
-describe("issue #452: trailing-slash strip runs in linear time", () => {
-	it("parses a url with a 100k slash run in under 1s", () => {
-		const t0 = performance.now();
-		parseFabricUrl(`https://example.com/${"/".repeat(100_000)}?a`);
-		expect(performance.now() - t0).toBeLessThan(1000);
-	});
-});

@@ -332,30 +332,13 @@ describe("generic verifier", () => {
 	});
 });
 
-describe("issue #452: extractScripts runs in linear time", () => {
-	const shapes: Array<[string, string]> = [
-		["comma run", `/home/u/x${",".repeat(100_000)}!`],
-		["comma-colon-backslash run", `/home/u/x${",:\\".repeat(33_000)}!`],
-		["unclosed config-dir default", "${CLAUDE_CONFIG_DIR:-".repeat(5_000)],
-	];
-	for (const [name, command] of shapes) {
-		it(`handles a ${name} in under 1s`, () => {
-			const t0 = performance.now();
-			extractScripts(command, "/home/u", "/home/u/.claude");
-			expect(performance.now() - t0).toBeLessThan(1000);
-		});
-	}
-});
-
-describe("issue #455: extractScripts many-matches shapes stay linear", () => {
+describe("issue #455: extractScripts many-matches shapes", () => {
 	for (const [name, sep] of [
 		["space-separated", " "],
 		["semicolon-separated", ";"],
 	] as const) {
-		it(`handles 50k ${name} matches in under 1s`, () => {
-			const t0 = performance.now();
+		it(`handles 50k ${name} matches`, () => {
 			const refs = extractScripts(`${sep}/home/u/a`.repeat(50_000), "/home/u", "/home/u/.claude");
-			expect(performance.now() - t0).toBeLessThan(1000);
 			expect(refs).toHaveLength(50_000);
 		});
 	}

@@ -60,9 +60,7 @@ describe("round-6 scrub leaks", () => {
 		const args: string[] = [];
 		for (let i = 0; i < 4000; i++) args.push("--token", `v${i}`);
 		const c = ctx();
-		const start = Date.now();
 		const out = scrubArgs(args, c).args;
-		expect(Date.now() - start).toBeLessThan(2000);
 		expect(out[1]).toBe(["$", "{MCP_SRV_TOKEN}"].join(""));
 		expect(out[3]).toBe(["$", "{MCP_SRV_TOKEN_2}"].join(""));
 		expect(out[5]).toBe(["$", "{MCP_SRV_TOKEN_3}"].join(""));

@@ -199,24 +199,6 @@ describe("round-2 identity rules", () => {
 	});
 });
 
-describe("issue #452: marker and heading scans run in linear time", () => {
-	const ws = " ".repeat(100_000);
-	const shapes: Array<[string, string]> = [
-		["BEGIN marker with trailing spaces", `<!-- BEGIN a${ws}x`],
-		["BEGIN marker of spaces", `<!-- BEGIN ${ws}x`],
-		["heading with trailing spaces", `# a${ws}x`],
-		["heading of spaces", `# ${ws}x`],
-		["heading with hash runs", `# ${" #".repeat(50_000)}x`],
-	];
-	for (const [name, block] of shapes) {
-		it(`identifies a ${name} in under 1s`, () => {
-			const t0 = performance.now();
-			identify(block);
-			expect(performance.now() - t0).toBeLessThan(1000);
-		});
-	}
-});
-
 describe("issue #455: heading ids ignore closing hashes like the pre-#452 regex", () => {
 	const OLD = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
 	it("`# a #` and `# a` share an id", () => {

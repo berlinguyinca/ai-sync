@@ -237,10 +237,7 @@ export function scrubUrl(raw: string, ctx: SecretCtx): string | null {
 function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	let out = text.replace(URL_RE, (m) => scrubUrl(m, ctx) ?? placeholder(ctx, "url", "url"));
 	out = out.replace(BEARER_RE, (m, scheme: string, ws: string, tok: string) =>
-		safeRef(tok) ||
-		(refsIn(tok).length > 0 &&
-			!refsHideSecret(tok, true) &&
-			refsIn(tok).every((n) => /^[A-Z_][A-Z0-9_]*$/.test(n)))
+		safeRef(tok) || (refsIn(tok).length > 0 && !refsHideSecret(tok, true) && refsAllUpper(tok))
 			? m
 			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
 	);
@@ -308,6 +305,12 @@ function redactSensitiveOpen(text: string, ctx: SecretCtx, fb: string): string {
 	return out + text.slice(last);
 }
 
+/** True when the text has references and every one is an upper-case env name. */
+function refsAllUpper(text: string): boolean {
+	const names = refsIn(text);
+	return names.length > 0 && names.every((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
+}
+
 /** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
 function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 	let out = "";
@@ -321,7 +324,7 @@ function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 		if (val.trim() === "") continue;
 		const body = val.replace(/^(Bearer|Basic)\s+/i, "");
 		const lone = refName(body.trim()) !== null;
-		if (lone ? safeRef(body) : refsIn(body).length > 0 && !refsHideSecret(body, true)) continue;
+		if (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)) continue;
 		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
 		last = start + val.length;
 	}
@@ -379,7 +382,8 @@ function scrubHeaderValue(value: string, ctx: SecretCtx, fb: string): string {
 	if (body === "" || (strict ? safeRef(body) : refName(body) !== null)) return value;
 	if (strict && refName(body) !== null) return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;
 	if (refsIn(body).length > 0) {
-		return refsHideSecret(body, strict) ? `${name}: ${scheme}${placeholder(ctx, name, fb)}` : value;
+		const hide = refsHideSecret(body, strict) || (strict && !refsAllUpper(body));
+		return hide ? `${name}: ${scheme}${placeholder(ctx, name, fb)}` : value;
 	}
 	if (SENSITIVE.test(name) || scheme !== "" || secretLike(body)) {
 		return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;

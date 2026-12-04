@@ -9,6 +9,7 @@
 		"build": "tsup",
 		"test": "vitest run --reporter=verbose",
 		"test:coverage": "vitest run --coverage",
+		"test:perf": "vitest run --config vitest.perf.config.ts",
 		"lint": "biome check .",
 		"format": "biome format . --write",
 		"typecheck": "tsc --noEmit"

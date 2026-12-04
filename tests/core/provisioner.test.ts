@@ -703,24 +703,3 @@ describe("writeManifest", () => {
 		expect(stat.isDirectory()).toBe(true);
 	});
 });
-
-describe("issue #452: extractToolReferences runs in linear time", () => {
-	const shapes: Array<[string, string]> = [
-		["newline run", "\n".repeat(100_000)],
-		["newline-space run", "\n ".repeat(50_000)],
-	];
-	for (const [name, text] of shapes) {
-		it(`scans a hook with a ${name} in under 1s`, async () => {
-			const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ai-sync-452-"));
-			try {
-				await fs.mkdir(path.join(dir, "hooks"));
-				await fs.writeFile(path.join(dir, "hooks", "h.sh"), text);
-				const t0 = performance.now();
-				await extractToolReferences(dir);
-				expect(performance.now() - t0).toBeLessThan(1000);
-			} finally {
-				await fs.rm(dir, { recursive: true, force: true });
-			}
-		});
-	}
-});

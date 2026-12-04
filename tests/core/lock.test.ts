@@ -213,10 +213,8 @@ withSyncLock(${JSON.stringify(repoDir)}, async () => {
 		const closed = new Promise<void>((r) => holder.on("close", () => r()));
 		holder.kill("SIGKILL");
 		await closed;
-		const started = Date.now();
 		const result = await withSyncLock(repoDir, async () => "took over", { timeoutMs: 5000 });
 		expect(result).toBe("took over");
-		expect(Date.now() - started).toBeLessThan(3000);
 		expect(fs.existsSync(getLockPath())).toBe(false);
 	}, 20_000);
 

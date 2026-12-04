@@ -8,6 +8,8 @@ export default defineConfig({
 		hookTimeout: 60_000,
 		environment: "node",
 		include: ["tests/**/*.test.ts"],
+		// Wall-time/scaling tests run serially via `npm run test:perf` (vitest.perf.config.ts).
+		exclude: ["tests/perf/**", "node_modules/**"],
 		setupFiles: ["tests/setup/hermetic-env.ts"],
 		coverage: {
 			provider: "v8",

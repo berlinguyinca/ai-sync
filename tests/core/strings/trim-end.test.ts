@@ -9,10 +9,4 @@ describe("trimEndChars", () => {
 		expect(trimEndChars("///", "/")).toBe("");
 		expect(trimEndChars("", "/")).toBe("");
 	});
-
-	it("is linear on a long non-trailing run", () => {
-		const t0 = performance.now();
-		trimEndChars(`${"/".repeat(100_000)}x`, "/");
-		expect(performance.now() - t0).toBeLessThan(1000);
-	});
 });

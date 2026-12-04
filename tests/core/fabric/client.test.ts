@@ -59,9 +59,7 @@ describe("fabric client", () => {
 		server = await startServer(() => {
 			// never respond
 		});
-		const started = Date.now();
 		await expect(fetchFabricHosts(server.url, {})).rejects.toMatchObject({ kind: "timeout" });
-		expect(Date.now() - started).toBeLessThan(8000);
 	}, 15_000);
 
 	it("surfaces 401 without leaking the token", async () => {
