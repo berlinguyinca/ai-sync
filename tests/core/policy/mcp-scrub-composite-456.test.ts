@@ -125,3 +125,53 @@ describe("issue #456 round 3: quote-glued tails and =-joined headers never leak"
 		expect(out).toMatch(/^curl --header=Authorization:\$\{MCP_SRV_[A-Z_0-9]+\} url$/);
 	});
 });
+
+describe("issue #456 round 4: escaped JSON in a command and quoted =-values", () => {
+	const q = '\\"';
+	const payload = (token: string): string =>
+		`{${q}Authorization${q}:${q}Bearer ${token}${q},${q}model${q}:${q}x${q}}`;
+	const cmdOf = (token: string): string => `echo ${payload(token)} | curl -d @-`;
+
+	it("keeps an upper-case reference and the later keys in escaped JSON", () => {
+		const cmd = cmdOf(ref("TOKEN"));
+		expect(scrubCommand(cmd, ctx())).toBe(cmd);
+	});
+
+	it("scrubArgs keeps an upper-case reference in escaped JSON", () => {
+		expect(scrubArgs([cmdOf(ref("TOKEN"))], ctx()).args[0]).toBe(cmdOf(ref("TOKEN")));
+	});
+
+	it("hides a secret token in escaped JSON and keeps the model key", () => {
+		for (const token of ["hunter2xyz", ref("tok")]) {
+			for (const out of [
+				scrubCommand(cmdOf(token), ctx()),
+				scrubArgs([cmdOf(token)], ctx()).args[0] ?? "",
+			]) {
+				expect(out).not.toContain("hunter2xyz");
+				expect(out).not.toContain(ref("tok"));
+				expect(out).toContain("model");
+			}
+		}
+	});
+
+	it("never leaks inside a -d payload (fail closed)", () => {
+		for (const t of ["hunter2xyz", ref("tok")]) {
+			const out = scrubCommand(`curl -d "${payload(t)}"`, ctx());
+			expect(out).not.toContain("hunter2xyz");
+			expect(out).not.toContain(ref("tok"));
+		}
+	});
+
+	const eq: Array<[string, string]> = [
+		["--header= dq", 'curl --header=X-Api-Key:"hunter2xyz" url'],
+		["-H= sq", "curl -H=Authorization:'hunter2xyz' url"],
+		["--header= dq with space", 'curl --header=Authorization:"Bearer hunter2xyz" url'],
+	];
+	for (const [name, cmd] of eq) {
+		it(`hides a quoted =-value: ${name}`, () => {
+			expect(scrubCommand(cmd, ctx())).not.toContain("hunter2xyz");
+			expect(args([cmd])).not.toContain("hunter2xyz");
+			expect(scrubCommand(cmd, ctx())).toMatch(/ url$/);
+		});
+	}
+});

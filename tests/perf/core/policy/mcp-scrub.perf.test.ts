@@ -122,6 +122,12 @@ describe("issue #456 round 3: stays linear on escaped-quote and =-joined header 
 		],
 		["repeated --header=Authorization:", (n) => "--header=Authorization:".repeat(n / 22)],
 		["repeated -H=Authorization: with values", (n) => "-H=Authorization:x ".repeat(n / 19)],
+		[
+			"long escaped-JSON payload with Bearer",
+			(n) =>
+				`echo ${'{\\"Authorization\\":\\"Bearer a\\",\\"k\\":\\"v\\"},'.repeat(n / 40)} | curl`,
+		],
+		["quoted =-value runs", (n) => `--header=X-Api-Key:${'"a b"'.repeat(n / 5)} url`],
 		["glued quote tails", (n) => `-H "X-Api-Key: ${ref("A")}${'"a'.repeat(n / 2)}" url`],
 		[
 			"shell-escaped single quote tails",

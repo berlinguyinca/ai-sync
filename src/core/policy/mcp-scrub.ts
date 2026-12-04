@@ -36,8 +36,9 @@ const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
 const URL_RE = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
-// The token swallows backslash-escaped quotes so a secret containing one is not cut short.
-const BEARER_RE = /\b(Bearer|Basic)(\s+)((?:\\['"]|[^\s'"])+)/gi;
+// The token stops before a backslash: in escaped JSON `\\"` closes it. Header values glued to a
+// leftover tail are handled by headerValue.
+const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"\\]+)/gi;
 const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|\$?'(?:[^'\\]|\\.)*'`;
 const ASSIGN_RE = new RegExp(
 	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)(['"]?)=(${QUOTED}|[^\s'"]+)`,
@@ -57,7 +58,7 @@ const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
 const HEADER_VALUE_DQ_RE = /(?:\\.|[^"\\])*/y;
 const HEADER_VALUE_SQ_RE = /(?:\\.|[^'\\])*/y;
 // After `--header=` / `-H=` there is no quote: the value ends at whitespace.
-const HEADER_VALUE_EQ_RE = /(?:\\.|[^\s'"\\])*/y;
+const HEADER_VALUE_EQ_RE = /(?:\\.|[^\s'"\\]|"(?:[^"\\]|\\.)*"|'[^']*')*/y;
 // Matches start only at the beginning of a backslash run (lookbehind), so long runs stay linear.
 const JSONKV_RE =
 	/((?<!\\)\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|(?!\$\{)[^\s,}\]"'\\{[]+)/g;
@@ -252,6 +253,10 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 		if (!SENSITIVE.test(key) || safeRef(val) || val === "") return m;
 		const open = /^\\*"/.exec(val)?.[0] ?? "";
 		const close = open === "" ? "" : (/(?<!\\)\\*"$/.exec(val)?.[0] ?? "");
+		const inner = val
+			.slice(open.length, val.length - close.length)
+			.replace(/^(?:Bearer|Basic)\s+/i, "");
+		if (open !== "" && safeRef(inner)) return m;
 		if (open !== "" && val.length <= open.length + close.length) return m;
 		return `${head}${open}${placeholder(ctx, key, fb)}${close}`;
 	});
