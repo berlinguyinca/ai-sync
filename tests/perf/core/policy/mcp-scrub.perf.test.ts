@@ -128,6 +128,13 @@ describe("issue #456 round 3: stays linear on escaped-quote and =-joined header 
 				`echo ${'{\\"Authorization\\":\\"Bearer a\\",\\"k\\":\\"v\\"},'.repeat(n / 40)} | curl`,
 		],
 		["quoted =-value runs", (n) => `--header=X-Api-Key:${'"a b"'.repeat(n / 5)} url`],
+		["bearer with \\/ runs", (n) => `echo Bearer a${"\\/".repeat(n / 2)} | curl`],
+		["bearer with \\\\ runs", (n) => `echo Basic a${"\\".repeat(n)} | curl`],
+		["bearer with \\\\ runs then quote", (n) => `echo Basic a${"\\".repeat(n)}" | curl`],
+		[
+			"many quote-joined headers",
+			(n) => `curl ${`-H 'Authorization: Bearer '"$T" `.repeat(n / 30)}url`,
+		],
 		["glued quote tails", (n) => `-H "X-Api-Key: ${ref("A")}${'"a'.repeat(n / 2)}" url`],
 		[
 			"shell-escaped single quote tails",

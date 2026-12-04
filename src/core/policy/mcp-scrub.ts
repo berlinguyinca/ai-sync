@@ -36,9 +36,10 @@ const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
 const URL_RE = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
-// The token stops before a backslash: in escaped JSON `\\"` closes it. Header values glued to a
-// leftover tail are handled by headerValue.
-const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"\\]+)/gi;
+// The token stops only before a backslash that starts an escaped quote (in escaped JSON `\\"`
+// closes it); any other backslash is part of the token. The alternatives start with disjoint
+// characters, so the loop cannot backtrack.
+const BEARER_RE = /\b(Bearer|Basic)(\s+)((?:[^\s'"\\]|\\[^'"])+)/gi;
 const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|\$?'(?:[^'\\]|\\.)*'`;
 const ASSIGN_RE = new RegExp(
 	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)(['"]?)=(${QUOTED}|[^\s'"]+)`,
@@ -322,13 +323,34 @@ function refsAllUpper(text: string): boolean {
 	return names.length > 0 && names.every((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
 }
 
+/** End of the shell word starting at `i`: stops at whitespace outside quotes and `\\x` escapes. */
+function skipWord(text: string, from: number): number {
+	let i = from;
+	while (i < text.length) {
+		const c = text[i] ?? "";
+		if (/\s/.test(c)) break;
+		if (c === "\\") {
+			i += 2;
+			continue;
+		}
+		if (c === '"' || c === "'") {
+			let j = i + 1;
+			while (j < text.length && text[j] !== c) j += c === '"' && text[j] === "\\" ? 2 : 1;
+			// An unterminated quote is the stray closer of the original value: just step over it.
+			i = j < text.length ? j + 1 : i + 1;
+			continue;
+		}
+		i++;
+	}
+	return Math.min(i, text.length);
+}
+
 /**
  * The value of a header starting at `start`, to the closing mark of its enclosing quote. A closing
- * quote glued to more text (`"…"tail"`, `'…'\\''tail'`) is not the real end: fail closed and keep
- * consuming so the tail cannot leak.
+ * quote glued to more text (`"…"tail"`, `'…'\\''tail'`, `'…'"$TOKEN"`) is not the real end: fail
+ * closed and take the rest of that shell word, so the tail cannot leak but later arguments stay.
  */
 function headerValue(text: string, start: number, lead: string): { val: string; glued: boolean } {
-	const quoted = lead === '"' || lead === "'";
 	const re =
 		lead === '"'
 			? HEADER_VALUE_DQ_RE
@@ -337,16 +359,15 @@ function headerValue(text: string, start: number, lead: string): { val: string; 
 				: lead === "="
 					? HEADER_VALUE_EQ_RE
 					: HEADER_VALUE_RE;
-	let end = start;
-	let glued = false;
-	for (;;) {
-		re.lastIndex = end;
-		end += re.exec(text)?.[0].length ?? 0;
-		const next = text[end + 1];
-		if (!quoted || text[end] !== lead || next === undefined || /[\s,;)\]}&|]/.test(next)) break;
-		end++;
-		glued = true;
-	}
+	re.lastIndex = start;
+	let end = start + (re.exec(text)?.[0].length ?? 0);
+	const next = text[end + 1];
+	const glued =
+		(lead === '"' || lead === "'") &&
+		text[end] === lead &&
+		next !== undefined &&
+		!/[\s,;)\]}&|]/.test(next);
+	if (glued) end = skipWord(text, end + 1);
 	return { val: text.slice(start, end), glued };
 }
 
@@ -365,7 +386,7 @@ function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 		const lone = refName(body.trim()) !== null;
 		if (!glued && (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)))
 			continue;
-		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${scheme}${placeholder(ctx, name, fb)}`;
+		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${scheme}${placeholder(ctx, name, fb)}${glued ? lead : ""}`;
 		last = start + val.length;
 	}
 	return out + text.slice(last);

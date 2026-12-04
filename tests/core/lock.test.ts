@@ -2,26 +2,22 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getLockPath, LockBusyError, withSyncLock } from "../../src/core/lock.js";
 import { getStateDir } from "../../src/platform/paths.js";
-import { runSigkillTakeover } from "../fixtures/lock-takeover.js";
+import {
+	buildLockBundle,
+	runSigkillTakeover,
+	spawnHolder,
+	waitForHeld,
+} from "../fixtures/lock-takeover.js";
 
-const repoRoot = path.resolve(__dirname, "../..");
 const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-sync-lock-bundle-"));
 const lockBundle = path.join(bundleDir, "lock.cjs");
 
 // Child processes cannot import TypeScript directly, so bundle the real module once.
 beforeAll(async () => {
-	await build({
-		entryPoints: [path.join(repoRoot, "src/core/lock.ts")],
-		bundle: true,
-		platform: "node",
-		format: "cjs",
-		outfile: lockBundle,
-		logLevel: "error",
-	});
+	await buildLockBundle(lockBundle);
 });
 
 afterAll(() => {
@@ -43,30 +39,6 @@ function runChild(script: string, env: NodeJS.ProcessEnv): Promise<{ code: numbe
 		});
 		child.on("error", reject);
 		child.on("close", (code) => resolve({ code: code ?? -1, out }));
-	});
-}
-
-function spawnHolder(repoDir: string, holdMs: number): ReturnType<typeof spawn> {
-	return spawn(
-		process.execPath,
-		[
-			"-e",
-			`const { withSyncLock } = require(${JSON.stringify(lockBundle)});
-withSyncLock(${JSON.stringify(repoDir)}, async () => {
-  console.log("held");
-  await new Promise((r) => setTimeout(r, ${holdMs}));
-});`,
-		],
-		{ env: { ...process.env }, stdio: ["ignore", "pipe", "inherit"] },
-	);
-}
-
-function waitForHeld(holder: ReturnType<typeof spawn>): Promise<void> {
-	return new Promise<void>((resolve, reject) => {
-		holder.stdout?.on("data", (d) => {
-			if (String(d).includes("held")) resolve();
-		});
-		holder.on("close", () => reject(new Error("holder exited early")));
 	});
 }
 
@@ -173,7 +145,7 @@ describe("withSyncLock", () => {
 	});
 
 	it("throws LockBusyError carrying the holder pid on timeout", async () => {
-		const holder = spawnHolder(repoDir, 8000);
+		const holder = spawnHolder(lockBundle, repoDir, 8000);
 		try {
 			await waitForHeld(holder);
 			const err = await withSyncLock(repoDir, async () => "never", { timeoutMs: 300 }).catch(
@@ -262,7 +234,7 @@ fs.utimesSync(lockPath, t, t);`);
 	}, 60_000);
 
 	it("never reaps a live holder whose pid file was replaced by a dead pid", async () => {
-		const holder = spawnHolder(repoDir, 60_000);
+		const holder = spawnHolder(lockBundle, repoDir, 60_000);
 		try {
 			await waitForHeld(holder);
 			const dead = await deadPid();
@@ -282,7 +254,7 @@ fs.utimesSync(lockPath, t, t);`);
 	}, 20_000);
 
 	it("never reaps a dead holder recorded on a foreign host", async () => {
-		const holder = spawnHolder(repoDir, 60_000);
+		const holder = spawnHolder(lockBundle, repoDir, 60_000);
 		await waitForHeld(holder);
 		const closed = new Promise<void>((r) => holder.on("close", () => r()));
 		holder.kill("SIGKILL");

@@ -175,3 +175,56 @@ describe("issue #456 round 4: escaped JSON in a command and quoted =-values", ()
 		});
 	}
 });
+
+describe("issue #456 round 5: backslashes inside tokens and shell-word quote joins", () => {
+	const q = '\\"';
+	const leaks: Array<[string, string]> = [
+		["basic with \\/ in JSON", `echo '{"Authorization":"Basic dXNl\\/cGFzcw=="}' | curl url`],
+		[
+			"basic with \\/ in escaped JSON",
+			`echo {${q}Authorization${q}:${q}Basic dXNl\\/cGFzcw==${q}} | curl`,
+		],
+		["bare bearer with backslash", "echo Bearer hunter2xyz\\tail1234 | curl"],
+		["bare basic with backslash", "echo Basic YWJj\\hunter2xyz | curl"],
+		["bearer x\\y", "curl -d x Bearer hunter2xyz\\tail1234"],
+	];
+	for (const [name, cmd] of leaks) {
+		it(`hides ${name}`, () => {
+			for (const out of [scrubCommand(cmd, ctx()), args([cmd])]) {
+				for (const x of ["cGFzcw==", "tail1234", "hunter2xyz", "YWJj"])
+					expect(out).not.toContain(x);
+			}
+		});
+	}
+
+	it("keeps the escaped-JSON upper-case reference unchanged", () => {
+		const cmd = `echo {${q}Authorization${q}:${q}Bearer ${ref("TOKEN")}${q},${q}model${q}:${q}x${q}} | curl`;
+		expect(scrubCommand(cmd, ctx())).toBe(cmd);
+	});
+
+	it("keeps the rest of the command after a quote-joined header value", () => {
+		const a = `curl -H 'Authorization: Bearer '"$TOKEN" https://api.x/y -d 'k'`;
+		const b = 'curl -H "Authorization: Bearer "$TOKEN url';
+		for (const [cmd, keep] of [
+			[a, ["https://api.x/y", "-d 'k'"]],
+			[b, [" url"]],
+		] as const) {
+			for (const out of [scrubCommand(cmd, ctx()), args([cmd])]) {
+				for (const k of keep) expect(out).toContain(k);
+			}
+		}
+		const out = scrubCommand(a, ctx());
+		expect(out.split("'").length % 2).toBe(1);
+	});
+
+	it("still hides quote-glued tails", () => {
+		for (const cmd of [
+			`curl -H "X-Api-Key: hunter2xyz"tailhunter2xyz" url`,
+			`curl -H 'Authorization: Bearer abc'\\''tailhunter2xyz' url`,
+		]) {
+			const out = scrubCommand(cmd, ctx());
+			expect(out).not.toContain("hunter2xyz");
+			expect(out).toMatch(/ url$/);
+		}
+	});
+});
