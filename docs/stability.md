@@ -8,6 +8,7 @@ while holding a cross-process lock at `<state dir>/sync.lock` (machine-local, ne
 - Re-entrant within one async call chain; concurrent callers in one process are serialized.
 - Default wait is 30 s. On timeout it throws `LockBusyError`; `holderPid` names the holder
   when known. CLI commands map this to exit code 75; the daemon reports the tick as `busy`.
+  `push`, `pull`, `resolve accept` and `resolve reject` hold the lock for the whole action; `status`, `verify` (without `--fix-backups`) and `resolve list|diff` stay lock-free.
 - A live holder heartbeats every 10 s. proper-lockfile takes over a lock with no heartbeat
   for 120 s.
 

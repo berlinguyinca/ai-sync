@@ -212,6 +212,8 @@ export interface SyncPushResult {
 	dryRun?: boolean;
 	/** Symlinks skipped because they resolve outside the config dir ("<env>: <path>"). */
 	skippedLinks?: string[];
+	/** True when another ai-sync process held the sync lock; nothing was run. */
+	lockBusy?: true;
 }
 
 /**
@@ -243,6 +245,8 @@ export interface SyncPullResult {
 	provisioning?: ProvisionResult;
 	/** Symlinks skipped because they resolve outside the config dir ("<env>: <path>"). */
 	skippedLinks?: string[];
+	/** True when another ai-sync process held the sync lock; nothing was run. */
+	lockBusy?: true;
 	/**
 	 * Set when the remote could not be rebased onto the local sync repo. The pull stopped
 	 * before any local config file was written; `files` are repo-relative conflicting paths.
