@@ -1,0 +1,124 @@
+version: 1
+generated_by: autospec-sweep
+config_path: .autospec/autospec.yml
+git:
+  tracked: true
+  commit_required: true
+project:
+  profile: 'full'
+  team_personality: 'auto'
+  findings:
+    stack:
+      - 'node'
+    commands:
+      test: 'vitest run --reporter=verbose'
+      e2e: 'TODO: set project E2E command'
+      deploy: 'TODO: set deploy/start command for E2E tests'
+  questions:
+    - 'Which product surfaces are most important for the first sweep?'
+steps:
+  define:
+    enabled: true
+  classify:
+    enabled: true
+  run:
+    enabled: true
+  review:
+    enabled: true
+  test:
+    enabled: true
+  clone:
+    enabled: true
+  sweep:
+    enabled: true
+sweep:
+  cadence: end_of_run
+  profile: 'full'
+  spec_sync:
+    enabled: true
+    mode: reality_check
+    update_specs_before_code: true
+    create_gap_issues: true
+  competitor_research:
+    enabled: false
+    sources: []
+  improvement_budget:
+    max_issues_per_sweep: 5
+    prefer_small_reviewable_changes: true
+continuous_improvement:
+  docs:
+    enabled: true
+    checks: [doc_drift, user_manual, api_reference, runbooks]
+  tests:
+    enabled: true
+    checks: [coverage_gaps, e2e_surface_gaps, regression_gaps]
+  code:
+    enabled: true
+    checks: [complexity, duplication, dead_code, security_footguns]
+  loop:
+    create_or_update_specs: true
+    file_issues: true
+    route_fixes_via_autospec_run: true
+documentation:
+  enabled: true
+  audiences:
+    - id: users
+      label: End users
+      path: docs/USER_MANUAL.md
+      focus: Installation, daily workflows, troubleshooting, and success criteria.
+      require_scope: true
+    - id: developers
+      label: Developers
+      path: docs/API_REFERENCE.md
+      focus: CLI, helper scripts, config schema, and extension points.
+      require_scope: true
+    - id: operators
+      label: Operators
+      path: docs/runbooks/OPERATIONS.md
+      focus: Deployment, monitoring, recovery, scheduling, and safe rollback.
+      require_scope: true
+    - id: security-reviewers
+      label: Security reviewers
+      path: docs/SECURITY.md
+      focus: Trust boundaries, secret handling, production access, and abuse cases.
+      require_scope: true
+  scopes:
+    - id: repository-overview
+      label: Repository overview
+      path: README.md
+      focus: What autospec does, which skill to use, and the supported workflow.
+      require_scope: false
+    - id: user-workflows
+      label: User workflows
+      path: docs/USER_MANUAL.md
+      focus: Invocation flows, setup, stop/resume, sweep, review, and run behavior.
+      require_scope: true
+    - id: api-reference
+      label: API and script reference
+      path: docs/API_REFERENCE.md
+      focus: Installed helper scripts, config fields, command flags, and exit codes.
+      require_scope: true
+    - id: operations-runbooks
+      label: Operations runbooks
+      path: docs/runbooks/OPERATIONS.md
+      focus: Daemon operation, concurrency, CI waiting, quota recovery, and incident response.
+      require_scope: true
+    - id: troubleshooting
+      label: Troubleshooting
+      path: docs/TROUBLESHOOTING.md
+      focus: Common failures, diagnostics, recovery commands, and escalation paths.
+      require_scope: true
+execution:
+  tests:
+    run_all_every_sweep: true
+    fail_sweep_on_test_failure: true
+  deployment:
+    deploy_if_tests_require: true
+    required_for: [e2e]
+safety:
+  production_access: 'strict_isolation'
+  secrets_policy: references_only
+  never_clone_raw_secrets: true
+compatibility:
+  legacy_skill_contracts: read_if_present
+  source_of_truth: .autospec/autospec.yml
