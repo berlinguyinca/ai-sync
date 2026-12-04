@@ -36,7 +36,8 @@ const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
 const URL_RE = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
-const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
+// The token swallows backslash-escaped quotes so a secret containing one is not cut short.
+const BEARER_RE = /\b(Bearer|Basic)(\s+)((?:\\['"]|[^\s'"])+)/gi;
 const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|\$?'(?:[^'\\]|\\.)*'`;
 const ASSIGN_RE = new RegExp(
 	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)(['"]?)=(${QUOTED}|[^\s'"]+)`,
@@ -50,11 +51,13 @@ const WINSWITCH_RE = new RegExp(
 	String.raw`(^|[\s;&|(,'"\`{])(\/[A-Za-z][A-Za-z0-9_.-]*)([:=])(${QUOTED}|[^\s'"]+)`,
 	"g",
 );
-const HEADER_NAME_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)/g;
+const HEADER_NAME_RE = /(^|[\s'"=])([A-Za-z0-9_-]+):(\s*)/g;
 const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
 // Inside an enclosing quote the value ends at that quote's closing mark; the other quote is plain text.
 const HEADER_VALUE_DQ_RE = /(?:\\.|[^"\\])*/y;
 const HEADER_VALUE_SQ_RE = /(?:\\.|[^'\\])*/y;
+// After `--header=` / `-H=` there is no quote: the value ends at whitespace.
+const HEADER_VALUE_EQ_RE = /(?:\\.|[^\s'"\\])*/y;
 // Matches start only at the beginning of a backslash run (lookbehind), so long runs stay linear.
 const JSONKV_RE =
 	/((?<!\\)\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|(?!\$\{)[^\s,}\]"'\\{[]+)/g;
@@ -314,6 +317,34 @@ function refsAllUpper(text: string): boolean {
 	return names.length > 0 && names.every((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
 }
 
+/**
+ * The value of a header starting at `start`, to the closing mark of its enclosing quote. A closing
+ * quote glued to more text (`"…"tail"`, `'…'\\''tail'`) is not the real end: fail closed and keep
+ * consuming so the tail cannot leak.
+ */
+function headerValue(text: string, start: number, lead: string): { val: string; glued: boolean } {
+	const quoted = lead === '"' || lead === "'";
+	const re =
+		lead === '"'
+			? HEADER_VALUE_DQ_RE
+			: lead === "'"
+				? HEADER_VALUE_SQ_RE
+				: lead === "="
+					? HEADER_VALUE_EQ_RE
+					: HEADER_VALUE_RE;
+	let end = start;
+	let glued = false;
+	for (;;) {
+		re.lastIndex = end;
+		end += re.exec(text)?.[0].length ?? 0;
+		const next = text[end + 1];
+		if (!quoted || text[end] !== lead || next === undefined || /[\s,;)\]}&|]/.test(next)) break;
+		end++;
+		glued = true;
+	}
+	return { val: text.slice(start, end), glued };
+}
+
 /** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
 function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 	let out = "";
@@ -322,15 +353,13 @@ function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 		const [whole = "", lead = "", name = "", ws = ""] = m;
 		const start = (m.index ?? 0) + whole.length;
 		if (start < last || !SENSITIVE.test(name)) continue;
-		const valueRe =
-			lead === '"' ? HEADER_VALUE_DQ_RE : lead === "'" ? HEADER_VALUE_SQ_RE : HEADER_VALUE_RE;
-		valueRe.lastIndex = start;
-		const val = valueRe.exec(text)?.[0] ?? "";
+		const { val, glued } = headerValue(text, start, lead);
 		if (val.trim() === "") continue;
 		const scheme = /^(?:Bearer|Basic)\s+/i.exec(val)?.[0] ?? "";
 		const body = val.slice(scheme.length);
 		const lone = refName(body.trim()) !== null;
-		if (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)) continue;
+		if (!glued && (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)))
+			continue;
 		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${scheme}${placeholder(ctx, name, fb)}`;
 		last = start + val.length;
 	}

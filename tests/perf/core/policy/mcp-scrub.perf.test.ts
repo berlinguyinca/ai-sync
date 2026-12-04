@@ -110,6 +110,37 @@ describe("issue #456: stays linear on composite header input", () => {
 	});
 });
 
+describe("issue #456 round 3: stays linear on escaped-quote and =-joined header input", () => {
+	const shapes: Array<[string, (n: number) => string]> = [
+		[
+			"escaped quote run in a bearer value",
+			(n) => `curl -H "Authorization: Bearer ${'\\"'.repeat(n / 2)}" url`,
+		],
+		[
+			"unclosed bearer with escaped quotes",
+			(n) => `x "Authorization: Bearer a${'\\"b'.repeat(n / 3)}`,
+		],
+		["repeated --header=Authorization:", (n) => "--header=Authorization:".repeat(n / 22)],
+		["repeated -H=Authorization: with values", (n) => "-H=Authorization:x ".repeat(n / 19)],
+		["glued quote tails", (n) => `-H "X-Api-Key: ${ref("A")}${'"a'.repeat(n / 2)}" url`],
+		[
+			"shell-escaped single quote tails",
+			(n) => `-H 'Authorization: Bearer a${"'\\''b".repeat(n / 5)}' url`,
+		],
+	];
+	for (const [name, text] of shapes) {
+		it(`scrubs ${name} in linear time`, () => {
+			expectLinear(
+				(n) => {
+					const t = text(n);
+					return [args([t]), cmd(t)];
+				},
+				{ n: 12_500 },
+			);
+		});
+	}
+});
+
 describe("round-6: many distinct tokens", () => {
 	it("scrubs thousands of distinct tokens in linear time", () => {
 		expectLinear(

@@ -80,3 +80,48 @@ describe("issue #456: composite header references need every name upper-case", (
 		}
 	});
 });
+
+describe("issue #456 round 3: quote-glued tails and =-joined headers never leak", () => {
+	const bs = "\\";
+	const dq = '"';
+	const secrets = ["hunter2xyz", "tailhunter2xyz", "SECRETXYZ", "abctail"];
+	const leaky: Array<[string, string]> = [
+		[
+			"-H dq escaped quote",
+			`curl -H "Authorization: Bearer hunter2xyz${bs}${dq}tailhunter2xyz" url`,
+		],
+		["bare dq escaped quote", `"Authorization: Bearer hunter2xyz${bs}${dq}tailhunter2xyz" url`],
+		[
+			"prefixed dq escaped quote",
+			`x "Authorization: Bearer hunter2xyz${bs}${dq}tailhunter2xyz" url`,
+		],
+		["-H sq escaped quote", `curl -H 'Authorization: Bearer abc${bs}'tailhunter2xyz' url`],
+		["-H sq shell-escaped quote", `curl -H 'Authorization: Bearer abc'${bs}''tailhunter2xyz' url`],
+		["non-bearer glued tail", `curl -H "X-Api-Key: hunter2xyz${dq}tailhunter2xyz${dq} url`],
+		["--header= form", "curl --header=Authorization:SECRETXYZ url"],
+		["-H= form", "curl -H=Authorization:SECRETXYZ url"],
+		["--header= bearer", `curl --header=Authorization:Bearer${bs} SECRETXYZ url`],
+	];
+	for (const [name, cmd] of leaky) {
+		it(`scrubCommand hides ${name}`, () => {
+			const out = scrubCommand(cmd, ctx());
+			for (const x of secrets) expect(out).not.toContain(x);
+		});
+		it(`scrubArgs hides ${name}`, () => {
+			const out = args([cmd]);
+			for (const x of secrets) expect(out).not.toContain(x);
+		});
+	}
+
+	it("scrubArgs hides a split -H value with an escaped quote", () => {
+		const out = args(["-H", `Authorization: Bearer hunter2xyz${bs}${dq}tailhunter2xyz`, "url"]);
+		expect(out).not.toContain("hunter2xyz");
+	});
+
+	it("keeps safe references and following arguments", () => {
+		const a = `curl -H "Authorization: Bearer ${ref("API_TOKEN")}" -H "X-Api-Key: ${ref("A")}${ref("B")}" url`;
+		expect(scrubCommand(a, ctx())).toBe(a);
+		const out = scrubCommand("curl --header=Authorization:SECRETXYZ url", ctx());
+		expect(out).toMatch(/^curl --header=Authorization:\$\{MCP_SRV_[A-Z_0-9]+\} url$/);
+	});
+});
