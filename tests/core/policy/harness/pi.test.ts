@@ -121,8 +121,14 @@ describe("renderPiDenyFloor", () => {
 	it("ignores non-bash tools and malformed input", async () => {
 		const handler = await loadHandler(await writeExtension());
 		expect(await handler({ toolName: "read", input: { command: "rm -rf ~" } })).toBeUndefined();
-		expect(await handler({ toolName: "bash", input: {} })).toBeUndefined();
-		expect(await handler({ toolName: "bash" })).toBeUndefined();
+		expect(await handler({ toolName: "bash", input: { command: "ls" } })).toBeUndefined();
+	});
+
+	it("fails closed when a bash call has no string command", async () => {
+		const handler = await loadHandler(await writeExtension());
+		expect((await handler({ toolName: "bash", input: {} }))?.block).toBe(true);
+		expect((await handler({ toolName: "bash" }))?.block).toBe(true);
+		expect((await handler({ toolName: "bash", input: { command: ["rm"] } }))?.block).toBe(true);
 	});
 
 	it("an empty floor blocks nothing", async () => {
@@ -150,6 +156,11 @@ describe("renderPiDenyFloor", () => {
 	describe("parity with matchDenyFloor", () => {
 		// One command per line; the blank-ish last entry covers whitespace-only input.
 		const corpus = `ls -la
+rm -rf />/dev/null
+rm -rf ~>/dev/null
+rm -rf /<x
+git push --force origin main>/dev/null
+git push origin +main>x
 rm -rf ~
 rm -rf /
 rm -fr $HOME
@@ -184,7 +195,9 @@ ssh host su -c 'zfs destroy tank'
 ssh host rm x
 rm -rf -- /
 echo $(rm -rf ~)
-   `.split("\n");
+   `
+			.split("\n")
+			.concat(["rm -rf ${HOME}", 'rm -rf "${HOME}"', "rm -rf ${HOME}/", "rm -rf $HOME\\"]);
 
 		it.each(corpus)("agrees on %j", async (command) => {
 			const handler = await loadHandler(await writeExtension());

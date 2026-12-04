@@ -33,8 +33,10 @@ let has = false; const endTok = () => { if (has) cur.push(tok); tok = ""; has = 
 const endSeg = () => { endTok(); if (cur.length > 0) segs.push(cur); cur = []; }; for (let i = 0; i < src.length; i++) { const c = src[i];
 if (c === "'") { has = true; const j = src.indexOf("'", i + 1); const end = j < 0 ? src.length : j; tok += src.slice(i + 1, end); i = end;
 } else if (c === '"') { has = true; i++; while (i < src.length && src[i] !== '"') {
+if (src[i] === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); tok += "$" + src.slice(i + 2, e); i = e + 1; continue; }
 if (src[i] === "\\" && i + 1 < src.length && '"\\$'.includes(src[i + 1])) i++; tok += src[i++]; }
-} else if (c === "\\" && i + 1 < src.length) { has = true; tok += src[++i]; } else if (/\s/.test(c)) endTok(); else if (";&|()".includes(c)) endSeg();
+} else if (c === "\\") { has = true; if (i + 1 < src.length) tok += src[++i]; }
+else if (c === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); has = true; tok += "$" + src.slice(i + 2, e); i = e; } else if (/\s/.test(c)) endTok(); else if (";&|()<>".includes(c)) endSeg();
 else { has = true; tok += c; } } endSeg(); return segs; }
 const WRAPPER_ARGS = { sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U"],
 doas: ["-u", "-C"], env: ["-u", "-C", "-S"], nice: ["-n"], timeout: ["-s", "-k", "--signal", "--kill-after"],
@@ -114,9 +116,14 @@ export default function (pi) {
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return undefined;
     const command = event.input && event.input.command;
-    if (typeof command !== "string") return undefined;
-    const hit = matchFloor(command, process.cwd());
-    return hit ? { block: true, reason: hit.message } : undefined;
+    // Fail closed: a bash call we cannot parse is blocked, never silently allowed.
+    if (typeof command !== "string") return { block: true, reason: "Blocked by the deny floor: bash call without a string command." };
+    try {
+      const hit = matchFloor(command, process.cwd());
+      return hit ? { block: true, reason: hit.message } : undefined;
+    } catch (err) {
+      return { block: true, reason: "Blocked by the deny floor: matcher error (" + String(err) + ")." };
+    }
   });
 }
 `;
