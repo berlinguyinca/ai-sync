@@ -22,6 +22,8 @@ export interface ScanFile {
 /** Files larger than this (UTF-8 bytes) are skipped. */
 export const MAX_SCAN_BYTES = 1024 * 1024;
 
+// Same line-break rule secretlint uses when computing line numbers.
+const LINE_BREAK = /\r\n|\r|\n|\u2028|\u2029/;
 const ALLOW_MARKER = "ai-sync:allow-secret";
 
 type CoreConfig = Parameters<typeof lintSource>[0]["options"]["config"];
@@ -35,7 +37,11 @@ function isBinary(content: string): boolean {
 }
 
 function isAllowed(line: string | undefined, ruleId: string): boolean {
-	return line?.includes(`${ALLOW_MARKER} ${ruleId}`) === true;
+	if (line === undefined) return false;
+	const at = line.indexOf(`${ALLOW_MARKER} ${ruleId}`);
+	if (at < 0) return false;
+	const next = line[at + ALLOW_MARKER.length + 1 + ruleId.length];
+	return next === undefined || /\s/.test(next);
 }
 
 async function scanOne(file: ScanFile): Promise<SecretFinding[]> {
@@ -43,7 +49,7 @@ async function scanOne(file: ScanFile): Promise<SecretFinding[]> {
 		source: { content: file.content, filePath: file.path, contentType: "text" },
 		options: { config: CONFIG, maskSecrets: true, noPhysicFilePath: true },
 	});
-	const lines = file.content.split(/\r?\n/);
+	const lines = file.content.split(LINE_BREAK);
 	const findings: SecretFinding[] = [];
 	for (const m of result.messages) {
 		const line = m.loc.start.line;
@@ -65,7 +71,12 @@ export async function scanForSecrets(files: readonly ScanFile[]): Promise<Secret
 			skipped.push(file.path);
 			continue;
 		}
-		findings.push(...(await scanOne(file)));
+		try {
+			findings.push(...(await scanOne(file)));
+		} catch {
+			// Fixed behavior: never surface library error text (it could embed content).
+			skipped.push(file.path);
+		}
 	}
 	return { findings, skipped };
 }

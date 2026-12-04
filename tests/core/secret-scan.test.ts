@@ -49,4 +49,20 @@ describe("scanForSecrets", () => {
 		]);
 		expect(other.findings).toHaveLength(1);
 	});
+
+	it("applies the marker only to the token's own line (lone CR, U+2028, id prefix)", async () => {
+		const marker = "# ai-sync:allow-secret";
+		const first = await scanForSecrets([{ path: "x.md", content: `T=${ghToken}\n` }]);
+		const id = first.findings[0]?.ruleId ?? "";
+		for (const br of ["\r", "\u2028"]) {
+			const r = await scanForSecrets([
+				{ path: "y.md", content: `a${br}b${br}T=${ghToken}\nx\n${marker} ${id}\n` },
+			]);
+			expect(r.findings).toHaveLength(1);
+		}
+		const prefixed = await scanForSecrets([
+			{ path: "z.md", content: `T=${ghToken} ${marker} ${id}-x\n` },
+		]);
+		expect(prefixed.findings).toHaveLength(1);
+	});
 });
