@@ -39,6 +39,16 @@ describe("ai-sync hook deny-floor (built CLI)", () => {
 		expect(r.stderr).toContain("rm-root");
 	});
 
+	it("still blocks when invoked with stray arguments or flags", () => {
+		for (const extra of [["extra"], ["--bogus"]]) {
+			const r = spawnSync("node", [CLI, "hook", "deny-floor", ...extra], {
+				input: bash("rm -rf /"),
+				encoding: "utf-8",
+			});
+			expect(r.status).toBe(2);
+		}
+	});
+
 	it("allows a harmless listing", () => {
 		expect(runHook(bash("ls -la")).status).toBe(0);
 	});

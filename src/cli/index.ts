@@ -102,7 +102,7 @@ if (isDirectRun) {
 	const skipUpdate = process.argv.includes("--no-update-check");
 	const isUpdateCommand = process.argv.includes("update");
 	// Hooks run on every tool call: no startup update probe (latency).
-	const isHookCommand = process.argv[2] === "hook";
+	const isHookCommand = process.argv.slice(2).find((a) => !a.startsWith("-")) === "hook";
 
 	if (!skipUpdate && !isUpdateCommand && !isHookCommand) {
 		startupUpdateCheck().then((res) => {

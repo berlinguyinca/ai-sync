@@ -69,6 +69,9 @@ export function registerHookCommand(program: Command): void {
 	const hook = program.command("hook").description("Harness hook entry points (internal)");
 	hook
 		.command("deny-floor")
+		// Commander usage errors exit 1 (non-blocking for Claude): never let stray args fail open.
+		.allowExcessArguments()
+		.allowUnknownOption()
 		.description("Claude PreToolUse hook: block deny-floor Bash commands (reads payload on stdin)")
 		.action(async () => {
 			// Claude only treats exit 2 as blocking: any failure here must also exit 2.
