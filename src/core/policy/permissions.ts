@@ -58,7 +58,13 @@ const WRAPPER_ARG_OPTS: Record<string, Set<string>> = {
 	doas: new Set(["-u", "-C"]),
 	env: new Set(["-u", "-C", "-S"]),
 	nice: new Set(["-n"]),
+	timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+	xargs: new Set(["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"]),
+	stdbuf: new Set(["-i", "-o", "-e"]),
+	ionice: new Set(["-c", "-n", "-p"]),
 };
+/** Wrappers whose first positional argument is not the wrapped command. */
+const WRAPPER_POSITIONALS: Record<string, number> = { timeout: 1 };
 const WRAPPERS = new Set([
 	"sudo",
 	"doas",
@@ -69,6 +75,12 @@ const WRAPPERS = new Set([
 	"time",
 	"exec",
 	"builtin",
+	"timeout",
+	"xargs",
+	"busybox",
+	"setsid",
+	"stdbuf",
+	"ionice",
 ]);
 
 /** Drop leading assignments, keywords and wrappers (sudo, env, command, ...). */
@@ -95,6 +107,7 @@ function stripPrefix(seg: Segment): Segment {
 			} else if (name === "env" && ASSIGNMENT_RE.test(next)) i++;
 			else break;
 		}
+		i += Math.min(WRAPPER_POSITIONALS[name] ?? 0, Math.max(0, seg.length - i));
 	}
 	return seg.slice(i);
 }
@@ -184,6 +197,7 @@ function matchForcePush(args: string[], opts: MatchOptions): boolean {
 				force = true;
 			}
 			if (a === "--all" || a === "--mirror") allRefs = true;
+			if (a === "--delete") force = true;
 		} else if (!endOpts && a.startsWith("-") && a.length > 1) {
 			if (/f/.test(a)) force = true;
 		} else positional.push(a);
@@ -194,28 +208,38 @@ function matchForcePush(args: string[], opts: MatchOptions): boolean {
 	}
 	if (!force) return false;
 	if (refspecs.some((r) => PROTECTED_BRANCHES.has(refDestination(r)))) return true;
+	if (refspecs.some((r) => /[$()]/.test(r))) return true;
+	const dsts = refspecs.map(refDestination);
+	if (dsts.some((d) => d === "HEAD" || d === "@")) {
+		const branch = currentBranch(opts.cwd);
+		return branch !== null && PROTECTED_BRANCHES.has(branch);
+	}
 	if (refspecs.length > 0) return false;
 	if (allRefs) return true;
 	const branch = currentBranch(opts.cwd);
 	return branch !== null && PROTECTED_BRANCHES.has(branch);
 }
 
-/** Does a remote command (text after the ssh host) contain `zfs destroy` or `sudo rm`? */
-function remoteDestructive(remote: string): boolean {
-	for (const raw of toSegments(remote)) {
-		for (let i = 0; i < raw.length; i++) {
-			const name = base(raw[i] as string);
-			if (name === "zfs") {
-				const sub = raw.slice(i + 1).find((t) => !t.startsWith("-"));
-				if (sub === "destroy") return true;
-			}
-			if (name === "sudo") {
-				const rest = stripPrefix(raw.slice(i));
-				if (rest.length > 0 && base(rest[0] as string) === "rm") return true;
-			}
-		}
+/** Does a remote command (text after the ssh host) run `zfs destroy` or `sudo rm`? */
+function remoteDestructive(remote: string, sudo = false, depth = 0): boolean {
+	if (depth > MAX_DEPTH) return false;
+	for (const seg of toSegments(remote)) {
+		const cmd = stripPrefix(seg);
+		if (cmd.length === 0) continue;
+		const name = base(cmd[0] as string);
+		const escalated = sudo || seg.some((t) => ["sudo", "doas"].includes(base(t)) && t !== cmd[0]);
+		if (name === "zfs" && cmd.slice(1).find((t) => !t.startsWith("-")) === "destroy") return true;
+		if (name === "rm" && escalated) return true;
+		const inner = name === "su" ? suInner(cmd.slice(1)) : innerCommand(name, cmd.slice(1));
+		if (inner !== null && remoteDestructive(inner, escalated || name === "su", depth + 1))
+			return true;
 	}
 	return false;
+}
+
+function suInner(args: string[]): string | null {
+	const c = args.indexOf("-c");
+	return c >= 0 && c + 1 < args.length ? (args[c + 1] as string) : null;
 }
 
 const SSH_WITH_ARG = new Set([
@@ -320,6 +344,21 @@ function allowCommand(entry: string): string {
 	return inner.replace(/(:\*|\s\*)$/, "");
 }
 
+const WILDCARD_PROBES = [" /", " ~", " origin main"];
+
+/** An entry overlaps the floor if it names a floor command or is a prefix wildcard covering one. */
+function overlapsFloor(entry: string, floor: FloorRule[]): boolean {
+	const cmd = allowCommand(entry);
+	if (matchDenyFloor(cmd, floor) !== null) return true;
+	const wildcard = /(:\*|\s\*)$/.test(entry.replace(/^Bash\((.*)\)$/s, "$1"));
+	const openEnded = (cmd.split(/\s+/).pop() ?? "").startsWith("-");
+	return (
+		wildcard &&
+		openEnded &&
+		WILDCARD_PROBES.some((probe) => matchDenyFloor(cmd + probe, floor) !== null)
+	);
+}
+
 /** Union allow list: trimmed, deduplicated, minus entries that would allow a floor command. */
 export function resolveAllow(p: Permissions): string[] {
 	const seen = new Set<string>();
@@ -328,7 +367,7 @@ export function resolveAllow(p: Permissions): string[] {
 		const entry = raw.trim();
 		if (entry === "" || seen.has(entry)) continue;
 		seen.add(entry);
-		if (matchDenyFloor(allowCommand(entry), p.denyFloor) === null) out.push(entry);
+		if (!overlapsFloor(entry, p.denyFloor)) out.push(entry);
 	}
 	return out;
 }

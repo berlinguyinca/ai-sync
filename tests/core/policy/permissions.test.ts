@@ -77,6 +77,16 @@ const BLOCKED: [string, string][] = [
 	["ssh host 'ls && zfs destroy -r tank'", "ssh-destructive"],
 	["ssh host sudo -u root rm x", "ssh-destructive"],
 	["echo x; ssh host /sbin/zfs destroy tank", "ssh-destructive"],
+	["ssh host 'sudo sh -c \"rm x\"'", "ssh-destructive"],
+	["ssh host sudo bash -c 'rm x'", "ssh-destructive"],
+	["ssh host 'su -c \"rm x\"'", "ssh-destructive"],
+	["ssh host 'doas rm x'", "ssh-destructive"],
+	["timeout 5 rm -rf /", "rm-root"],
+	["busybox rm -rf /", "rm-root"],
+	["xargs -n 1 rm -rf /", "rm-root"],
+	["git push --force origin $BRANCH", "force-push-main"],
+	["git push -f origin :main", "force-push-main"],
+	["git push origin --delete main", "force-push-main"],
 ];
 
 const ALLOWED: string[] = [
@@ -95,6 +105,8 @@ const ALLOWED: string[] = [
 	"git status",
 	"ssh host ls -la",
 	"ssh host sudo systemctl restart x",
+	"ssh host 'echo zfs destroy docs'",
+	"timeout 5 rm -rf build",
 	"zfs destroy tank/snap",
 	"echo 'rm -rf /'",
 	"ls # rm -rf /",
@@ -175,6 +187,16 @@ describe("matchDenyFloor with real git", () => {
 		);
 	});
 
+	it("resolves HEAD refspecs against the current branch", () => {
+		const work = path.join(dir, "work");
+		git(work, "checkout", "main");
+		expect(matchDenyFloor("git push --force origin HEAD", FLOOR, { cwd: work })?.ruleId).toBe(
+			"force-push-main",
+		);
+		git(work, "checkout", "feature/x");
+		expect(matchDenyFloor("git push --force origin HEAD", FLOOR, { cwd: work })).toBeNull();
+	});
+
 	it("does not block a bare force push outside a repository", () => {
 		expect(matchDenyFloor("git push --force", FLOOR, { cwd: os.tmpdir() })).toBeNull();
 	});
@@ -211,6 +233,13 @@ describe("resolveAllow", () => {
 			]),
 		);
 		expect(out).toEqual(["Bash(rm -rf node_modules:*)", "Bash(git push:*)"]);
+	});
+
+	it("drops prefix wildcards that cover floor commands", () => {
+		const out = resolveAllow(
+			perms(["Bash(rm -rf:*)", "Bash(git push --force:*)", "Bash(rm:*)", "Bash(git push:*)"]),
+		);
+		expect(out).toEqual(["Bash(rm:*)", "Bash(git push:*)"]);
 	});
 
 	it("keeps everything when the floor is empty", () => {
