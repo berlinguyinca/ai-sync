@@ -7,7 +7,9 @@ Git-backed sync tool for AI tool configurations (Claude Code, OpenCode) across m
 ```bash
 npm run build          # Build with tsup → dist/
 npm test               # Run Vitest tests
-npm run test:coverage  # Tests with coverage
+npm run test:coverage  # Tests with coverage (excludes tests/perf)
+npm run test:perf      # Serial scaling/timing suite (tests/perf)
+npm run gate           # REQUIRED before merge: lint, typecheck, build, test:coverage, test:perf
 npm run lint           # Biome lint
 npm run format         # Biome format
 npm run typecheck      # tsc --noEmit
@@ -57,6 +59,10 @@ to opt out.
 - Always use autospec for multi-step feature work: `/autospec-define` to brainstorm and decompose into linked GitHub issues, then `/autospec-run` for autonomous implementation with auto-merge.
 - For an existing tracked design spec, use `/autospec-split` then `/autospec-run`.
 - Single-task or bug-fix work that doesn't warrant a full spec can use `/turboplan` or `/implement` directly.
+
+## Gate
+
+The required gate is `npm run gate` (includes `test:perf`). This repo has no CI, so run it yourself before merging; nothing enforces it externally.
 
 ## Testing safety
 

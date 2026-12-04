@@ -36,7 +36,10 @@ const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 const HEADER = /^([A-Za-z0-9_-]+):\s*([\s\S]*)$/;
 const HEADER_FLAGS = new Set(["--header", "-H", "--headers"]);
 const URL_RE = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"<>`]+/g;
-const BEARER_RE = /\b(Bearer|Basic)(\s+)([^\s'"]+)/gi;
+// The token stops only before a backslash that starts an escaped quote (in escaped JSON `\\"`
+// closes it); any other backslash is part of the token. The alternatives start with disjoint
+// characters, so the loop cannot backtrack.
+const BEARER_RE = /\b(Bearer|Basic)(\s+)((?:[^\s'"\\]|\\[^'"])+)/gi;
 const QUOTED = String.raw`\\["'][\s\S]*?\\["']|"(?:[^"\\]|\\.)*"|\$?'(?:[^'\\]|\\.)*'`;
 const ASSIGN_RE = new RegExp(
 	String.raw`(^|[\s;&|(,'"\`{])((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)(['"]?)=(${QUOTED}|[^\s'"]+)`,
@@ -50,8 +53,13 @@ const WINSWITCH_RE = new RegExp(
 	String.raw`(^|[\s;&|(,'"\`{])(\/[A-Za-z][A-Za-z0-9_.-]*)([:=])(${QUOTED}|[^\s'"]+)`,
 	"g",
 );
-const HEADER_NAME_RE = /(^|[\s'"])([A-Za-z0-9_-]+):(\s*)/g;
+const HEADER_NAME_RE = /(^|[\s'"=])([A-Za-z0-9_-]+):(\s*)/g;
 const HEADER_VALUE_RE = /(?:\\.|[^'"\\]|"(?:[^"\\]|\\.)*")*/y;
+// Inside an enclosing quote the value ends at that quote's closing mark; the other quote is plain text.
+const HEADER_VALUE_DQ_RE = /(?:\\.|[^"\\])*/y;
+const HEADER_VALUE_SQ_RE = /(?:\\.|[^'\\])*/y;
+// After `--header=` / `-H=` there is no quote: the value ends at whitespace.
+const HEADER_VALUE_EQ_RE = /(?:\\.|[^\s'"\\]|"(?:[^"\\]|\\.)*"|'[^']*')*/y;
 // Matches start only at the beginning of a backslash run (lookbehind), so long runs stay linear.
 const JSONKV_RE =
 	/((?<!\\)\\*"([A-Za-z0-9_.-]+)\\*"\s*:\s*)(\\*"[^"\\]*\\*"|(?!\$\{)[^\s,}\]"'\\{[]+)/g;
@@ -237,10 +245,7 @@ export function scrubUrl(raw: string, ctx: SecretCtx): string | null {
 function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	let out = text.replace(URL_RE, (m) => scrubUrl(m, ctx) ?? placeholder(ctx, "url", "url"));
 	out = out.replace(BEARER_RE, (m, scheme: string, ws: string, tok: string) =>
-		safeRef(tok) ||
-		(refsIn(tok).length > 0 &&
-			!refsHideSecret(tok, true) &&
-			refsIn(tok).every((n) => /^[A-Z_][A-Z0-9_]*$/.test(n)))
+		safeRef(tok) || (refsIn(tok).length > 0 && !refsHideSecret(tok, true) && refsAllUpper(tok))
 			? m
 			: `${scheme}${ws}${placeholder(ctx, "bearer", fb)}`,
 	);
@@ -249,6 +254,10 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 		if (!SENSITIVE.test(key) || safeRef(val) || val === "") return m;
 		const open = /^\\*"/.exec(val)?.[0] ?? "";
 		const close = open === "" ? "" : (/(?<!\\)\\*"$/.exec(val)?.[0] ?? "");
+		const inner = val
+			.slice(open.length, val.length - close.length)
+			.replace(/^(?:Bearer|Basic)\s+/i, "");
+		if (open !== "" && safeRef(inner)) return m;
 		if (open !== "" && val.length <= open.length + close.length) return m;
 		return `${head}${open}${placeholder(ctx, key, fb)}${close}`;
 	});
@@ -308,6 +317,60 @@ function redactSensitiveOpen(text: string, ctx: SecretCtx, fb: string): string {
 	return out + text.slice(last);
 }
 
+/** True when the text has references and every one is an upper-case env name. */
+function refsAllUpper(text: string): boolean {
+	const names = refsIn(text);
+	return names.length > 0 && names.every((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
+}
+
+/** End of the shell word starting at `i`: stops at whitespace outside quotes and `\\x` escapes. */
+function skipWord(text: string, from: number): number {
+	let i = from;
+	while (i < text.length) {
+		const c = text[i] ?? "";
+		if (/\s/.test(c)) break;
+		if (c === "\\") {
+			i += 2;
+			continue;
+		}
+		if (c === '"' || c === "'") {
+			let j = i + 1;
+			while (j < text.length && text[j] !== c) j += c === '"' && text[j] === "\\" ? 2 : 1;
+			// An unterminated quote is the stray closer of the original value: just step over it.
+			i = j < text.length ? j + 1 : i + 1;
+			continue;
+		}
+		i++;
+	}
+	return Math.min(i, text.length);
+}
+
+/**
+ * The value of a header starting at `start`, to the closing mark of its enclosing quote. A closing
+ * quote glued to more text (`"…"tail"`, `'…'\\''tail'`, `'…'"$TOKEN"`) is not the real end: fail
+ * closed and take the rest of that shell word, so the tail cannot leak but later arguments stay.
+ */
+function headerValue(text: string, start: number, lead: string): { val: string; glued: boolean } {
+	const re =
+		lead === '"'
+			? HEADER_VALUE_DQ_RE
+			: lead === "'"
+				? HEADER_VALUE_SQ_RE
+				: lead === "="
+					? HEADER_VALUE_EQ_RE
+					: HEADER_VALUE_RE;
+	re.lastIndex = start;
+	let end = start + (re.exec(text)?.[0].length ?? 0);
+	const next = text[end + 1];
+	const glued =
+		(lead === '"' || lead === "'") &&
+		text[end] === lead &&
+		next !== undefined &&
+		!/[\s,;)\]}&|]/.test(next);
+	if (glued) end = skipWord(text, end + 1);
+	return { val: text.slice(start, end), glued };
+}
+
 /** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
 function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 	let out = "";
@@ -316,13 +379,14 @@ function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 		const [whole = "", lead = "", name = "", ws = ""] = m;
 		const start = (m.index ?? 0) + whole.length;
 		if (start < last || !SENSITIVE.test(name)) continue;
-		HEADER_VALUE_RE.lastIndex = start;
-		const val = HEADER_VALUE_RE.exec(text)?.[0] ?? "";
+		const { val, glued } = headerValue(text, start, lead);
 		if (val.trim() === "") continue;
-		const body = val.replace(/^(Bearer|Basic)\s+/i, "");
+		const scheme = /^(?:Bearer|Basic)\s+/i.exec(val)?.[0] ?? "";
+		const body = val.slice(scheme.length);
 		const lone = refName(body.trim()) !== null;
-		if (lone ? safeRef(body) : refsIn(body).length > 0 && !refsHideSecret(body, true)) continue;
-		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${placeholder(ctx, name, fb)}`;
+		if (!glued && (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)))
+			continue;
+		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${scheme}${placeholder(ctx, name, fb)}${glued ? lead : ""}`;
 		last = start + val.length;
 	}
 	return out + text.slice(last);
@@ -379,7 +443,8 @@ function scrubHeaderValue(value: string, ctx: SecretCtx, fb: string): string {
 	if (body === "" || (strict ? safeRef(body) : refName(body) !== null)) return value;
 	if (strict && refName(body) !== null) return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;
 	if (refsIn(body).length > 0) {
-		return refsHideSecret(body, strict) ? `${name}: ${scheme}${placeholder(ctx, name, fb)}` : value;
+		const hide = refsHideSecret(body, strict) || (strict && !refsAllUpper(body));
+		return hide ? `${name}: ${scheme}${placeholder(ctx, name, fb)}` : value;
 	}
 	if (SENSITIVE.test(name) || scheme !== "" || secretLike(body)) {
 		return `${name}: ${scheme}${placeholder(ctx, name, fb)}`;

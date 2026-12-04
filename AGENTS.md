@@ -7,7 +7,9 @@ Git-backed sync tool for AI tool configurations (Codex, OpenCode, Pi) across mac
 ```bash
 npm run build          # Build with tsup → dist/
 npm test               # Run Vitest tests
-npm run test:coverage  # Tests with coverage
+npm run test:coverage  # Tests with coverage (excludes tests/perf)
+npm run test:perf      # Serial scaling/timing suite (tests/perf)
+npm run gate           # REQUIRED before merge: lint, typecheck, build, test:coverage, test:perf
 npm run lint           # Biome lint
 npm run format         # Biome format
 npm run typecheck      # tsc --noEmit
@@ -69,6 +71,15 @@ Admin-merge `auto-implement` PRs (`gh pr merge <#> --admin --squash --delete-bra
 (c) the PR closes an `auto-implement` issue from a `feat/*` branch.
 
 TDD non-negotiable. Real services in tests (real fs in tmpdir + simple-git per existing `tests/core/sync-engine.test.ts` pattern), no DB mocks. Conventional commits. No force-push. No hook bypass.
+
+## Performance tests
+
+Wall-time and linear-scaling assertions live only in `tests/perf/**` (mirroring `src/`), never in the
+parallel suite: they are meaningless under parallel workers. `npm run test:perf` runs them serially
+in one fork (`vitest.perf.config.ts`, no coverage). The required gate is `npm run gate` (lint,
+typecheck, build, `test:coverage`, then `test:perf`). This repo has no CI, so nothing enforces the
+gate automatically: run it before every merge. Use `expectLinear` / `expectLinearAsync` from
+`tests/perf/helpers/linear-time.ts` (CPU-time growth at n vs 4n) instead of absolute `< N ms` bounds.
 
 ## Testing safety
 
