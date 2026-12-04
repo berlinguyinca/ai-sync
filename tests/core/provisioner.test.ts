@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	discoverPipTools,
 	discoverPlugins,
-	extractToolReferences,
 	formatInstallSummary,
 	generateInstallScript,
 	installTool,
