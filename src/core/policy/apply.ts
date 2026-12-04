@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import type { IngestResult } from "./ingest.js";
 import { mergeMarkdown, scanMarkdown, verifyMarkdown } from "./merge-markdown.js";
 import type { RenderedFile } from "./render-rules.js";
 import type { Policy } from "./schema.js";
@@ -12,7 +13,7 @@ export interface ForeignFile {
 }
 
 export type ApplyOutcome =
-	| { kind: "applied"; changed: string[] }
+	| { kind: "applied"; changed: string[]; ingested?: IngestResult }
 	| { kind: "foreign"; files: ForeignFile[] };
 
 export interface ApplyOptions {
@@ -20,9 +21,13 @@ export interface ApplyOptions {
 	backupRoot: string;
 	/** Non-rule files (permissions, hooks, ...); passed through to `writeOwned` incl. `merge`. */
 	extraFiles?: HarnessRender["files"];
+	/** Foreign text `planIngest` already handled (ingested, known or tombstoned): not foreign. */
+	/** Ids of deleted rules: their stale blocks are removed from the files (`writeOwned`). */
+	retire?: readonly string[];
+	absorbed?: { paragraphs: ReadonlySet<string>; blockIds: ReadonlySet<string> };
 }
 
-const key = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+export const key = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
 
 function paragraphs(text: string): string[] {
 	return text
@@ -32,14 +37,14 @@ function paragraphs(text: string): string[] {
 		.filter(Boolean);
 }
 
-function knownParagraphs(policy: Policy, rendered: readonly RenderedFile[]): Set<string> {
+export function knownParagraphs(policy: Policy, rendered: readonly RenderedFile[]): Set<string> {
 	const known = new Set<string>();
 	for (const r of policy.rules) for (const p of paragraphs(r.body)) known.add(p);
 	for (const f of rendered) for (const p of paragraphs(f.content)) known.add(p);
 	return known;
 }
 
-async function readIfExists(file: string): Promise<string | null> {
+export async function readIfExists(file: string): Promise<string | null> {
 	try {
 		return await fs.readFile(file, "utf8");
 	} catch (err) {
@@ -61,9 +66,14 @@ const ownedIds = (f: RenderedFile): string[] =>
  * Foreign = text outside markers that is not in the policy, or a marker block the policy no
  * longer renders. Rendered blocks are overwritten (`writeOwned` backs them up).
  */
-function foreignIn(current: string, file: RenderedFile, known: Set<string>): string | null {
+function foreignIn(
+	current: string,
+	file: RenderedFile,
+	known: Set<string>,
+	absorbed: ApplyOptions["absorbed"],
+): string | null {
 	const scan = scanMarkdown(current, file.relPath);
-	const ids = new Set(ownedIds(file));
+	const ids = new Set([...ownedIds(file), ...(absorbed?.blockIds ?? [])]);
 	const stray = scan.blocks.find((b) => !ids.has(b.id));
 	if (stray) return firstLineOf(stray.body) || `<!-- ai-sync:rule ${stray.id} -->`;
 	const loose = scan.outside.find((p) => !known.has(key(p)));
@@ -84,24 +94,26 @@ export async function applyPolicy(
 	opts: ApplyOptions,
 ): Promise<ApplyOutcome> {
 	const known = knownParagraphs(policy, rendered);
+	for (const p of opts.absorbed?.paragraphs ?? []) known.add(p);
 	const planned: Planned[] = [];
 	const foreign: ForeignFile[] = [];
 	for (const r of rendered) {
 		const file = path.join(opts.dirs[r.harness], r.relPath);
 		const current = await readIfExists(file);
 		planned.push({ file, rendered: r, current });
-		const first = current === null ? null : foreignIn(current, r, known);
+		const first = current === null ? null : foreignIn(current, r, known, opts.absorbed);
 		if (first !== null) foreign.push({ path: file, firstLine: first });
 	}
 	if (foreign.length > 0) return { kind: "foreign", files: foreign };
+	const ownedFor = (r: RenderedFile): string[] => [...ownedIds(r), ...(opts.retire ?? [])];
 	for (const p of planned) {
-		const ids = ownedIds(p.rendered);
+		const ids = ownedFor(p.rendered);
 		verifyMarkdown(p.current, mergeMarkdown(p.current, p.rendered.content, ids), ids);
 	}
 	const changed: string[] = [];
 	const { backupRoot } = opts;
 	for (const p of planned) {
-		const owned = ownedIds(p.rendered);
+		const owned = ownedFor(p.rendered);
 		const next = p.rendered.content;
 		if ((await writeOwned({ file: p.file, format: "markdown", owned, next, backupRoot })).changed) {
 			changed.push(p.file);

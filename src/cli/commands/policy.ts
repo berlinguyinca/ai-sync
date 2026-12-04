@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { type Command, Option } from "commander";
 import pc from "picocolors";
@@ -20,6 +21,13 @@ import {
 	type RuleFragment,
 	type RuleSource,
 } from "../../core/policy/import-rules.js";
+import {
+	type IngestPlan,
+	ledgerEntry,
+	planIngest,
+	readLedger,
+	writeLedger,
+} from "../../core/policy/ingest.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
 import { HarnessId } from "../../core/policy/schema.js";
@@ -222,26 +230,105 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 
 export type PolicyApplyOptions = PolicyDiffOptions & { lockTimeoutMs?: number };
 
+const hasIngest = (p: IngestPlan): boolean => p.changed.length + p.deleted.length > 0;
+
+async function readTextOrNull(file: string): Promise<string | null> {
+	try {
+		return await fs.readFile(file, "utf8");
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw err;
+	}
+}
+
+/** Writes ingested fragments and tombstones into policy/, backing up what they replace. */
+async function persistIngest(repoDir: string, plan: IngestPlan, backupRoot: string): Promise<void> {
+	const rulesDir = path.join(repoDir, "policy", "rules");
+	const files = await existingRuleFiles(rulesDir);
+	const taken = await ruleFileNames(rulesDir);
+	const backup = async (name: string): Promise<void> => {
+		await fs.mkdir(path.join(backupRoot, "rules"), { recursive: true });
+		await fs.copyFile(path.join(rulesDir, name), path.join(backupRoot, "rules", name));
+	};
+	for (const rule of plan.changed) {
+		const id = rule.frontmatter.id;
+		const existing = files.get(id);
+		if (existing !== undefined) await backup(existing);
+		const name = existing ?? freeRuleName(`80-ingested-${id}`, taken);
+		taken.add(name);
+		await writeInsidePolicy(repoDir, path.join(rulesDir, name), serializeFragment(rule));
+	}
+	for (const id of plan.deleted) {
+		const name = files.get(id);
+		if (name === undefined) continue;
+		await backup(name);
+		await fs.rm(path.join(rulesDir, name));
+	}
+	if (plan.tombstones.length > 0) {
+		const file = path.join(repoDir, "policy", "tombstones.yaml");
+		const prior = parseYaml((await readTextOrNull(file)) ?? "") as {
+			tombstones?: unknown[];
+		} | null;
+		const next = { tombstones: [...(prior?.tombstones ?? []), ...plan.tombstones] };
+		await writeInsidePolicy(repoDir, file, stringifyYaml(next));
+	}
+}
+
 /**
- * Writes the rendered rules into each enabled harness's config dir (never creating one)
- * under the sync lock. Refuses, writing nothing, when a target holds foreign content.
+ * Ingests foreign, edited and deleted rule text into policy/ (never losing it), then writes the
+ * rendered rules into each enabled harness's config dir (never creating one), under the sync lock.
+ * Refuses, writing nothing, when ingest hits a conflict it cannot resolve safely.
  */
 export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<ApplyOutcome> {
 	const repoDir = opts.repoDir ?? getSyncRepoDir();
 	return withSyncLock(
 		repoDir,
 		async () => {
-			const loaded = await loadPolicy(repoDir);
+			let loaded = await loadPolicy(repoDir);
 			if (loaded.kind === "absent") return { kind: "applied", changed: [] } as const;
 			const dirs = defaultHarnessDirs();
 			const ctx = { home: getHomeDir(), os: process.platform };
 			const targets = opts.harness ? [opts.harness] : enabledHarnesses();
 			const present: HarnessId[] = [];
 			for (const h of targets) if (await dirExists(dirs[h])) present.push(h);
-			const rendered = present.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
+			const renderAll = (l: typeof loaded & { kind: "loaded" }) =>
+				present.map((h) => renderRules(l.policy, h, l.machine, ctx));
+			let rendered = renderAll(loaded);
 			const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
 			const backupRoot = path.join(getStateDir(), "backups", "policy", `${stamp}-${process.pid}`);
-			return applyPolicy(loaded.policy, rendered, { dirs, backupRoot });
+			const ledgerFile = path.join(getStateDir(), "policy-ledger.json");
+			const ledger = await readLedger(ledgerFile);
+			const host = loaded.machine?.hostname ?? os.hostname();
+			const plan = await planIngest(loaded.policy, rendered, {
+				...ctx,
+				dirs,
+				ledger,
+				host,
+				machine: loaded.machine,
+			});
+			if (plan.conflicts.length > 0) return { kind: "foreign", files: plan.conflicts };
+			if (hasIngest(plan)) {
+				await persistIngest(repoDir, plan, backupRoot);
+				const reloaded = await loadPolicy(repoDir);
+				if (reloaded.kind === "absent") throw new Error("policy vanished during ingest");
+				loaded = reloaded;
+				rendered = renderAll(loaded);
+			}
+			const outcome = await applyPolicy(loaded.policy, rendered, {
+				dirs,
+				backupRoot,
+				absorbed: plan.absorbed,
+				retire: plan.deleted,
+			});
+			if (outcome.kind !== "applied") return outcome;
+			for (const r of rendered) {
+				ledger[path.join(dirs[r.harness], r.relPath)] = ledgerEntry(r.content);
+			}
+			await writeLedger(ledgerFile, ledger);
+			const { added, updated, tombstoned } = plan;
+			return added.length + updated.length + tombstoned.length === 0
+				? outcome
+				: { ...outcome, ingested: { added, updated, tombstoned } };
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
 	);
@@ -341,7 +428,7 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 	policy
 		.command("apply")
 		.description(
-			"Write the rendered rules to each harness (exit 1 if a file holds foreign content)",
+			"Ingest foreign rule text, then write the rendered rules to each harness (exit 1 on conflict)",
 		)
 		.option("--harness <id>", `Only this harness (${HARNESS_ORDER.join("|")})`)
 		.addOption(repoOption())
@@ -353,13 +440,18 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 					lockTimeoutMs: io.lockTimeoutMs,
 				});
 				if (outcome.kind === "foreign") {
-					io.err(pc.red("Policy apply refused: files contain content not in the policy."));
+					io.err(pc.red("Policy apply refused: foreign content could not be ingested safely."));
 					for (const f of outcome.files) io.err(`  ${f.path}: ${f.firstLine}`);
-					io.err("Nothing was written; remove the text or stale rule block first.");
+					io.err("Nothing was written; resolve the conflict above and run apply again.");
 					process.exitCode = EXIT_ERROR;
 					return;
 				}
 				const n = outcome.changed.length;
+				const ing = outcome.ingested;
+				if (ing) {
+					const counts = `${ing.added.length} added, ${ing.updated.length} updated, ${ing.tombstoned.length} tombstoned`;
+					io.out(pc.cyan(`Ingested: ${counts} (policy/ not committed).`));
+				}
 				io.out(pc.green(`Applied policy: ${n} file${n === 1 ? "" : "s"} changed.`));
 				for (const f of outcome.changed) io.out(`  ${f}`);
 				process.exitCode = 0;
