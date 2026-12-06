@@ -372,6 +372,20 @@ describe("review hardening", () => {
 		}
 	});
 
+	it("treats a non-object providers value as unreadable and never rewrites the file", async () => {
+		for (const bad of ['"abc"', "7", "true", "null", "[]"]) {
+			const text = `{"providers": ${bad}}`;
+			await fs.writeFile(modelsPath, text);
+			expect(await checkPiModels(modelsPath)).toEqual({
+				status: "unreadable",
+				problem: "providers is not a JSON object",
+			});
+			await expect(repairPiModels(modelsPath)).rejects.toThrow(/providers is not a JSON object/);
+			expect(await fs.readFile(modelsPath, "utf-8")).toBe(text);
+			expect((await fs.readdir(dir)).filter((n) => n.includes(".bak-"))).toEqual([]);
+		}
+	});
+
 	it("pull reports a busy sync lock as a warning instead of failing", async () => {
 		await fs.writeFile(modelsPath, models());
 		let release!: () => void;

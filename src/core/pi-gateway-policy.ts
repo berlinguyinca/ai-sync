@@ -74,6 +74,13 @@ async function readModels(modelsPath: string): Promise<{ raw: string; config: Mo
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 		throw new Error("not a JSON object");
 	}
+	const providers = (parsed as { providers?: unknown }).providers;
+	if (
+		providers !== undefined &&
+		(!providers || typeof providers !== "object" || Array.isArray(providers))
+	) {
+		throw new Error("providers is not a JSON object");
+	}
 	return { raw, config: parsed as ModelsJson };
 }
 
