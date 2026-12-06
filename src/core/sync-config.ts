@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { isIP } from "node:net";
 import * as path from "node:path";
 import { z } from "zod";
 import { DEFAULT_PI_GATEWAY_HOSTS } from "./pi-gateway-policy.js";
@@ -26,11 +27,24 @@ import { DEFAULT_PI_GATEWAY_HOSTS } from "./pi-gateway-policy.js";
  * `verify` defaults to false. When true, `ai-sync pull` runs the read-only
  * verifier for each pulled environment after applying (see docs/verify.md).
  */
+/** A bare hostname or IP (what `new URL(...).hostname` yields), or `*`. URLs and host:port can never match. */
+function isHostEntry(value: string): boolean {
+	const h = value.trim();
+	if (h === "*") return true;
+	if (h.length === 0 || /[\s/@?#]/.test(h)) return false;
+	if (!h.includes(":")) return true;
+	return isIP(h.replace(/^\[|\]$/g, "")) !== 0;
+}
+
 export const SyncConfigSchema = z.strictObject({
 	plugins: z.boolean().default(true),
 	verify: z.boolean().default(false),
 	piGatewayHosts: z
-		.array(z.string().refine((h) => h.trim().length > 0, { message: "must not be empty" }))
+		.array(
+			z.string().refine(isHostEntry, {
+				message: 'must be a bare hostname (no scheme, port or path), an IP address, or "*"',
+			}),
+		)
 		.min(1)
 		.default([...DEFAULT_PI_GATEWAY_HOSTS]),
 	piGatewayRepair: z.boolean().default(true),

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pullPiGatewayReports } from "../../src/cli/commands/pull.js";
 import { handleVerify } from "../../src/cli/commands/verify.js";
 import { PiEnvironment } from "../../src/core/environment.js";
+import { withSyncLock } from "../../src/core/lock.js";
 import {
 	checkPiModels,
 	DEFAULT_PI_GATEWAY_HOSTS,
@@ -312,6 +313,99 @@ describe("verify with an invalid sync-config", () => {
 			await handleVerify({ json: false }, [new TestPi(dir)]);
 			// Non-gateway providers still fail verify (exit 1), but sync-config itself is not an exit 2.
 			expect(process.exitCode).toBe(1);
+		} finally {
+			console.log = realLog;
+			console.error = realErr;
+			process.exitCode = undefined;
+			await fs.rm(path.join(syncRepo, "tools"), { recursive: true, force: true });
+		}
+	});
+});
+
+describe("review hardening", () => {
+	it("never prunes hand-made backups and never prunes the backup it just took", async () => {
+		const handmade = ["before-gateway", "z-keep", "1"].map((n) =>
+			path.join(dir, `models.json.bak-${n}`),
+		);
+		for (const f of handmade) await fs.writeFile(f, "hand");
+		await fs.writeFile(modelsPath, models());
+		const result = await repairPiModels(modelsPath);
+		expect(result.backupPath).toBeDefined();
+		await fs.access(result.backupPath as string);
+		for (const f of handmade) expect(await fs.readFile(f, "utf-8")).toBe("hand");
+	});
+
+	it("rejects piGatewayHosts entries that can never match a hostname", async () => {
+		const repo = path.join(dir, "repo");
+		await fs.mkdir(path.join(repo, "tools"), { recursive: true });
+		for (const bad of [
+			"https://llm.metabolomics.us/v1",
+			"llm.metabolomics.us:443",
+			"a.example/v1",
+			"",
+			"u@h",
+		]) {
+			await fs.writeFile(
+				path.join(repo, "tools", "sync-config.json"),
+				JSON.stringify({ piGatewayHosts: [bad] }),
+			);
+			await expect(loadSyncConfig(repo)).rejects.toThrow();
+		}
+		for (const good of ["llm.metabolomics.us", "*", "10.0.0.1", "::1", "[::1]"]) {
+			await fs.writeFile(
+				path.join(repo, "tools", "sync-config.json"),
+				JSON.stringify({ piGatewayHosts: [good] }),
+			);
+			await expect(loadSyncConfig(repo)).resolves.toBeDefined();
+		}
+	});
+
+	it("pull reports a busy sync lock as a warning instead of failing", async () => {
+		await fs.writeFile(modelsPath, models());
+		let release!: () => void;
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		let acquired!: () => void;
+		const ready = new Promise<void>((r) => {
+			acquired = r;
+		});
+		const holder = withSyncLock(getSyncRepoDir(), async () => {
+			acquired();
+			await held;
+		});
+		await ready;
+		try {
+			const reports = await pullPiGatewayReports(
+				[new TestPi(dir)],
+				defaultSyncConfig(),
+				undefined,
+				200,
+			);
+			expect(reports).toHaveLength(1);
+			expect(reports[0]?.level).toBe("warn");
+			expect(reports[0]?.message).toContain("lock busy");
+			// nothing was repaired while the lock was held elsewhere
+			expect(await fs.readFile(modelsPath, "utf-8")).toBe(models());
+		} finally {
+			release();
+			await holder;
+		}
+	});
+
+	it("verify warns on stderr when sync-config is unreadable", async () => {
+		await fs.writeFile(modelsPath, models());
+		const syncRepo = getSyncRepoDir();
+		await fs.mkdir(path.join(syncRepo, "tools"), { recursive: true });
+		await fs.writeFile(path.join(syncRepo, "tools", "sync-config.json"), "{ not json");
+		const errs: string[] = [];
+		const realLog = console.log;
+		const realErr = console.error;
+		console.log = () => {};
+		console.error = (m: string) => errs.push(String(m));
+		try {
+			await handleVerify({ json: false }, [new TestPi(dir)]);
+			expect(errs.join("\n")).toContain("sync-config not applied");
 		} finally {
 			console.log = realLog;
 			console.error = realErr;

@@ -96,7 +96,12 @@ export async function handleVerify(
 		// An unreadable sync-config must not break verify for every environment: fall back to the default hosts.
 		const piGatewayHosts = await loadSyncConfig(getSyncRepoDir())
 			.then((c) => c.piGatewayHosts)
-			.catch(() => undefined);
+			.catch((err: Error) => {
+				console.error(
+					`warning: sync-config not applied (${err.message}); using default Pi gateway hosts`,
+				);
+				return undefined;
+			});
 		const results = await verifyEnvironments(environments, opts.env, { piGatewayHosts });
 		if (opts.json) {
 			const out =

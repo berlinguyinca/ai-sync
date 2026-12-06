@@ -104,11 +104,16 @@ export interface PiRepairResult {
 const KEEP_BACKUPS = 5;
 
 /** Backups hold the API key; keep only the newest few so repeated repairs cannot pile them up. */
-async function pruneBackups(modelsPath: string): Promise<void> {
+async function pruneBackups(modelsPath: string, keep: string): Promise<void> {
 	const dir = path.dirname(modelsPath);
-	const prefix = `${path.basename(modelsPath)}.bak-`;
-	const names = (await fs.readdir(dir)).filter((n) => n.startsWith(prefix)).sort();
-	for (const name of names.slice(0, Math.max(0, names.length - KEEP_BACKUPS))) {
+	// Only backups this tool wrote (`<file>.bak-<yyyymmdd>-<hhmmss>-<ms>Z-<uuid>`): hand-made copies are never touched.
+	const ours = new RegExp(
+		`^${path.basename(modelsPath).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.bak-\\d{8}-\\d{6}-\\d{3}Z-[0-9a-f-]{36}$`,
+	);
+	const names = (await fs.readdir(dir))
+		.filter((n) => ours.test(n) && path.join(dir, n) !== keep)
+		.sort();
+	for (const name of names.slice(0, Math.max(0, names.length - (KEEP_BACKUPS - 1)))) {
 		await fs.rm(path.join(dir, name), { force: true });
 	}
 }
@@ -153,7 +158,7 @@ export async function repairPiModels(
 		await fs.rm(backupPath, { force: true });
 		throw err;
 	}
-	await pruneBackups(modelsPath).catch(() => {});
+	await pruneBackups(modelsPath, backupPath).catch(() => {});
 	return { removed, backupPath };
 }
 

@@ -35,14 +35,29 @@ export async function pullPiGatewayReports(
 	environments: readonly Environment[],
 	syncConfig: SyncConfig,
 	envId?: string,
+	lockTimeoutMs?: number,
 ): Promise<PiGatewayReport[]> {
 	// Under the sync lock: a repair rewrites models.json and must not race a concurrent pull.
-	return withSyncLock(getSyncRepoDir(), () =>
-		enforcePiGateway(envId ? environments.filter((e) => e.id === envId) : environments, {
-			hosts: syncConfig.piGatewayHosts,
-			repair: syncConfig.piGatewayRepair,
-		}),
-	);
+	try {
+		return await withSyncLock(
+			getSyncRepoDir(),
+			() =>
+				enforcePiGateway(envId ? environments.filter((e) => e.id === envId) : environments, {
+					hosts: syncConfig.piGatewayHosts,
+					repair: syncConfig.piGatewayRepair,
+				}),
+			lockTimeoutMs === undefined ? {} : { timeoutMs: lockTimeoutMs },
+		);
+	} catch (error) {
+		if (!(error instanceof LockBusyError)) throw error;
+		return [
+			{
+				level: "warn",
+				message:
+					"pi models.json: sync lock busy; gateway policy not enforced this run (run `ai-sync verify`)",
+			},
+		];
+	}
 }
 
 /**
