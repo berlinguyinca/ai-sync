@@ -5,7 +5,8 @@ Pi's `models.json` holds the device's API key, so it is never synced; ai-sync
 checks and repairs the local file instead.
 
 - `ai-sync pull` (non-dry-run) checks `~/.pi/agent/models.json` of the enabled
-  `pi` environment. Providers whose `baseUrl` host is not allowed, or that have
+  `pi` environment. Providers whose `baseUrl` host is not allowed, whose `baseUrl` is not
+  `https:` (loopback hosts excepted; any port is fine), or that have
   no valid `baseUrl`, are removed after a backup (`models.json.bak-<stamp>-<uuid>`
   next to the file, same mode, holds the key). The 5-minute timer runs pull, so
   drift cannot persist.

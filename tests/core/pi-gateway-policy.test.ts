@@ -103,7 +103,11 @@ describe("checkPiModels", () => {
 		expect(
 			await checkPiModels(modelsPath, ["llm.metabolomics.us", "10.1.2.3", "FLINT.x"]),
 		).toMatchObject({
-			violations: [{ providerId: "flint" }],
+			// 10.1.2.3 is allowed but reached over plaintext http, so it is still a violation.
+			violations: [
+				{ providerId: "paiton-local", host: "10.1.2.3, not https" },
+				{ providerId: "flint" },
+			],
 		});
 	});
 });
@@ -384,6 +388,30 @@ describe("review hardening", () => {
 			expect(await fs.readFile(modelsPath, "utf-8")).toBe(text);
 			expect((await fs.readdir(dir)).filter((n) => n.includes(".bak-"))).toEqual([]);
 		}
+	});
+
+	it("flags a plaintext baseUrl to an allowed host, but accepts https on any port and loopback http", async () => {
+		const provider = (baseUrl: string) => ({ baseUrl, apiKey: SECRET, models: [] });
+		await fs.writeFile(
+			modelsPath,
+			JSON.stringify({
+				providers: {
+					plain: provider("http://llm.metabolomics.us/v1"),
+					plainPort: provider("http://llm.metabolomics.us:8080"),
+					securePort: provider("https://llm.metabolomics.us:8443/v1"),
+					loop: provider("http://127.0.0.1:8000/v1"),
+				},
+			}),
+		);
+		const check = await checkPiModels(modelsPath, ["llm.metabolomics.us", "127.0.0.1"]);
+		expect(check).toEqual({
+			status: "checked",
+			providers: 4,
+			violations: [
+				{ providerId: "plain", host: "llm.metabolomics.us, not https" },
+				{ providerId: "plainPort", host: "llm.metabolomics.us, not https" },
+			],
+		});
 	});
 
 	it("pull reports a busy sync lock as a warning instead of failing", async () => {

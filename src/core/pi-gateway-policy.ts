@@ -33,10 +33,21 @@ function normalizeHost(host: string): string {
 		.replace(/\.$/, "");
 }
 
-function hostOf(baseUrl: unknown): string | undefined {
+const isLoopback = (host: string) =>
+	host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+
+/**
+ * The hostname of a provider's `baseUrl` and whether it is acceptable
+ * transport, or `undefined` when there is no valid URL. A plaintext
+ * (non-https) URL to a non-loopback host would send the provider's API key
+ * unencrypted. A port is allowed: a gateway may listen on one.
+ */
+function hostOf(baseUrl: unknown): { host: string; secure: boolean } | undefined {
 	if (typeof baseUrl !== "string" || baseUrl.length === 0) return undefined;
 	try {
-		return normalizeHost(new URL(baseUrl).hostname);
+		const url = new URL(baseUrl);
+		const host = normalizeHost(url.hostname);
+		return { host, secure: url.protocol === "https:" || isLoopback(host) };
 	} catch {
 		return undefined;
 	}
@@ -49,9 +60,13 @@ function findViolations(config: ModelsJson, hosts: readonly string[]): PiProvide
 	const allowed = hosts.map((h) => normalizeHost(h.trim()));
 	const violations: PiProviderViolation[] = [];
 	for (const [providerId, provider] of Object.entries(config.providers ?? {})) {
-		const host = hostOf(provider?.baseUrl);
-		if (host === undefined || !allowed.includes(host)) {
-			violations.push({ providerId, host: host ?? "(no valid baseUrl)" });
+		const target = hostOf(provider?.baseUrl);
+		if (target === undefined) {
+			violations.push({ providerId, host: "(no valid baseUrl)" });
+		} else if (!allowed.includes(target.host)) {
+			violations.push({ providerId, host: target.host });
+		} else if (!target.secure) {
+			violations.push({ providerId, host: `${target.host}, not https` });
 		}
 	}
 	return violations;
