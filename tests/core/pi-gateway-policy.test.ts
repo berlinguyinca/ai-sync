@@ -351,7 +351,14 @@ describe("review hardening", () => {
 			);
 			await expect(loadSyncConfig(repo)).rejects.toThrow();
 		}
-		for (const good of ["llm.metabolomics.us", "*", "10.0.0.1", "::1", "[::1]"]) {
+		for (const good of [
+			"llm.metabolomics.us",
+			"*",
+			"10.0.0.1",
+			"::1",
+			"[::1]",
+			"xn--bcher-kva.example",
+		]) {
 			await fs.writeFile(
 				path.join(repo, "tools", "sync-config.json"),
 				JSON.stringify({ piGatewayHosts: [good] }),

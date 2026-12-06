@@ -32,7 +32,7 @@ function isHostEntry(value: string): boolean {
 	// No trimming: the enforcement code compares the raw entries, so padding must be rejected, not tolerated.
 	const h = value;
 	if (h === "*") return true;
-	if (h.length === 0 || /[\s/@?#*]/.test(h)) return false;
+	if (h.length === 0 || /[\s/@?#*]|[^\x21-\x7e]/.test(h)) return false;
 	if (!h.includes(":")) return true;
 	return isIP(h.replace(/^\[|\]$/g, "")) !== 0;
 }
@@ -43,7 +43,8 @@ export const SyncConfigSchema = z.strictObject({
 	piGatewayHosts: z
 		.array(
 			z.string().refine(isHostEntry, {
-				message: 'must be a bare hostname (no scheme, port or path), an IP address, or "*"',
+				message:
+					'must be a bare hostname (no scheme, port or path), an IP address, or "*" (use the punycode form for non-ASCII names)',
 			}),
 		)
 		.min(1)
