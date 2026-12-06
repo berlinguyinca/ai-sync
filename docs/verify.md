@@ -37,6 +37,12 @@ Matching is by name only: a real skill that happens to be named `x.bak` or
 Symlinks to directories are moved as links, not followed; broken links and
 links to files are ignored.
 
+## Pi gateway check
+
+The `pi` environment also checks `models.json` (local, never synced): each provider must
+point at an allowed gateway host, else error `PI_PROVIDER_NOT_GATEWAY`. See
+[`pi-gateway-policy.md`](pi-gateway-policy.md).
+
 ## Claude Code checks
 
 All paths are relative to the Claude config dir (`~/.claude`).
