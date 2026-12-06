@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
+import { DEFAULT_PI_GATEWAY_HOSTS } from "./pi-gateway-policy.js";
 
 /**
  * Schema for `tools/sync-config.json` in the sync repo.
@@ -17,12 +18,22 @@ import { z } from "zod";
  * that added `exclude` reject a config containing it (strict schema); see
  * docs/sync-config.md "Rollout order".
  *
+ * `piGatewayHosts` lists the hostnames Pi's `models.json` providers may point at
+ * (default: the metabolomics gateway; `["*"]` disables the check). `piGatewayRepair`
+ * (default true) makes `ai-sync pull` remove providers outside that list, with a
+ * backup; false only reports them. See docs/pi-gateway-policy.md.
+ *
  * `verify` defaults to false. When true, `ai-sync pull` runs the read-only
  * verifier for each pulled environment after applying (see docs/verify.md).
  */
 export const SyncConfigSchema = z.strictObject({
 	plugins: z.boolean().default(true),
 	verify: z.boolean().default(false),
+	piGatewayHosts: z
+		.array(z.string().refine((h) => h.trim().length > 0, { message: "must not be empty" }))
+		.min(1)
+		.default([...DEFAULT_PI_GATEWAY_HOSTS]),
+	piGatewayRepair: z.boolean().default(true),
 	exclude: z
 		.array(z.string().refine((p) => p.trim().length > 0, { message: "must not be empty" }))
 		.optional(),
@@ -65,7 +76,7 @@ export async function loadSyncConfig(syncRepoDir: string): Promise<SyncConfig> {
 	if (!result.success) {
 		const problems = result.error.issues.map((issue) => {
 			if (issue.code === "unrecognized_keys") {
-				return `unknown key(s) ${issue.keys.map((k) => `"${k}"`).join(", ")} (allowed: "plugins", "verify", "exclude")`;
+				return `unknown key(s) ${issue.keys.map((k) => `"${k}"`).join(", ")} (allowed: "plugins", "verify", "exclude", "piGatewayHosts", "piGatewayRepair")`;
 			}
 			return `${issue.path.join(".") || "(root)"}: ${issue.message}`;
 		});

@@ -4,7 +4,12 @@ import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { findSkillBackups, relocateSkillBackups } from "../../core/skill-backups.js";
-import { type VerifyResult, verifyEnvironment } from "../../core/verify/index.js";
+import { loadSyncConfig } from "../../core/sync-config.js";
+import {
+	type VerifyOptions,
+	type VerifyResult,
+	verifyEnvironment,
+} from "../../core/verify/index.js";
 
 import { ensureStateDir, getSyncRepoDir } from "../../platform/paths.js";
 
@@ -15,6 +20,7 @@ const EXIT_LOCK_BUSY = 75;
 export async function verifyEnvironments(
 	environments: Environment[],
 	envId?: string,
+	options?: VerifyOptions,
 ): Promise<VerifyResult[]> {
 	const selected = envId ? environments.filter((e) => e.id === envId) : environments;
 	if (envId && selected.length === 0) {
@@ -23,7 +29,7 @@ export async function verifyEnvironments(
 		);
 	}
 	const results: VerifyResult[] = [];
-	for (const env of selected) results.push(await verifyEnvironment(env));
+	for (const env of selected) results.push(await verifyEnvironment(env, options));
 	return results;
 }
 
@@ -87,7 +93,8 @@ export async function handleVerify(
 		if (opts.fixBackups) {
 			fixFailed = !(await fixBackups(environments, opts.env, opts.lockTimeoutMs));
 		}
-		const results = await verifyEnvironments(environments, opts.env);
+		const { piGatewayHosts } = await loadSyncConfig(getSyncRepoDir());
+		const results = await verifyEnvironments(environments, opts.env, { piGatewayHosts });
 		if (opts.json) {
 			const out =
 				results.length === 1 ? results[0] : { ok: results.every((r) => r.ok), envs: results };

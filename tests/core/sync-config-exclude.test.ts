@@ -53,7 +53,7 @@ const EXCLUDE_AUTOSPEC = '{"exclude": ["skills/autospec*"]}';
 describe("exclude schema", () => {
 	it("is optional and absent by default", async () => {
 		expect(SyncConfigSchema.parse({}).exclude).toBeUndefined();
-		expect(await loadSyncConfig(baseDir)).toEqual({ plugins: true, verify: false });
+		expect(await loadSyncConfig(baseDir)).toMatchObject({ plugins: true, verify: false });
 	});
 
 	it("accepts an array of non-empty strings", async () => {
@@ -76,7 +76,7 @@ describe("exclude schema", () => {
 	it("still rejects unknown keys and lists exclude as allowed", async () => {
 		await writeSyncConfig(baseDir, '{"excluded": []}');
 		await expect(loadSyncConfig(baseDir)).rejects.toThrow(
-			/unknown key\(s\) "excluded" \(allowed: "plugins", "verify", "exclude"\)/,
+			/unknown key\(s\) "excluded" \(allowed: "plugins", "verify", "exclude", "piGatewayHosts", "piGatewayRepair"\)/,
 		);
 	});
 });

@@ -1,8 +1,10 @@
 import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
+import type { Environment } from "../../core/environment.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
-import { loadSyncConfig } from "../../core/sync-config.js";
+import { enforcePiGateway, type PiGatewayReport } from "../../core/pi-gateway-policy.js";
+import { loadSyncConfig, type SyncConfig } from "../../core/sync-config.js";
 import type { SyncPullResult } from "../../core/sync-engine.js";
 import { syncPull } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
@@ -23,6 +25,21 @@ export interface PullOptions {
 	noProvision?: boolean;
 	/** How long to wait for the sync lock before giving up (default 30s). */
 	lockTimeoutMs?: number;
+}
+
+/**
+ * Applies the Pi gateway-only policy after a pull. Honours `--env`: pulling one
+ * environment never touches another's files.
+ */
+export async function pullPiGatewayReports(
+	environments: readonly Environment[],
+	syncConfig: SyncConfig,
+	envId?: string,
+): Promise<PiGatewayReport[]> {
+	return enforcePiGateway(envId ? environments.filter((e) => e.id === envId) : environments, {
+		hosts: syncConfig.piGatewayHosts,
+		repair: syncConfig.piGatewayRepair,
+	});
 }
 
 /**
@@ -161,8 +178,16 @@ export function registerPullCommand(program: Command): void {
 					}
 					if (!result.dryRun) {
 						const syncConfig = await loadSyncConfig(opts.repoPath ?? getSyncRepoDir());
+						const envs = getEnabledEnvironmentInstances();
+						for (const report of await pullPiGatewayReports(envs, syncConfig, opts.env)) {
+							const color = report.level === "error" ? pc.red : pc.yellow;
+							console.log(color(`\n${report.message}`));
+							if (report.level === "error") process.exitCode = 1;
+						}
 						if (syncConfig.verify) {
-							const results = await verifyEnvironments(getEnabledEnvironmentInstances(), opts.env);
+							const results = await verifyEnvironments(envs, opts.env, {
+								piGatewayHosts: syncConfig.piGatewayHosts,
+							});
 							console.log(pc.cyan("\nVerifying pulled configuration (verify: true):"));
 							for (const r of results) printVerifyResult(r);
 							if (results.some((r) => !r.ok)) {

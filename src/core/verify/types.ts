@@ -26,6 +26,8 @@ export interface VerifyOptions {
 	homeDir?: string;
 	/** PATH used to locate `node` for syntax checks. Defaults to process.env.PATH. */
 	pathEnv?: string;
+	/** Hostnames Pi providers may point at (pi verifier). Defaults to the metabolomics gateway. */
+	piGatewayHosts?: readonly string[];
 }
 
 /** Verifies that one environment's synced configuration actually loads. Read-only. */
