@@ -36,10 +36,13 @@ export async function pullPiGatewayReports(
 	syncConfig: SyncConfig,
 	envId?: string,
 ): Promise<PiGatewayReport[]> {
-	return enforcePiGateway(envId ? environments.filter((e) => e.id === envId) : environments, {
-		hosts: syncConfig.piGatewayHosts,
-		repair: syncConfig.piGatewayRepair,
-	});
+	// Under the sync lock: a repair rewrites models.json and must not race a concurrent pull.
+	return withSyncLock(getSyncRepoDir(), () =>
+		enforcePiGateway(envId ? environments.filter((e) => e.id === envId) : environments, {
+			hosts: syncConfig.piGatewayHosts,
+			repair: syncConfig.piGatewayRepair,
+		}),
+	);
 }
 
 /**

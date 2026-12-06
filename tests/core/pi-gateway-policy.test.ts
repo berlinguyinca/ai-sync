@@ -269,3 +269,54 @@ describe("sync-config gateway keys", () => {
 		});
 	});
 });
+
+describe("repair safety", () => {
+	it("refuses to replace a symlinked models.json and leaves the target untouched", async () => {
+		const real = path.join(dir, "real-models.json");
+		await fs.writeFile(real, models());
+		await fs.symlink(real, modelsPath);
+		await expect(repairPiModels(modelsPath)).rejects.toThrow(/symlink/);
+		expect((await fs.lstat(modelsPath)).isSymbolicLink()).toBe(true);
+		expect(await fs.readFile(real, "utf-8")).toBe(models());
+		const [report] = await enforcePiGateway([new TestPi(dir)], {
+			hosts: DEFAULT_PI_GATEWAY_HOSTS,
+			repair: true,
+		});
+		expect(report?.level).toBe("error");
+		expect(report?.message).toContain("symlink");
+		expect(report?.message).not.toContain(SECRET);
+	});
+
+	it("keeps only the newest 5 backups across repeated repairs", async () => {
+		for (let i = 0; i < 8; i++) {
+			await fs.writeFile(modelsPath, models());
+			await repairPiModels(modelsPath);
+		}
+		const backups = (await fs.readdir(dir)).filter((n) => n.startsWith("models.json.bak-"));
+		expect(backups).toHaveLength(5);
+	});
+});
+
+describe("verify with an invalid sync-config", () => {
+	it("falls back to the default hosts instead of failing verify", async () => {
+		await fs.writeFile(modelsPath, models());
+		const syncRepo = getSyncRepoDir();
+		await fs.mkdir(path.join(syncRepo, "tools"), { recursive: true });
+		await fs.writeFile(path.join(syncRepo, "tools", "sync-config.json"), "{ not json");
+		const realLog = console.log;
+		const realErr = console.error;
+		console.log = () => {};
+		console.error = () => {};
+		try {
+			process.exitCode = undefined;
+			await handleVerify({ json: false }, [new TestPi(dir)]);
+			// Non-gateway providers still fail verify (exit 1), but sync-config itself is not an exit 2.
+			expect(process.exitCode).toBe(1);
+		} finally {
+			console.log = realLog;
+			console.error = realErr;
+			process.exitCode = undefined;
+			await fs.rm(path.join(syncRepo, "tools"), { recursive: true, force: true });
+		}
+	});
+});

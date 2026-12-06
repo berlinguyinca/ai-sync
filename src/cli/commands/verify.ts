@@ -93,7 +93,10 @@ export async function handleVerify(
 		if (opts.fixBackups) {
 			fixFailed = !(await fixBackups(environments, opts.env, opts.lockTimeoutMs));
 		}
-		const { piGatewayHosts } = await loadSyncConfig(getSyncRepoDir());
+		// An unreadable sync-config must not break verify for every environment: fall back to the default hosts.
+		const piGatewayHosts = await loadSyncConfig(getSyncRepoDir())
+			.then((c) => c.piGatewayHosts)
+			.catch(() => undefined);
 		const results = await verifyEnvironments(environments, opts.env, { piGatewayHosts });
 		if (opts.json) {
 			const out =

@@ -101,6 +101,18 @@ export interface PiRepairResult {
 	backupPath?: string;
 }
 
+const KEEP_BACKUPS = 5;
+
+/** Backups hold the API key; keep only the newest few so repeated repairs cannot pile them up. */
+async function pruneBackups(modelsPath: string): Promise<void> {
+	const dir = path.dirname(modelsPath);
+	const prefix = `${path.basename(modelsPath)}.bak-`;
+	const names = (await fs.readdir(dir)).filter((n) => n.startsWith(prefix)).sort();
+	for (const name of names.slice(0, Math.max(0, names.length - KEEP_BACKUPS))) {
+		await fs.rm(path.join(dir, name), { force: true });
+	}
+}
+
 /**
  * Remove providers outside `hosts` from `modelsPath`. Takes a `.bak-<stamp>-<uuid>`
  * backup beside the file first and rewrites atomically, preserving the mode. Writes
@@ -115,7 +127,11 @@ export async function repairPiModels(
 	const removed = findViolations(loaded.config, hosts);
 	if (removed.length === 0) return { removed };
 
-	const mode = (await fs.stat(modelsPath)).mode & 0o777;
+	const info = await fs.lstat(modelsPath);
+	if (info.isSymbolicLink()) {
+		throw new Error("models.json is a symlink; not replaced (fix the link target by hand)");
+	}
+	const mode = info.mode & 0o777;
 	const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").replace(".", "-");
 	const backupPath = `${modelsPath}.bak-${stamp}-${randomUUID()}`;
 	await fs.copyFile(modelsPath, backupPath, fs.constants.COPYFILE_EXCL);
@@ -137,6 +153,7 @@ export async function repairPiModels(
 		await fs.rm(backupPath, { force: true });
 		throw err;
 	}
+	await pruneBackups(modelsPath).catch(() => {});
 	return { removed, backupPath };
 }
 
