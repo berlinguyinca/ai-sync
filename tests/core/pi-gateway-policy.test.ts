@@ -344,6 +344,10 @@ describe("review hardening", () => {
 			"a.example/v1",
 			"",
 			"u@h",
+			"2001:db8:0:0::1",
+			"0:0:0:0:0:0:0:1",
+			"10.0.0.01",
+			"0x7f.0.0.1",
 		]) {
 			await fs.writeFile(
 				path.join(repo, "tools", "sync-config.json"),
@@ -357,6 +361,7 @@ describe("review hardening", () => {
 			"10.0.0.1",
 			"::1",
 			"[::1]",
+			"2001:db8::1",
 			"xn--bcher-kva.example",
 		]) {
 			await fs.writeFile(

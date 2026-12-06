@@ -33,8 +33,20 @@ function isHostEntry(value: string): boolean {
 	const h = value;
 	if (h === "*") return true;
 	if (h.length === 0 || /[\s/@?#*]|[^\x21-\x7e]/.test(h)) return false;
-	if (!h.includes(":")) return true;
-	return isIP(h.replace(/^\[|\]$/g, "")) !== 0;
+	const bare = h.replace(/^\[|\]$/g, "");
+	if (h.includes(":") && isIP(bare) === 0) return false;
+	// The enforcement compares against `new URL(baseUrl).hostname`, which rewrites IP literals
+	// (`10.0.0.01` -> `10.0.0.1`, `0:0::1` -> `::1`): an entry that is not already in that form never matches.
+	try {
+		const canonical = new URL(`http://${bare.includes(":") ? `[${bare}]` : bare}`).hostname.replace(
+			/^\[|\]$/g,
+			"",
+		);
+		const strip = (x: string) => x.toLowerCase().replace(/\.$/, "");
+		return strip(canonical) === strip(bare);
+	} catch {
+		return false;
+	}
 }
 
 export const SyncConfigSchema = z.strictObject({
@@ -44,7 +56,7 @@ export const SyncConfigSchema = z.strictObject({
 		.array(
 			z.string().refine(isHostEntry, {
 				message:
-					'must be a bare hostname (no scheme, port or path), an IP address, or "*" (use the punycode form for non-ASCII names)',
+					'must be a bare hostname (no scheme, port or path), an IP address in canonical form (as `new URL` prints it), or "*" (use the punycode form for non-ASCII names)',
 			}),
 		)
 		.min(1)
