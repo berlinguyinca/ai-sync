@@ -29,9 +29,10 @@ import { DEFAULT_PI_GATEWAY_HOSTS } from "./pi-gateway-policy.js";
  */
 /** A bare hostname or IP (what `new URL(...).hostname` yields), or `*`. URLs and host:port can never match. */
 function isHostEntry(value: string): boolean {
-	const h = value.trim();
+	// No trimming: the enforcement code compares the raw entries, so padding must be rejected, not tolerated.
+	const h = value;
 	if (h === "*") return true;
-	if (h.length === 0 || /[\s/@?#]/.test(h)) return false;
+	if (h.length === 0 || /[\s/@?#*]/.test(h)) return false;
 	if (!h.includes(":")) return true;
 	return isIP(h.replace(/^\[|\]$/g, "")) !== 0;
 }
