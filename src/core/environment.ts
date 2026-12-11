@@ -231,10 +231,15 @@ export class PiEnvironment implements Environment {
 			"bin/",
 			"prompts/",
 			"skills/",
-			"AGENTS.md",
 			"settings.json",
 		];
 	}
+
+	// AGENTS.md is owned by the agent-rules repo (pinned by herdr-engineering fleet
+	// enforcement, symlinked from ~/.pi/agent/AGENTS.md -> ~/.agent-rules/AGENTS.md).
+	// Syncing it via ai-sync would destroy the symlink on pull and create redundant
+	// per-env copies in the sync repo. The agent-rules install.sh creates the
+	// symlinks; herdr-engineering pins the repo to an immutable tag/commit.
 
 	getPluginSyncPatterns(): readonly string[] {
 		return [];
