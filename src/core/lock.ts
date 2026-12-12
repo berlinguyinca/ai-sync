@@ -49,7 +49,12 @@ function pidPath(lockPath: string): string {
 	return `${lockPath}.pid`;
 }
 
-/** Identity of one lock-dir instance; stable across heartbeat utimes, new for every mkdir. */
+/**
+ * Identity of one lock-dir instance; stable across heartbeat utimes, new for every mkdir.
+ * Heartbeats only move mtime forward. On APFS/BSD a utimes to an mtime earlier than the
+ * birthtime also rewrites the birthtime; the dir then reads as a different instance, so it is
+ * neither reaped nor removed and recovery falls back to the STALE_MS takeover (safe side).
+ */
 interface LockId {
 	ino: string;
 	birth: string;

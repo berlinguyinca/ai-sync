@@ -318,12 +318,16 @@ describe("PiEnvironment", () => {
 				await fs.writeFile(path.join(piDir, "extensions", "sub", "b.ts"), "b");
 				await fs.writeFile(path.join(piDir, "settings.json"), "{}");
 				await pushPi(syncRepoDir, homeDir, piDir);
+				await expect(
+					fs.readFile(path.join(syncRepoDir, "pi", "settings.json"), "utf-8"),
+				).resolves.toBe("{}");
 
 				const ext = path.join(tmpDir, "dotfiles", "pi-ext");
 				await fs.mkdir(ext, { recursive: true });
 				await fs.writeFile(path.join(ext, "a.ts"), "other");
 				await fs.rm(path.join(piDir, "extensions"), { recursive: true });
 				await fs.symlink(ext, path.join(piDir, "extensions"));
+				await fs.rm(path.join(piDir, "settings.json"));
 
 				const result = await pushPi(syncRepoDir, homeDir, piDir);
 				expect(result.skippedLinks).toContain("pi: extensions");
@@ -334,7 +338,7 @@ describe("PiEnvironment", () => {
 					fs.readFile(path.join(syncRepoDir, "pi", "extensions", "sub", "b.ts"), "utf-8"),
 				).resolves.toBe("b");
 				// unrelated deletions are still propagated
-				await expect(fs.access(path.join(syncRepoDir, "pi", "settings.json"))).resolves.toBeTruthy();
+				await expect(fs.access(path.join(syncRepoDir, "pi", "settings.json"))).rejects.toThrow();
 			},
 		);
 
