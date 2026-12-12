@@ -46,6 +46,28 @@ function readRecord(): { pid: number; host: string; ino?: string; birth?: string
 	return JSON.parse(fs.readFileSync(`${getLockPath()}.pid`, "utf-8"));
 }
 
+/**
+ * Ages the lock dir's heartbeat (mtime) by `ms`, as if its dead holder last refreshed it then.
+ *
+ * On APFS/BSD, utimes with an mtime earlier than the birthtime also moves the birthtime back to
+ * that mtime (Linux keeps btime). The dir then no longer matches the identity its holder
+ * recorded, which is not what happens to a real lock whose heartbeat merely stopped: that holder
+ * created the dir at least `ms` ago. In exactly that case, re-bind the record to the dir's
+ * rewritten birthtime; everywhere else this is a plain utimes.
+ */
+function ageLock(ms: number): void {
+	const lockPath = getLockPath();
+	const t = new Date(Date.now() - ms);
+	fs.utimesSync(lockPath, t, t);
+	const st = fs.statSync(lockPath, { bigint: true });
+	const rec = readRecord();
+	const birthRewritten =
+		rec.birth !== undefined && st.birthtimeNs === st.mtimeNs && st.birthtimeNs < BigInt(rec.birth);
+	if (birthRewritten) {
+		fs.writeFileSync(`${lockPath}.pid`, JSON.stringify({ ...rec, birth: String(st.birthtimeNs) }));
+	}
+}
+
 /** Pid of a real process that has already exited. */
 async function deadPid(): Promise<number> {
 	const child = spawn(process.execPath, ["-e", "0"], { stdio: "ignore" });
@@ -225,8 +247,10 @@ fs.writeFileSync(lockPath + ".pid", JSON.stringify({ pid: 4242424, host: "x" }))
 	}, 60_000);
 
 	it("removes its own stale lock dir when compromised by a mtime change", async () => {
+		// Shift mtime forward: backdating it below the birthtime would also rewrite the birthtime
+		// on APFS/BSD and make our own dir look like a successor's (see ageLock).
 		const res = await runCompromise(`
-const t = new Date(Date.now() - 50000);
+const t = new Date(Date.now() + 50000);
 fs.utimesSync(lockPath, t, t);`);
 		expect(res.code, res.out).toBe(0);
 		expect(fs.existsSync(getLockPath())).toBe(false);
@@ -309,16 +333,14 @@ fs.utimesSync(lockPath, t, t);`);
 
 	it("recovers a SIGKILLed holder with a 70 s old heartbeat using the default timeout", async () => {
 		await killedHolder();
-		const old = new Date(Date.now() - 70_000);
-		fs.utimesSync(getLockPath(), old, old);
+		ageLock(70_000);
 		expect(await withSyncLock(repoDir, async () => "recovered")).toBe("recovered");
 		expect(fs.existsSync(getLockPath())).toBe(false);
 	}, 20_000);
 
 	it("does not reap a dead holder's lock dir past the reap cap", async () => {
 		await killedHolder();
-		const old = new Date(Date.now() - 110_000);
-		fs.utimesSync(getLockPath(), old, old);
+		ageLock(110_000);
 		const err = await withSyncLock(repoDir, async () => "never", { timeoutMs: 600 }).catch(
 			(e: unknown) => e,
 		);
@@ -360,7 +382,8 @@ fs.utimesSync(lockPath, t, t);`);
 			await withSyncLock(
 				repoDir,
 				async () => {
-					const t = new Date(Date.now() - 50_000);
+					// Forward shift: an mtime below the birthtime rewrites it on APFS/BSD (see ageLock).
+					const t = new Date(Date.now() + 50_000);
 					fs.utimesSync(getLockPath(), t, t);
 					await untilCompromised();
 				},
