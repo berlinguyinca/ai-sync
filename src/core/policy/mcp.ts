@@ -78,7 +78,8 @@ function toRepo(value: string, home: string): string {
 	return JSON.parse(rewritePathsForRepo(JSON.stringify(value), home)) as string;
 }
 
-function slugOf(name: string): string {
+/** Stable server id for a harness entry name (the `server` of an `InlineSecret`). */
+export function slugOf(name: string): string {
 	const slug = slugify(name);
 	if (slug !== "") return slug;
 	return `server-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
@@ -390,6 +391,7 @@ function ingest(servers: unknown, read: Reader, c: Collected, at: string): void 
 }
 
 interface SourceDef {
+	harness: HarnessId;
 	/** Config file path and the label reported for it (never an absolute home path). */
 	locate: (home: string) => { file: string; source: string };
 	kind: "json" | "toml";
@@ -419,30 +421,46 @@ function under(
 // Mirrors getCodexConfigDir / getOpenCodeConfigDir / getPiConfigDir, relative to `home`.
 const SOURCES: SourceDef[] = [
 	{
+		harness: "claude",
 		locate: (home) => ({ file: path.join(home, ".claude.json"), source: ".claude.json" }),
 		kind: "json",
 		pick: (d) => d.mcpServers,
 		read: (s) => (n, v) => readClaudeLike(n, v, "claude", s),
 	},
 	{
+		harness: "codex",
 		locate: (home) => under(home, "CODEX_HOME", [".codex"], ["config.toml"]),
 		kind: "toml",
 		pick: (d) => d.mcp_servers,
 		read: (s) => (n, v) => readCodexServer(n, v, s),
 	},
 	{
+		harness: "opencode",
 		locate: (home) => under(home, "XDG_CONFIG_HOME", [".config"], ["opencode", "opencode.json"]),
 		kind: "json",
 		pick: (d) => d.mcp,
 		read: (s) => (n, v) => readOpenCodeServer(n, v, s),
 	},
 	{
+		harness: "pi",
 		locate: (home) => under(home, "PI_CODING_AGENT_DIR", [".pi", "agent"], ["mcp.json"]),
 		kind: "json",
 		pick: (d) => d.mcpServers,
 		read: (s) => (n, v) => readClaudeLike(n, v, "pi", s),
 	},
 ];
+
+/** Where an `InlineSecret.source` label lives on disk, and which harness reads it. */
+export function locateMcpSource(
+	home: string,
+	source: string,
+): { file: string; harness: HarnessId } | undefined {
+	for (const def of SOURCES) {
+		const found = def.locate(home);
+		if (found.source === source) return { file: found.file, harness: def.harness };
+	}
+	return undefined;
+}
 
 /**
  * Reads MCP servers from `~/.claude.json`, `$CODEX_HOME|~/.codex/config.toml`,

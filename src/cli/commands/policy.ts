@@ -31,8 +31,10 @@ import {
 	writeLedger,
 } from "../../core/policy/ingest.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
+import { importMcp } from "../../core/policy/mcp.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
 import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
+import { type MigrateResult, migrateInlineSecrets } from "../../core/secrets/migrate-inline.js";
 import {
 	getClaudeDir,
 	getCodexConfigDir,
@@ -192,7 +194,27 @@ async function importPermissionsInto(
 	return imported.report;
 }
 
-export type PolicyImportResult = ImportReport & { permissions: PermissionImport["report"] };
+export type PolicyImportResult = ImportReport & {
+	permissions: PermissionImport["report"];
+	secrets: MigrateResult;
+};
+
+const hasSecretItems = (r: MigrateResult): boolean =>
+	r.moved.length + r.failed.length + r.skipped.length > 0;
+
+/** Moves inline MCP secrets into the encrypted store; the report carries names and reasons only. */
+async function moveInlineSecrets(repoDir: string): Promise<MigrateResult> {
+	const home = getHomeDir();
+	const { inlineSecrets } = await importMcp(home);
+	if (inlineSecrets.length === 0) return { moved: [], failed: [], skipped: [] };
+	const stateDir = getStateDir();
+	const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
+	return migrateInlineSecrets(inlineSecrets, {
+		home,
+		ctx: { repoDir, home, stateDir },
+		backupRoot: path.join(stateDir, "backups", "policy", `${stamp}-${process.pid}`),
+	});
+}
 
 export interface PolicyImportOptions {
 	repoDir?: string;
@@ -225,10 +247,12 @@ export async function handlePolicyImport(
 				taken.add(name);
 				await writeInsidePolicy(repoDir, path.join(rulesDir, name), serializeFragment(f));
 			}
+			const secrets = await moveInlineSecrets(repoDir);
 			const reportFile = path.join(repoDir, "policy", "import-report.json");
-			await writeInsidePolicy(repoDir, reportFile, `${JSON.stringify(report, null, 2)}\n`);
+			const saved = hasSecretItems(secrets) ? { ...report, secrets } : report;
+			await writeInsidePolicy(repoDir, reportFile, `${JSON.stringify(saved, null, 2)}\n`);
 			const permissions = await importPermissionsInto(repoDir, existing);
-			return { ...report, permissions };
+			return { ...report, permissions, secrets };
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
 	);
@@ -397,8 +421,12 @@ function formatDiffTable(report: PolicyDiffReport): string[] {
 function formatImportSummary(report: PolicyImportResult): string[] {
 	const unparsed = report.permissions.denies.filter((d) => d.entry.startsWith("unparsed"));
 	const n = report.merged.length;
+	const { moved, failed, skipped } = report.secrets;
 	return [
 		pc.green(`Imported ${n} fragment${n === 1 ? "" : "s"} into policy/rules (not committed).`),
+		...moved.map((m) => pc.green(`  secret moved to the encrypted store: ${m}`)),
+		...failed.map((f) => pc.red(`  secret NOT moved: ${f.name} (${f.reason})`)),
+		...skipped.map((f) => pc.yellow(`  secret left in place: ${f.name} (${f.reason})`)),
 		`${report.duplicatesCollapsed.length} duplicate(s) collapsed, ${report.unmapped.length} unmapped.`,
 		...report.unmapped.map((u) => pc.yellow(`  unmapped: ${u}`)),
 		...unparsed.map((d) => pc.yellow(`  review ${d.harness}: ${d.entry}`)),
@@ -445,7 +473,7 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 					lockTimeoutMs: io.lockTimeoutMs,
 				});
 				for (const line of formatImportSummary(report)) io.out(line);
-				process.exitCode = 0;
+				process.exitCode = report.secrets.failed.length > 0 ? EXIT_ERROR : 0;
 			} catch (error) {
 				fail(io, "Policy import", error);
 			}
