@@ -5,6 +5,7 @@ import { getCodexConfigDir } from "../../../platform/paths.js";
 import { resolveAllow } from "../permissions.js";
 import type { FloorRule, Policy, Unsupported } from "../schema.js";
 import type { HarnessRender, RenderCtx } from "../write.js";
+import { codexMcpServers } from "./mcp-toml.js";
 
 /**
  * Codex permissions renderer: never-approve posture plus an execpolicy forbidden floor.
@@ -175,8 +176,10 @@ export function renderCodexPermissions(p: Policy, ctx: RenderCtx): HarnessRender
 
 	// Nested keys cannot be owned individually; own the whole top-level table only while
 	// a key to remove exists, so a clean config is never rewritten.
+	// When the MCP renderer owns `mcp_servers` (it replaces the table whole, so `approve` goes
+	// too), claiming it here would re-write a stale copy if this file is applied second.
 	const servers = stripKey(current?.mcp_servers, "approve");
-	if (servers.removed) {
+	if (servers.removed && Object.keys(codexMcpServers(p).servers).length === 0) {
 		owned.push("mcp_servers");
 		next.mcp_servers = servers.value;
 	}
