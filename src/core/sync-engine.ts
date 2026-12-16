@@ -26,6 +26,7 @@ import { expandPathsForLocal, PathRewriteError, rewritePathsForRepo } from "./pa
 import type { ProvisionResult } from "./provisioner.js";
 import { discoverTools, preflightCheck, provision, writeManifest } from "./provisioner.js";
 import { type AllowlistFn, scanDirectory } from "./scanner.js";
+import { type SecretFinding, scanForSecrets } from "./secret-scan.js";
 import { loadSyncConfig, type SyncConfig } from "./sync-config.js";
 import {
 	advanceJournal,
@@ -214,6 +215,8 @@ export interface SyncPushResult {
 	skippedLinks?: string[];
 	/** True when another ai-sync process held the sync lock; nothing was run. */
 	lockBusy?: true;
+	/** Secrets found in content a push would stage; the push was blocked. Never holds values. */
+	secretFindings?: SecretFinding[];
 }
 
 /**
@@ -390,6 +393,68 @@ async function untrackIgnoredPaths(syncRepoDir: string): Promise<string[]> {
 	return tracked;
 }
 
+/** A repo write deferred until the secret scan has passed. */
+interface QueuedWrite {
+	/** Environment the write belongs to; per-env failures are recorded, not thrown. */
+	envId?: string;
+	srcPath: string;
+	destPath: string;
+	repoPath: string;
+	content: string;
+	/** False when the repo already holds exactly this content (never re-scanned). */
+	changed: boolean;
+}
+
+/** True when the repo file at `destPath` already holds exactly `content`. */
+async function isUnchanged(destPath: string, content: string): Promise<boolean> {
+	try {
+		return (await fs.readFile(destPath)).equals(Buffer.from(content));
+	} catch (err) {
+		if (isNotFound(err)) return false;
+		throw err;
+	}
+}
+
+/** Message listing findings as `path:line ruleId`, never values. */
+function formatSecretFindings(findings: readonly SecretFinding[]): string {
+	const list = findings.map((f) => `${f.path}:${f.line} ${f.ruleId}`).join(", ");
+	return `Push blocked: ${findings.length} secret finding(s): ${list}. Nothing was committed or pushed. Remove the secret, or add "ai-sync:allow-secret <ruleId>" on the same line for a deliberate false positive.`;
+}
+
+/** Reads repo files for scanning; files that vanished are skipped. */
+async function readRepoFilesForScan(
+	repoDir: string,
+	paths: readonly string[],
+): Promise<{ path: string; content: string }[]> {
+	const files: { path: string; content: string }[] = [];
+	for (const p of paths) {
+		try {
+			files.push({ path: p, content: await fs.readFile(path.join(repoDir, p), "utf8") });
+		} catch (err) {
+			if (!isNotFound(err)) throw err;
+		}
+	}
+	return files;
+}
+
+function blockedPushResult(
+	findings: SecretFinding[],
+	errors: Record<string, string> | undefined,
+	skippedLinks: string[],
+	dryRun: boolean | undefined,
+): SyncPushResult {
+	return {
+		filesUpdated: 0,
+		pushed: false,
+		message: formatSecretFindings(findings),
+		fileChanges: [],
+		errors: { ...errors, secrets: formatSecretFindings(findings) },
+		secretFindings: findings,
+		skippedLinks: skippedLinks.length > 0 ? skippedLinks : undefined,
+		dryRun,
+	};
+}
+
 /**
  * Pushes local config files to the sync repo and remote.
  */
@@ -427,6 +492,9 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	const skippedLinks: string[] = [];
 	/** Dry run only: changes a real push would stage, computed without writing. */
 	const planned: FileChange[] = [];
+	/** Writes and prunes held back until the secret scan passes (real push only). */
+	const queued: QueuedWrite[] = [];
+	const queuedRemovals: { envId?: string; target: string }[] = [];
 	const envs = options.filterEnv
 		? (options.environments ?? []).filter((e) => e.id === options.filterEnv)
 		: (options.environments ?? []);
@@ -478,12 +546,16 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 							continue;
 						}
 					}
-					if (options.dryRun) {
-						await planWrite(planned, `${env.id}/${relativePath}`, destPath, content);
-						continue;
-					}
-					await fs.mkdir(path.dirname(destPath), { recursive: true });
-					await writeFilePreservingMode(srcPath, destPath, content);
+					const repoPath = `${env.id}/${relativePath}`;
+					if (options.dryRun) await planWrite(planned, repoPath, destPath, content);
+					queued.push({
+						envId: env.id,
+						srcPath,
+						destPath,
+						repoPath,
+						content,
+						changed: !(await isUnchanged(destPath, content)),
+					});
 				}
 
 				// Delete files from repo subdir that no longer exist locally.
@@ -506,7 +578,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 							planned.push({ path: `${env.id}/${repoFile}`, type: "deleted" });
 							continue;
 						}
-						await fs.rm(path.join(repoSubdir, repoFile), { force: true });
+						queuedRemovals.push({ envId: env.id, target: path.join(repoSubdir, repoFile) });
 					}
 				}
 
@@ -535,12 +607,14 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				verboseLog(options, "Rewriting paths in settings.json");
 				content = rewritePathsForRepo(content, homeDir);
 			}
-			if (options.dryRun) {
-				await planWrite(planned, relativePath, destPath, content);
-				continue;
-			}
-			await fs.mkdir(path.dirname(destPath), { recursive: true });
-			await writeFilePreservingMode(srcPath, destPath, content);
+			if (options.dryRun) await planWrite(planned, relativePath, destPath, content);
+			queued.push({
+				srcPath,
+				destPath,
+				repoPath: relativePath,
+				content,
+				changed: !(await isUnchanged(destPath, content)),
+			});
 		}
 
 		// Delete files from repo that no longer exist locally
@@ -553,7 +627,41 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				continue;
 			}
 			verboseLog(options, `Removing deleted file: ${repoFile}`);
-			await fs.rm(path.join(syncRepoDir, repoFile), { force: true });
+			queuedRemovals.push({ target: path.join(syncRepoDir, repoFile) });
+		}
+	}
+
+	// Scan the exact content a push would put in the repo, before any repo write, commit or push.
+	// A dry run runs the same scan and reports the same findings.
+	const scan = await scanForSecrets(
+		queued.filter((q) => q.changed).map((q) => ({ path: q.repoPath, content: q.content })),
+	);
+	if (scan.findings.length > 0) {
+		return blockedPushResult(scan.findings, errors, skippedLinks, options.dryRun);
+	}
+
+	if (!options.dryRun) {
+		// Same failure policy as before the scan existed: a per-env I/O failure is recorded in
+		// errors (that env stops), SyncError and v1 failures abort the push.
+		const failedEnvs = new Set<string>();
+		const guarded = async (envId: string | undefined, op: () => Promise<void>): Promise<void> => {
+			if (envId !== undefined && failedEnvs.has(envId)) return;
+			try {
+				await op();
+			} catch (err) {
+				if (envId === undefined || err instanceof SyncError) throw err;
+				failedEnvs.add(envId);
+				errors[envId] = err instanceof Error ? err.message : String(err);
+			}
+		};
+		for (const q of queued) {
+			await guarded(q.envId, async () => {
+				await fs.mkdir(path.dirname(q.destPath), { recursive: true });
+				await writeFilePreservingMode(q.srcPath, q.destPath, q.content);
+			});
+		}
+		for (const r of queuedRemovals) {
+			await guarded(r.envId, () => fs.rm(r.target, { force: true }));
 		}
 	}
 
@@ -699,6 +807,23 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	if (repoVersion === 2 && (hasFragments || hasTools)) {
 		await migrateToV3(syncRepoDir);
 		filesToStage.push(".sync-version");
+	}
+
+	// Repo content the queued scan did not cover (hand-edited shared fragments, tool manifest):
+	// scan what is about to be staged. Nothing is written back or reverted here; the files are
+	// the user's own, so the push just stops before staging, committing or pushing.
+	const covered = new Set(queued.map((q) => q.repoPath));
+	const changedInRepo = new Set(stageFiles.map((f) => f.path));
+	const stageScan = await scanForSecrets(
+		await readRepoFilesForScan(
+			syncRepoDir,
+			filesToStage.filter(
+				(f) => !covered.has(f) && (changedInRepo.has(f) || f === "tools/manifest.json"),
+			),
+		),
+	);
+	if (stageScan.findings.length > 0) {
+		return blockedPushResult(stageScan.findings, errorsResult, skippedLinks, options.dryRun);
 	}
 
 	if (filesToStage.length > 0) {
