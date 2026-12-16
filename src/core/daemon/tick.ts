@@ -51,7 +51,15 @@ const STATE_FILE = "daemon-state.json";
 export async function readDaemonState(stateDir: string = getStateDir()): Promise<DaemonState> {
 	try {
 		const parsed: unknown = JSON.parse(await fs.readFile(path.join(stateDir, STATE_FILE), "utf-8"));
-		return typeof parsed === "object" && parsed !== null ? (parsed as DaemonState) : {};
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+		const raw = parsed as Record<string, unknown>;
+		const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+		return {
+			lastRemoteHead: str(raw.lastRemoteHead),
+			lastTickAt: str(raw.lastTickAt),
+			lastResult: str(raw.lastResult) as DaemonState["lastResult"],
+			lastError: str(raw.lastError),
+		};
 	} catch {
 		return {}; // missing or corrupt: the next tick simply pulls
 	}
@@ -140,8 +148,11 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 			const detail = Object.entries(pull.errors).map(([k, v]) => `${k}: ${v}`);
 			return { kind: "error", message: `pull applied partially (${detail.join("; ")})` };
 		}
+		if (pull.conflicts?.length) {
+			// Both sides changed a file: local copy was kept. Never publish over it unattended.
+			return { kind: "conflict", files: pull.conflicts.map((c) => c.path) };
+		}
 		pulledHead = seen;
-		state.lastRemoteHead = seen;
 	}
 
 	let ingested = 0;
@@ -171,7 +182,9 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 	}
 
 	const files = ingested + (push.pushed ? push.filesUpdated : 0);
-	state.lastRemoteHead = (await remoteHead(ctx.repoDir, remote, branch)) ?? state.lastRemoteHead;
+	// Store the head we hold, never a re-queried remote: a commit that landed mid-tick was not
+	// applied and must be seen as new by the next tick.
+	state.lastRemoteHead = (await gitClient(ctx.repoDir).revparse(["HEAD"])).trim();
 	if (files > 0) return { kind: "pushed", files };
 	if (pulledHead !== undefined || gate.kind === "pulled-first") {
 		return { kind: "pulled", head: state.lastRemoteHead ?? pulledHead ?? "" };

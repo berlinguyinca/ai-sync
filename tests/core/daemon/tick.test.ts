@@ -219,4 +219,41 @@ describe("daemon tick", () => {
 		expect(files).toContain("policy/rules/style.md");
 		expect(files).toContain("policy/rules/extra.md");
 	});
+
+	it("treats a corrupt state file as empty and pulls", async () => {
+		const dir = path.join(a.home, ".local", "state", "ai-sync");
+		await fs.mkdir(dir, { recursive: true });
+		await fs.writeFile(path.join(dir, "daemon-state.json"), '{"lastRemoteHead":123}');
+		expect(await as(a, () => readDaemonState())).toMatchObject({ lastRemoteHead: undefined });
+		await fs.writeFile(path.join(dir, "daemon-state.json"), "[]");
+		expect(await as(a, () => readDaemonState())).toEqual({});
+	});
+
+	it("stores the head it holds, so a commit landing after the tick is pulled next time", async () => {
+		await writeRule(a.repoDir, "style", "Be terse.");
+		await tickOn(a);
+		await tickOn(b);
+		await writeRule(b.repoDir, "later", "Later rule.");
+		await tickOn(b);
+		expect((await as(a, () => readDaemonState())).lastRemoteHead).not.toBe(await remoteHead());
+		expect((await tickOn(a)).kind).toBe("pulled");
+		expect(await read(path.join(a.home, ".codex", "AGENTS.md"))).toContain("Later rule.");
+	});
+
+	it("reports a per-file pull conflict as a conflict and publishes nothing", async () => {
+		await fs.mkdir(path.join(b.home, ".claude"), { recursive: true });
+		await fs.writeFile(path.join(b.home, ".claude", "CLAUDE.md"), "base\n");
+		await tickOn(a);
+		await fs.writeFile(path.join(a.home, ".claude", "CLAUDE.md"), "base\n");
+		await tickOn(a);
+		await tickOn(b);
+		await fs.writeFile(path.join(a.home, ".claude", "CLAUDE.md"), "from A\n");
+		await fs.writeFile(path.join(b.home, ".claude", "CLAUDE.md"), "from B\n");
+		expect((await tickOn(b)).kind).toBe("pushed");
+		const before = await remoteHead();
+		const result = await tickOn(a);
+		expect(result.kind).toBe("conflict");
+		expect(await remoteHead()).toBe(before);
+		expect(tickExitCode(result)).toBe(1);
+	});
 });
