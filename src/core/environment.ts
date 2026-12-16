@@ -225,14 +225,7 @@ export class PiEnvironment implements Environment {
 	}
 
 	getSyncTargets(): readonly string[] {
-		return [
-			"extensions/",
-			"engineering-panel/",
-			"bin/",
-			"prompts/",
-			"skills/",
-			"settings.json",
-		];
+		return ["extensions/", "engineering-panel/", "bin/", "prompts/", "skills/", "settings.json"];
 	}
 
 	// AGENTS.md is owned by the agent-rules repo (pinned by herdr-engineering fleet
