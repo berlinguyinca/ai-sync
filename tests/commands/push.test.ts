@@ -274,4 +274,29 @@ describe("push CLI action (integration)", () => {
 		expect(errOutput).toContain("Push failed:");
 		expect(process.exitCode).toBe(1);
 	});
+
+	it("prints path:line ruleId for a planted secret, never the value, and exits 1", async () => {
+		const { syncRepoDir, claudeDir, bareDir } = await createTestEnv(tmpDir);
+		const token = ["gh", "p_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"].join("");
+		await fs.writeFile(path.join(claudeDir, "CLAUDE.md"), `# notes\nkey: ${token}\n`);
+		const before = await gitClient(bareDir).raw("rev-parse", "main");
+
+		await createProgram().parseAsync([
+			"node",
+			"test",
+			"push",
+			"--repo-path",
+			syncRepoDir,
+			"--claude-dir",
+			claudeDir,
+		]);
+
+		const errOutput = errorSpy.mock.calls.map((c) => c[0]).join("\n");
+		const all = `${errOutput}\n${logSpy.mock.calls.map((c) => c[0]).join("\n")}`;
+		expect(errOutput).toMatch(/CLAUDE\.md:2 \S*github/i);
+		expect(all).not.toContain(token);
+		expect(all).not.toContain("No changes to push");
+		expect(process.exitCode).toBe(1);
+		expect(await gitClient(bareDir).raw("rev-parse", "main")).toBe(before);
+	});
 });
