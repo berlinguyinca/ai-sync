@@ -21,7 +21,7 @@ const openCodeRef: Ref = (n) => `{env:${n}}`;
 const refs = (names: string[], ref: Ref): Json => Object.fromEntries(names.map((n) => [n, ref(n)]));
 
 /** Env names on a url server have nowhere to go (the model has no headers): report, never drop silently. */
-function urlEnvIssue(harness: HarnessId, s: McpServer): Unsupported[] {
+export function urlEnvIssue(harness: HarnessId, s: McpServer): Unsupported[] {
 	if (s.transport === "stdio" || s.env.length === 0) return [];
 	return [
 		{
@@ -32,7 +32,7 @@ function urlEnvIssue(harness: HarnessId, s: McpServer): Unsupported[] {
 	];
 }
 
-function toClaude(s: McpServer): Json {
+export function toClaude(s: McpServer): Json {
 	if (s.transport !== "stdio") return { type: s.transport, url: s.url };
 	return {
 		type: "stdio",
