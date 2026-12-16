@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as YAML from "yaml";
 import { scanForSecrets } from "../../../src/core/secret-scan.js";
 import {
 	getSecret,
@@ -96,6 +97,37 @@ describe.skipIf(!haveTools)("secrets store (real sops + age)", () => {
 		fs.chmodSync(local, 0o600);
 		expect(await getSecret("LOCAL_ONLY", ctx)).toBe("local-synthetic");
 		expect(await getSecret("NOPE_NOT_SET", ctx)).toBeUndefined();
+	});
+
+	it("does not leak secret lines from malformed local YAML", async () => {
+		const local = path.join(ctx.stateDir as string, "secrets.local.yaml");
+		fs.writeFileSync(local, "API_KEY: hunter2secret: [oops\n", { mode: 0o600 });
+		const err = await getSecret("API_KEY", ctx).catch((e: Error) => e);
+		expect(err).toBeInstanceOf(SecretsError);
+		expect((err as Error).message).not.toContain("hunter2secret");
+	});
+
+	it("rejects reserved and prototype names", async () => {
+		for (const n of ["sops", "__proto__", "constructor", "toString"]) {
+			await expect(setSecret(n, VALUE, ctx)).rejects.toThrow(/invalid secret name/);
+			await expect(getSecret(n, ctx)).rejects.toThrow(/invalid secret name/);
+		}
+	});
+
+	it("refuses to rewrite a store with non-string entries", async () => {
+		await setSecret("A_KEY", VALUE, ctx);
+		const file = path.join(ctx.repoDir, SECRETS_FILE);
+		const doc = YAML.parse(fs.readFileSync(file, "utf8"));
+		doc.NESTED = { x: 1 };
+		fs.writeFileSync(file, YAML.stringify(doc));
+		await expect(setSecret("B_KEY", VALUE, ctx)).rejects.toThrow();
+	});
+
+	it("refuses a symlinked local secrets file", async () => {
+		const real = path.join(root, "real.yaml");
+		fs.writeFileSync(real, "L: v\n", { mode: 0o600 });
+		fs.symlinkSync(real, path.join(ctx.stateDir as string, "secrets.local.yaml"));
+		await expect(getSecret("L", ctx)).rejects.toThrow();
 	});
 
 	it("requires recipients and rejects bad names", async () => {

@@ -56,8 +56,10 @@ function stateDirOf(ctx: SecretsContext): string {
 	return path.join(base, "ai-sync");
 }
 
+const RESERVED_NAMES = new Set(["sops", "__proto__", "constructor", "prototype"]);
+
 function assertName(name: string): void {
-	if (!NAME_RE.test(name)) {
+	if (!NAME_RE.test(name) || RESERVED_NAMES.has(name) || name in Object.prototype) {
 		throw new SecretsError("invalid secret name (expected [A-Za-z_][A-Za-z0-9_]*)");
 	}
 }
@@ -96,8 +98,9 @@ function runSops(
 }
 
 function failure(action: string, r: SopsResult, redact: string[] = []): SecretsError {
-	let detail = r.stderr.trim().slice(0, 300);
+	let detail = r.stderr.trim();
 	for (const v of redact) if (v) detail = detail.split(v).join("[redacted]");
+	detail = detail.slice(0, 300);
 	return new SecretsError(`sops ${action} failed (exit ${r.code})${detail ? `: ${detail}` : ""}`);
 }
 
@@ -124,6 +127,15 @@ function readRecipients(repoDir: string): string[] {
 	return keys;
 }
 
+/** Parse YAML without ever surfacing the library message (it quotes the offending source line). */
+function parseYamlSafe(raw: string, what: string): unknown {
+	try {
+		return YAML.parse(raw);
+	} catch {
+		throw new SecretsError(`${what} is not valid YAML`);
+	}
+}
+
 function readStoreDoc(ctx: SecretsContext): Record<string, unknown> | undefined {
 	const file = path.join(ctx.repoDir, SECRETS_FILE);
 	let raw: string;
@@ -133,7 +145,7 @@ function readStoreDoc(ctx: SecretsContext): Record<string, unknown> | undefined 
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw err;
 	}
-	const doc: unknown = YAML.parse(raw);
+	const doc: unknown = parseYamlSafe(raw, SECRETS_FILE);
 	if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
 		throw new SecretsError(`${SECRETS_FILE} is not a YAML mapping`);
 	}
@@ -154,11 +166,14 @@ async function decryptStore(ctx: SecretsContext): Promise<Record<string, string>
 		ctx,
 	);
 	if (r.code !== 0) throw failure("decrypt", r);
-	const doc: unknown = YAML.parse(r.stdout);
-	const out: Record<string, string> = {};
+	const doc: unknown = parseYamlSafe(r.stdout, "decrypted secrets");
+	const out: Record<string, string> = Object.create(null);
 	if (doc && typeof doc === "object") {
 		for (const [k, v] of Object.entries(doc as Record<string, unknown>)) {
-			if (typeof v === "string") out[k] = v;
+			if (typeof v !== "string") {
+				throw new SecretsError(`${SECRETS_FILE} has a non-string entry; refusing to rewrite it`);
+			}
+			out[k] = v;
 		}
 	}
 	return out;
@@ -166,19 +181,26 @@ async function decryptStore(ctx: SecretsContext): Promise<Record<string, string>
 
 function readLocal(ctx: SecretsContext): Record<string, unknown> | undefined {
 	const file = path.join(stateDirOf(ctx), LOCAL_SECRETS_FILE);
-	let st: fs.Stats;
+	let fd: number;
 	try {
-		st = fs.statSync(file);
+		fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw err;
 	}
-	if ((st.mode & 0o077) !== 0) {
-		throw new SecretsError(
-			`${LOCAL_SECRETS_FILE} must not be accessible by group/others (mode ${(st.mode & 0o777).toString(8)}); run chmod 600`,
-		);
+	let raw: string;
+	try {
+		const st = fs.fstatSync(fd);
+		if ((st.mode & 0o077) !== 0) {
+			throw new SecretsError(
+				`${LOCAL_SECRETS_FILE} must not be accessible by group/others (mode ${(st.mode & 0o777).toString(8)}); run chmod 600`,
+			);
+		}
+		raw = fs.readFileSync(fd, "utf8");
+	} finally {
+		fs.closeSync(fd);
 	}
-	const doc: unknown = YAML.parse(fs.readFileSync(file, "utf8"));
+	const doc: unknown = parseYamlSafe(raw, LOCAL_SECRETS_FILE);
 	return doc && typeof doc === "object" && !Array.isArray(doc)
 		? (doc as Record<string, unknown>)
 		: {};
@@ -197,13 +219,13 @@ export async function getSecret(name: string, ctx: SecretsContext): Promise<stri
 	if (fromEnv) return fromEnv;
 
 	const doc = readStoreDoc(ctx);
-	if (doc && name in doc && name !== "sops") {
+	if (doc && Object.hasOwn(doc, name)) {
 		const decrypted = await decryptStore(ctx);
-		if (name in decrypted) return decrypted[name];
+		if (Object.hasOwn(decrypted, name)) return decrypted[name];
 	}
 
 	const local = readLocal(ctx);
-	const v = local?.[name];
+	const v = local && Object.hasOwn(local, name) ? local[name] : undefined;
 	return typeof v === "string" ? v : undefined;
 }
 
@@ -212,7 +234,7 @@ export async function setSecret(name: string, value: string, ctx: SecretsContext
 	assertName(name);
 	const recipients = readRecipients(ctx.repoDir);
 	const existing = readStoreDoc(ctx) ? await decryptStore(ctx) : {};
-	const next = { ...existing, [name]: value };
+	const next: Record<string, string> = { ...existing, [name]: value };
 	const plaintext = YAML.stringify(next);
 	const redact = Object.values(next);
 
