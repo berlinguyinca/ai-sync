@@ -199,3 +199,40 @@ describe("ingestWithHeadGate: push race", () => {
 		expect(out.kind).toBe("conflict");
 	});
 });
+
+describe("ingestWithHeadGate: safety limits", () => {
+	it("never sends a conflict in permissions.yaml to the AI resolver", async () => {
+		const perm = (n: string) => `posture: ${n}\n`;
+		await fs.mkdir(path.join(fx.repoDir, "policy"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "policy", "permissions.yaml"), perm("no-prompts"));
+		await commitPush(fx.repoDir, "perm");
+		let asked = false;
+		const resolver = resolverOf((i) => {
+			asked = true;
+			return i.local;
+		});
+		const out = await gate({
+			merge: { config: defaultMergeConfig(), resolver },
+			ingest: async () => {
+				await git(other, "pull", "origin", "main");
+				await fs.writeFile(path.join(other, "policy", "permissions.yaml"), "posture: prompts\n");
+				await commitPush(other, "race");
+				await fs.writeFile(path.join(fx.repoDir, "policy", "permissions.yaml"), "posture: x\n");
+			},
+		});
+		expect(out.kind).toBe("conflict");
+		expect(asked).toBe(false);
+		expect(await read(path.join(stateDir, "conflict.json"))).toContain("not AI-mergeable");
+		expect(await git(fx.repoDir, "status", "--porcelain")).toBe("");
+	});
+
+	it("records a failure instead of throwing when the tree is dirty during pull-first", async () => {
+		await git(other, "pull", "origin", "main");
+		await writeRule(other, "style", "Remote.");
+		await commitPush(other, "remote");
+		await fs.writeFile(path.join(fx.repoDir, "README.md"), "dirty\n");
+		const out = await gate({});
+		expect(out.kind).toBe("conflict");
+		expect(await read(path.join(stateDir, "conflict.json"))).toContain("fetch/rebase failed");
+	});
+});

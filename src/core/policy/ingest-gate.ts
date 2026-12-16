@@ -60,58 +60,107 @@ async function abortMerge(repoDir: string): Promise<void> {
 	}
 }
 
-/** Merges `remote/branch` with a merge commit, resolving conflicted `policy/` files by AI merge. */
+const AI_MERGEABLE = /^policy\/rules\/[^/]+\.md$/;
+const oneLine = (e: unknown): string =>
+	(e instanceof Error ? e.message : String(e)).split("\n")[0]?.slice(0, 200) ?? "unknown error";
+
+/**
+ * Merges `remote/branch` with a merge commit, resolving conflicted rule fragments by AI merge.
+ * Only `policy/rules/*.md` goes to the resolver: permissions, hooks, MCP, skills and tombstones
+ * are security-relevant and conflicts there are recorded for a human. Always leaves no merge
+ * in progress on failure.
+ */
 async function mergeWithResolver(ctx: GateContext, files: string[]): Promise<Reconciled> {
 	const { repoDir } = ctx;
-	const remote = ctx.remote ?? "origin";
-	const branch = ctx.branch ?? "main";
 	const git = gitClient(repoDir);
 	const fail = async (reason: string): Promise<Reconciled> => {
 		await abortMerge(repoDir);
 		return { kind: "conflict", files, reason };
 	};
 	if (!ctx.merge) return { kind: "conflict", files, reason: "no AI merge resolver configured" };
-	if (files.some((f) => !f.startsWith("policy/"))) {
-		return { kind: "conflict", files, reason: "conflict outside policy/" };
+	if (files.some((f) => !AI_MERGEABLE.test(f))) {
+		return { kind: "conflict", files, reason: "conflict outside policy/rules (not AI-mergeable)" };
 	}
 	try {
-		await git.raw(["merge", "--no-ff", "--no-commit", `${remote}/${branch}`]);
-	} catch {
-		// conflicts leave the merge in progress; resolved or aborted below
-	}
-	const config = { ...ctx.merge.config, autoApply: true };
-	for (const file of files) {
-		const [base, local, theirs] = await Promise.all([
-			showStage(repoDir, 1, file),
-			showStage(repoDir, 2, file),
-			showStage(repoDir, 3, file),
-		]);
-		if (local === null || theirs === null) return fail(`${file} was deleted on one side`);
-		const res = await tryAiMerge(
-			{ relativePath: file, envName: ctx.merge.envName ?? "policy", base, local, remote: theirs },
-			{ config, resolver: ctx.merge.resolver, syncRepoDir: repoDir },
-		);
-		if (res.kind !== "applied") {
-			return fail(`AI merge of ${file}: ${res.kind === "fallback" ? res.reason : "not applied"}`);
+		try {
+			await git.raw([
+				"merge",
+				"--no-ff",
+				"--no-commit",
+				`${ctx.remote ?? "origin"}/${ctx.branch ?? "main"}`,
+			]);
+		} catch {
+			// conflicts leave the merge in progress; checked below
 		}
-		if (MARKER.test(res.mergedContent)) return fail(`AI merge of ${file} left conflict markers`);
-		await fs.writeFile(path.join(repoDir, file), res.mergedContent);
-		await git.add(file);
-	}
-	try {
-		await loadPolicy(repoDir);
+		const unmerged = (await git.raw(["diff", "--name-only", "--diff-filter=U"]))
+			.split("\n")
+			.filter(Boolean);
+		if (unmerged.length === 0 && !(await mergeInProgress(repoDir))) {
+			return await fail("git merge failed before producing conflicts");
+		}
+		if (unmerged.some((f) => !AI_MERGEABLE.test(f))) {
+			return await fail("merge conflict outside policy/rules (not AI-mergeable)");
+		}
+		const config = { ...ctx.merge.config, autoApply: true };
+		for (const file of unmerged) {
+			const [base, local, theirs] = await Promise.all([
+				showStage(repoDir, 1, file),
+				showStage(repoDir, 2, file),
+				showStage(repoDir, 3, file),
+			]);
+			if (local === null || theirs === null) return await fail(`${file} was deleted on one side`);
+			const res = await tryAiMerge(
+				{ relativePath: file, envName: ctx.merge.envName ?? "policy", base, local, remote: theirs },
+				{ config, resolver: ctx.merge.resolver, syncRepoDir: repoDir },
+			);
+			if (res.kind !== "applied") {
+				return await fail(
+					`AI merge of ${file}: ${res.kind === "fallback" ? oneLine(res.reason) : "not applied"}`,
+				);
+			}
+			if (MARKER.test(res.mergedContent)) {
+				return await fail(`AI merge of ${file} left conflict markers`);
+			}
+			await fs.writeFile(path.join(repoDir, file), res.mergedContent);
+			await git.add(file);
+		}
+		try {
+			await loadPolicy(repoDir);
+		} catch (error) {
+			const n = (error as { issues?: unknown[] }).issues?.length;
+			return await fail(`merged policy failed validation${n ? ` (${n} issues)` : ""}`);
+		}
+		await git.raw(["commit", "--no-edit"]);
+		return { kind: "pulled" };
 	} catch (error) {
-		const n = (error as { issues?: unknown[] }).issues?.length;
-		return fail(`merged policy failed validation${n ? ` (${n} issues)` : ""}`);
+		return await fail(`merge failed: ${oneLine(error)}`);
 	}
-	await git.raw(["commit", "--no-edit"]);
-	return { kind: "pulled" };
+}
+
+async function mergeInProgress(repoDir: string): Promise<boolean> {
+	const p = (await gitClient(repoDir).raw(["rev-parse", "--git-path", "MERGE_HEAD"])).trim();
+	try {
+		await fs.access(path.resolve(repoDir, p));
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 async function reconcile(ctx: GateContext): Promise<Reconciled> {
-	const out = await fetchAndRebase(ctx.repoDir, ctx.remote ?? "origin", ctx.branch ?? "main");
+	let out: Awaited<ReturnType<typeof fetchAndRebase>>;
+	try {
+		out = await fetchAndRebase(ctx.repoDir, ctx.remote ?? "origin", ctx.branch ?? "main");
+	} catch (error) {
+		return { kind: "conflict", files: [], reason: `fetch/rebase failed: ${oneLine(error)}` };
+	}
 	if (out.kind === "up-to-date") return { kind: "unchanged" };
 	if (out.kind === "conflict") return mergeWithResolver(ctx, out.files);
+	try {
+		await loadPolicy(ctx.repoDir);
+	} catch {
+		return { kind: "conflict", files: [], reason: "rebased policy failed validation" };
+	}
 	return { kind: "pulled" };
 }
 
