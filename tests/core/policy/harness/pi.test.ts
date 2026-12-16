@@ -13,6 +13,7 @@ import type { FloorRule, Policy } from "../../../../src/core/policy/schema.js";
 import { writeOwned } from "../../../../src/core/policy/write.js";
 import { getStateDir } from "../../../../src/platform/paths.js";
 import { createSyncFixture, type SyncFixture } from "../../../helpers/git-fixture.js";
+import { GAP_ALLOWED, GAP_BLOCKED } from "../deny-floor-gaps.js";
 
 const prov = { source: "import:test", addedAt: "2026-11-30T00:00:00Z" };
 const FLOOR: FloorRule[] = [
@@ -197,7 +198,8 @@ rm -rf -- /
 echo $(rm -rf ~)
    `
 			.split("\n")
-			.concat(["rm -rf ${HOME}", 'rm -rf "${HOME}"', "rm -rf ${HOME}/", "rm -rf $HOME\\"]);
+			.concat(["rm -rf ${HOME}", 'rm -rf "${HOME}"', "rm -rf ${HOME}/", "rm -rf $HOME\\"])
+			.concat(GAP_BLOCKED, GAP_ALLOWED);
 
 		it.each(corpus)("agrees on %j", async (command) => {
 			const handler = await loadHandler(await writeExtension());
