@@ -126,6 +126,13 @@ export function registerPushCommand(program: Command): void {
 						}
 						console.log(pc.cyan(result.message));
 					} else if (result.pushed) {
+						if (result.secretScanSkipped) {
+							console.warn(
+								pc.yellow(
+									`Warning: not scanned for secrets (binary, over 1 MiB or unreadable): ${result.secretScanSkipped.join(", ")}`,
+								),
+							);
+						}
 						if (opts.verbose && result.fileChanges.length > 0) {
 							printFileChanges(result.fileChanges);
 						}

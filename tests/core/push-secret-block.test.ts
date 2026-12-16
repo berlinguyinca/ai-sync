@@ -108,17 +108,35 @@ describe("syncPush secret block", () => {
 		expect(await porcelain()).toBe("");
 	});
 
-	it("does not re-flag an unchanged file already in the repo", async () => {
-		// Pre-existing secret committed earlier (history scan is out of scope).
-		await write(path.join(claudeDir, "settings.json"), `{\n  "token": "${ghToken}"\n}\n`);
-		await write(
-			path.join(fx.repoDir, "claude", "settings.json"),
-			`{\n  "token": "${ghToken}"\n}\n`,
-		);
+	it("blocks an uncommitted repo copy identical to local (e.g. left by an interrupted push)", async () => {
+		const body = `{\n  "token": "${ghToken}"\n}\n`;
+		await write(path.join(claudeDir, "settings.json"), body);
+		await write(path.join(fx.repoDir, "claude", "settings.json"), body);
+		const remoteBefore = await remoteHead();
+		const result = await syncPush(opts());
+		expect(result.pushed).toBe(false);
+		expect(result.secretFindings?.[0]?.path).toBe("claude/settings.json");
+		expect(await remoteHead()).toBe(remoteBefore);
+	});
+
+	it("does not re-flag a file already committed and unchanged", async () => {
+		const body = `{\n  "token": "${ghToken}"\n}\n`;
+		await write(path.join(claudeDir, "settings.json"), body);
+		await write(path.join(fx.repoDir, "claude", "settings.json"), body);
+		const git = gitClient(fx.repoDir);
+		await git.add("claude/settings.json");
+		await git.commit("pre-existing (history scan is out of scope)");
 		await write(path.join(claudeDir, "CLAUDE.md"), "# more\n");
 		const result = await syncPush(opts());
 		expect(result.secretFindings).toBeUndefined();
 		expect(result.pushed).toBe(true);
+	});
+
+	it("reports binary files as not scanned instead of silently passing", async () => {
+		await write(path.join(claudeDir, "CLAUDE.md"), "bin\u0000ary\n");
+		const result = await syncPush(opts());
+		expect(result.pushed).toBe(true);
+		expect(result.secretScanSkipped).toEqual(["claude/CLAUDE.md"]);
 	});
 
 	it("honors the inline allow marker for a deliberate false positive", async () => {

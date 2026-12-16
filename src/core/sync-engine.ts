@@ -217,6 +217,8 @@ export interface SyncPushResult {
 	lockBusy?: true;
 	/** Secrets found in content a push would stage; the push was blocked. Never holds values. */
 	secretFindings?: SecretFinding[];
+	/** Files the scanner could not scan (binary, over 1 MiB, scanner error); pushed unscanned. */
+	secretScanSkipped?: string[];
 }
 
 /**
@@ -406,7 +408,14 @@ interface QueuedWrite {
 }
 
 /** True when the repo file at `destPath` already holds exactly `content`. */
-async function isUnchanged(destPath: string, content: string): Promise<boolean> {
+async function isUnchanged(
+	destPath: string,
+	content: string,
+	repoPath: string,
+	dirty: ReadonlySet<string>,
+): Promise<boolean> {
+	// Untracked or modified in git (e.g. left by an interrupted push): never skip the scan.
+	if (dirty.has(repoPath)) return false;
 	try {
 		return (await fs.readFile(destPath)).equals(Buffer.from(content));
 	} catch (err) {
@@ -494,6 +503,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	const planned: FileChange[] = [];
 	/** Writes and prunes held back until the secret scan passes (real push only). */
 	const queued: QueuedWrite[] = [];
+	const dirtyInRepo = new Set((await getStatus(syncRepoDir)).files.map((f) => f.path));
 	const queuedRemovals: { envId?: string; target: string }[] = [];
 	const envs = options.filterEnv
 		? (options.environments ?? []).filter((e) => e.id === options.filterEnv)
@@ -554,7 +564,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 						destPath,
 						repoPath,
 						content,
-						changed: !(await isUnchanged(destPath, content)),
+						changed: !(await isUnchanged(destPath, content, repoPath, dirtyInRepo)),
 					});
 				}
 
@@ -613,7 +623,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 				destPath,
 				repoPath: relativePath,
 				content,
-				changed: !(await isUnchanged(destPath, content)),
+				changed: !(await isUnchanged(destPath, content, relativePath, dirtyInRepo)),
 			});
 		}
 
@@ -639,6 +649,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	if (scan.findings.length > 0) {
 		return blockedPushResult(scan.findings, errors, skippedLinks, options.dryRun);
 	}
+	const scanSkipped = [...scan.skipped];
 
 	if (!options.dryRun) {
 		// Same failure policy as before the scan existed: a per-env I/O failure is recorded in
@@ -812,7 +823,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 	// Repo content the queued scan did not cover (hand-edited shared fragments, tool manifest):
 	// scan what is about to be staged. Nothing is written back or reverted here; the files are
 	// the user's own, so the push just stops before staging, committing or pushing.
-	const covered = new Set(queued.map((q) => q.repoPath));
+	const covered = new Set(queued.filter((q) => q.changed).map((q) => q.repoPath));
 	const changedInRepo = new Set(stageFiles.map((f) => f.path));
 	const stageScan = await scanForSecrets(
 		await readRepoFilesForScan(
@@ -822,6 +833,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 			),
 		),
 	);
+	scanSkipped.push(...stageScan.skipped);
 	if (stageScan.findings.length > 0) {
 		return blockedPushResult(stageScan.findings, errorsResult, skippedLinks, options.dryRun);
 	}
@@ -853,6 +865,7 @@ export async function syncPush(options: SyncOptions): Promise<SyncPushResult> {
 		filesUpdated: fileChanges.length,
 		pushed: true,
 		message: `Pushed ${fileChanges.length} files to remote`,
+		secretScanSkipped: scanSkipped.length > 0 ? scanSkipped : undefined,
 		fileChanges,
 		perEnvironment: Object.keys(perEnvironment).length > 0 ? perEnvironment : undefined,
 		errors: errorsResult,
