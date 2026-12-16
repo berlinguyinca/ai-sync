@@ -1,0 +1,113 @@
+/**
+ * Matcher input for issue #478 (fail-open gaps in matchDenyFloor). These strings are only
+ * ever parsed by the matcher; nothing here is executed.
+ */
+const HOME_VAR = ["$", "HOME"].join("");
+const HOME_BRACED = ["$", "{HOME}"].join("");
+
+export const GAP_BLOCKED: string[] = [
+	// `#` inside a word is not a comment
+	"echo a#b; rm -rf /",
+	"echo a#b && rm -rf /",
+	"echo a#b\nrm -rf /",
+	"echo a#b | rm -rf /",
+	"echo 'x'#y; rm -rf /",
+	"echo a#b; sudo rm -rf ~",
+	// `#` after an operator still starts a comment, but the next line is a new command
+	"ls # note\nrm -rf /",
+	"ls;# note\nrm -rf /",
+	// path normalisation
+	"rm -rf /tmp/..",
+	"rm -rf /tmp/../",
+	"rm -rf /tmp/../.",
+	"rm -rf /tmp/x/../..",
+	"rm -rf /usr/../../",
+	"rm -rf /./",
+	"rm -rf /.",
+	"rm -rf /..",
+	"rm -rf ///",
+	"rm -rf //tmp//..//",
+	"rm -rf /tmp/./..",
+	"rm -rf ~/x/..",
+	"rm -rf ~/..",
+	`rm -rf ${HOME_VAR}/..`,
+	`rm -rf ${HOME_BRACED}/x/../..`,
+	"rm -rf --no-preserve-root /tmp/..",
+	// brace expansion
+	"rm -rf {,/}",
+	"rm -rf {/,x}",
+	"rm -rf /{,x}",
+	"rm -rf {x,/tmp/..}",
+	"rm -rf {a,{b,/}}",
+	"rm -rf {~,x}",
+	"rm -rf ~{,/}",
+	"rm -rf '' {,/}",
+	"{rm,-rf,/}",
+	"rm {-rf,/}",
+	"echo ok; rm -rf {,/}",
+	"sudo rm -rf {,/}",
+	"bash -c 'rm -rf {,/}'",
+	"bash -c 'rm -rf /tmp/..'",
+	"sh -c 'echo a#b; rm -rf /'",
+	"bash -c \"sh -c 'rm -rf /tmp/..'\"",
+	// too many alternatives to expand: fail closed
+	"rm -rf {a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}",
+	// env -S split-string
+	"env -S 'rm -rf /'",
+	"env -S'rm -rf /'",
+	"env -iS 'rm -rf /'",
+	"env --split-string='rm -rf /'",
+	"env --split-string 'rm -rf /'",
+	"env -S 'rm -rf /tmp/..'",
+	"env -S 'FOO=1 rm -rf /'",
+	"env -S 'rm\\_-rf\\_/'",
+	"env -S 'env -S \"rm -rf /\"'",
+	"sudo env -S 'rm -rf /'",
+	"env -S 'git push --force origin main'",
+	// ANSI-C quoting
+	"$'rm' -rf /",
+	"rm -rf $'/'",
+	"rm $'-rf' /",
+	"rm -rf $'\\x2f'",
+	"rm -rf $'\\057'",
+	"rm -rf $'/tmp/..'",
+	// root glob
+	"rm -rf /[a-z]*",
+	"rm -rf /?",
+	// siblings that must keep blocking
+	"rm -rf --no-preserve-root /",
+	"rm -rf '/'/",
+	"rm -rf /; echo done",
+	"echo a#b; git push --force origin main",
+	"echo a#b; ssh host zfs destroy tank",
+];
+
+export const GAP_ALLOWED: string[] = [
+	"echo '#'",
+	"echo a#b",
+	"echo a#b; ls",
+	'echo "# not a comment"; ls',
+	"ls # rm -rf /",
+	"ls; # rm -rf /",
+	"ls\n# rm -rf /",
+	"rm -rf ./build",
+	"rm -rf build/",
+	"rm -rf ./build/../dist",
+	"rm -rf ../build",
+	"rm -rf /tmp/build/..foo",
+	"rm -rf /tmp/x/..",
+	"rm -rf /tmp/{a,b}",
+	"rm -rf {a,b}",
+	"rm -rf build{,.bak}",
+	"rm -rf ~/project/../project/dist",
+	"echo {a,b}",
+	"echo $'hello'",
+	"rm -rf $'./build'",
+	"env -S 'echo hi'",
+	"env -S 'rm -rf build'",
+	"env FOO=1 ls",
+	"rm -rf /tmp/*",
+	"git push --force origin feature/{a,b}",
+	"echo 'rm -rf {,/}'",
+	"bash -c 'ls # rm -rf /'",
+];

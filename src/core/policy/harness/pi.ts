@@ -27,8 +27,36 @@ export function piDenyFloorPath(): string {
 const MATCHER_SOURCE = String.raw`
 const MAX_DEPTH = 4; const KEYWORDS = new Set(["{", "}", "!", "then", "do", "else", "elif", "if", "while", "until"]);
 const PROTECTED = new Set(["main", "master"]); const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const BRACE_CAP = 64; const OVERFLOW = "\u0000overflow"; const OPERATOR_CHARS = ";&|()<>";
+function braceGroup(word, open) { const commas = []; let depth = 0; let quote = null; for (let i = open; i < word.length; i++) { const c = word[i];
+if (quote !== null) { if (c === quote) quote = null; else if (quote === '"' && c === "\\") i++; } else if (c === "\\") i++;
+else if (c === "'" || c === '"') quote = c; else if (c === "{" && word[i - 1] !== "$") depth++;
+else if (c === "}" && depth > 0 && --depth === 0) return { end: i, commas }; else if (c === "," && depth === 1) commas.push(i); } return null; }
+function expandBraces(word) { let quote = null; for (let i = 0; i < word.length; i++) { const c = word[i];
+if (quote !== null) { if (c === quote) quote = null; else if (quote === '"' && c === "\\") i++; } else if (c === "\\") i++;
+else if (c === "'" || c === '"') quote = c; else if (c === "{" && word[i - 1] !== "$") { const group = braceGroup(word, i);
+if (group === null || group.commas.length === 0) continue; const cuts = [i, ...group.commas, group.end]; const out = [];
+for (let k = 0; k + 1 < cuts.length; k++) { const alt = word.slice(cuts[k] + 1, cuts[k + 1]);
+const more = expandBraces(word.slice(0, i) + alt + word.slice(group.end + 1)); if (more === null) return null; out.push(...more);
+if (out.length > BRACE_CAP) return null; } return out; } } return [word]; }
+const ANSI_SIMPLE = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+function decodeAnsiC(body) { const escapeRe = /\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|[\s\S])/g;
+return body.replace(escapeRe, (whole, e) => { const simple = ANSI_SIMPLE[e]; if (simple !== undefined) return simple;
+if (/^[xuU]/.test(e)) return String.fromCodePoint(Math.min(0x10ffff, Number.parseInt(e.slice(1), 16)));
+if (/^[0-7]/.test(e)) return String.fromCharCode(Number.parseInt(e, 8) & 0xff); return whole; }); }
+function closingQuote(command, open, escapes) { const q = command[open]; let j = open + 1;
+while (j < command.length && command[j] !== q) j += escapes && command[j] === "\\" ? 2 : 1; return Math.min(j, command.length); }
+function prepare(command) { const out = []; let word = ""; let inWord = false; const endWord = () => { if (!inWord) return;
+const expanded = expandBraces(word); out.push(expanded === null ? OVERFLOW : expanded.join(" ")); word = ""; inWord = false; };
+for (let i = 0; i < command.length; i++) { const c = command[i]; if (c === "$" && command[i + 1] === "'") { const end = closingQuote(command, i + 1, true);
+const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.replace(/'/g, "'\\''") + "'"; inWord = true; i = end;
+} else if (c === "'" || c === '"') { const end = closingQuote(command, i, c === '"'); word += command.slice(i, end + 1); inWord = true; i = end;
+} else if (c === "\\") { word += c + (command[i + 1] || ""); inWord = true; i++;
+} else if (c === "#" && !inWord) { while (i + 1 < command.length && command[i + 1] !== "\n") i++; } else if (c === "#") word += "\\#";
+else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); out.push(c); } else { word += c; inWord = true; } }
+endWord(); return out.join(""); }
 const base = (t) => t.replace(/\/+$/, "").split("/").pop() || t;
-function toSegments(command) { const src = command.replace(/\r?\n/g, " ; ").replace(/\x60/g, " ; "); const segs = []; let cur = []; let tok = "";
+function toSegments(command) { const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, " ; "); const segs = []; let cur = []; let tok = "";
 let has = false; const endTok = () => { if (has) cur.push(tok); tok = ""; has = false; };
 const endSeg = () => { endTok(); if (cur.length > 0) segs.push(cur); cur = []; }; for (let i = 0; i < src.length; i++) { const c = src[i];
 if (c === "'") { has = true; const j = src.indexOf("'", i + 1); const end = j < 0 ? src.length : j; tok += src.slice(i + 1, end); i = end;
@@ -43,15 +71,25 @@ doas: ["-u", "-C"], env: ["-u", "-C", "-S"], nice: ["-n"], timeout: ["-s", "-k",
 xargs: ["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"], stdbuf: ["-i", "-o", "-e"], ionice: ["-c", "-n", "-p"], };
 const WRAPPER_POSITIONALS = { timeout: 1 }; const WRAPPERS = new Set(["sudo", "doas", "env", "command", "nohup", "nice", "time", "exec",
 "builtin", "timeout", "xargs", "busybox", "setsid", "stdbuf", "ionice"]);
+function envSplitString(tok, following) { if (tok === "--split-string") return following === undefined ? null : { value: following, used: 2 };
+if (tok.startsWith("--split-string=")) return { value: tok.slice(15), used: 1 };
+if (/^-[A-Za-z]*S$/.test(tok)) return following === undefined ? null : { value: following, used: 2 };
+const attached = /^-[A-Za-z]*S([\s\S]+)$/.exec(tok); return attached === null ? null : { value: attached[1], used: 1 }; }
 function stripPrefix(seg) { let i = 0; while (i < seg.length) { const tok = seg[i]; if (KEYWORDS.has(tok) || ASSIGN.test(tok)) { i++; continue; }
-const name = base(tok); if (!WRAPPERS.has(name)) break; i++; const withArg = WRAPPER_ARGS[name] || []; while (i < seg.length) { const next = seg[i];
+const name = base(tok); if (!WRAPPERS.has(name)) break; i++; const withArg = WRAPPER_ARGS[name] || []; while (i < seg.length) { const next = seg[i]; const split = name === "env" ? envSplitString(next, seg[i + 1]) : null;
+if (split !== null) { const words = toSegments(split.value.replace(/\\_/g, " ")).flat(); return stripPrefix([...words, ...seg.slice(i + split.used)]); }
 if (next === "--") { i++; break; } if (next.startsWith("-") && next.length > 1) i += withArg.includes(next) ? 2 : 1;
 else if (name === "env" && ASSIGN.test(next)) i++; else break; } i += Math.min(WRAPPER_POSITIONALS[name] || 0, Math.max(0, seg.length - i)); }
 return seg.slice(i); }
 function normalizeTarget(arg) { let t = arg.replace(/\/+/g, "/"); for (;;) { const next = t.replace(/\/(\.|\*)?$/, ""); if (next === t) break;
 t = next; } return t; }
-function isRootOrHome(arg) { const raw = arg.replace(/\/+/g, "/"); if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw)) return true;
-const t = normalizeTarget(arg); if (t === "" || t === "~" || t === "$HOME") return true; const home = process.env.HOME;
+function resolveDots(raw) { const stack = []; for (const seg of raw.split("/")) { if (seg === "" || seg === ".") continue; const top = stack[stack.length - 1];
+if (seg !== "..") stack.push(seg); else if (top === "~" || top === "$HOME") return "/"; else if (top !== undefined && top !== "..") stack.pop();
+else if (!raw.startsWith("/")) stack.push(".."); } return (raw.startsWith("/") ? "/" : "") + stack.join("/"); }
+function isRootOrHome(arg) { if (arg.startsWith(OVERFLOW)) return true; let raw = arg.replace(/\/+/g, "/");
+if (raw.split("/").includes("..")) { raw = resolveDots(raw); if (raw === "") return false; }
+if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw) || /^\/[*?[]/.test(raw)) return true;
+const t = normalizeTarget(raw); if (t === "" || t === "~" || t === "$HOME") return true; const home = process.env.HOME;
 return home !== undefined && home !== "/" && home !== "" && t === normalizeTarget(home); }
 function matchRmRoot(args) { let recursive = false; const targets = []; let endOpts = false; for (const a of args) {
 if (!endOpts && a === "--") endOpts = true; else if (!endOpts && a.startsWith("-") && a.length > 1) {
@@ -72,7 +110,7 @@ if (a === "--all" || a === "--mirror") allRefs = true; if (a === "--delete") for
 } else if (!endOpts && a.startsWith("-") && a.length > 1) { if (/f/.test(a)) force = true; } else positional.push(a); }
 const refspecs = positional.slice(1); if (refspecs.some((r) => r.startsWith("+") && PROTECTED.has(refDestination(r)))) return true;
 if (!force) return false; if (refspecs.some((r) => PROTECTED.has(refDestination(r)))) return true;
-if (refspecs.some((r) => /[$()]/.test(r))) return true; if (refspecs.map(refDestination).some((d) => d === "HEAD" || d === "@")) {
+if (refspecs.some((r) => (/[$()]/.test(r) || r.startsWith(OVERFLOW)))) return true; if (refspecs.map(refDestination).some((d) => d === "HEAD" || d === "@")) {
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); } if (refspecs.length > 0) return false; if (allRefs) return true;
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); }
 const SSH_WITH_ARG = ["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-S", "-W", "-w", "-B"];

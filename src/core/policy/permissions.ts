@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as path from "node:path";
 import { parse } from "shell-quote";
 import type { FloorRule, Permissions } from "./schema.js";
+import { OVERFLOW, prepare } from "./shell-prepare.js";
 
 /**
  * Deny-floor matcher and union allow model.
@@ -32,7 +33,7 @@ const base = (tok: string): string => path.posix.basename(tok);
 
 /** Tokenize into command segments split on `;`, `&&`, `||`, `|`, `&`, subshells and newlines. */
 function toSegments(command: string): Segment[] {
-	const prepared = command.replace(/\r?\n/g, " ; ").replace(/`/g, " ; ");
+	const prepared = prepare(command).replace(/\r?\n/g, " ; ").replace(/`/g, " ; ");
 	const parsed = parse(prepared, (key) => `$${key}`);
 	const segments: Segment[] = [];
 	let cur: Segment = [];
@@ -83,6 +84,20 @@ const WRAPPERS = new Set([
 	"ionice",
 ]);
 
+/** `env -S` / `--split-string`: the string is re-split into a command, so the wrapped command hides in it. */
+function envSplitString(
+	tok: string,
+	following: string | undefined,
+): { value: string; used: number } | null {
+	if (tok === "--split-string")
+		return following === undefined ? null : { value: following, used: 2 };
+	if (tok.startsWith("--split-string=")) return { value: tok.slice(15), used: 1 };
+	if (/^-[A-Za-z]*S$/.test(tok))
+		return following === undefined ? null : { value: following, used: 2 };
+	const attached = /^-[A-Za-z]*S([\s\S]+)$/.exec(tok);
+	return attached === null ? null : { value: attached[1] as string, used: 1 };
+}
+
 /** Drop leading assignments, keywords and wrappers (sudo, env, command, ...). */
 function stripPrefix(seg: Segment): Segment {
 	let i = 0;
@@ -98,6 +113,11 @@ function stripPrefix(seg: Segment): Segment {
 		const withArg = WRAPPER_ARG_OPTS[name] ?? new Set<string>();
 		while (i < seg.length) {
 			const next = seg[i] as string;
+			const split = name === "env" ? envSplitString(next, seg[i + 1]) : null;
+			if (split !== null) {
+				const words = toSegments(split.value.replace(/\\_/g, " ")).flat();
+				return stripPrefix([...words, ...seg.slice(i + split.used)]);
+			}
 			if (next === "--") {
 				i++;
 				break;
@@ -122,10 +142,29 @@ function normalizeTarget(arg: string): string {
 	return t;
 }
 
+/** Collapse `.` and `..`; stepping out of `~` or `$HOME` yields `/` (an ancestor: fail closed). */
+function resolveDots(raw: string): string {
+	const stack: string[] = [];
+	for (const seg of raw.split("/")) {
+		if (seg === "" || seg === ".") continue;
+		const top = stack[stack.length - 1];
+		if (seg !== "..") stack.push(seg);
+		else if (top === "~" || top === "$HOME") return "/";
+		else if (top !== undefined && top !== "..") stack.pop();
+		else if (!raw.startsWith("/")) stack.push("..");
+	}
+	return (raw.startsWith("/") ? "/" : "") + stack.join("/");
+}
+
 function isRootOrHome(arg: string): boolean {
-	const raw = arg.replace(/\/+/g, "/");
-	if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw)) return true;
-	const t = normalizeTarget(arg);
+	if (arg.startsWith(OVERFLOW)) return true;
+	let raw = arg.replace(/\/+/g, "/");
+	if (raw.split("/").includes("..")) {
+		raw = resolveDots(raw);
+		if (raw === "") return false;
+	}
+	if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw) || /^\/[*?[]/.test(raw)) return true;
+	const t = normalizeTarget(raw);
 	if (t === "" || t === "~" || t === "$HOME") return true;
 	const home = process.env.HOME;
 	return home !== undefined && home !== "/" && home !== "" && t === normalizeTarget(home);
@@ -208,7 +247,7 @@ function matchForcePush(args: string[], opts: MatchOptions): boolean {
 	}
 	if (!force) return false;
 	if (refspecs.some((r) => PROTECTED_BRANCHES.has(refDestination(r)))) return true;
-	if (refspecs.some((r) => /[$()]/.test(r))) return true;
+	if (refspecs.some((r) => /[$()]/.test(r) || r.startsWith(OVERFLOW))) return true;
 	const dsts = refspecs.map(refDestination);
 	if (dsts.some((d) => d === "HEAD" || d === "@")) {
 		const branch = currentBranch(opts.cwd);
