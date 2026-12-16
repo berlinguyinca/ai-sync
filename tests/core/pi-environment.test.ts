@@ -334,7 +334,9 @@ describe("PiEnvironment", () => {
 					fs.readFile(path.join(syncRepoDir, "pi", "extensions", "sub", "b.ts"), "utf-8"),
 				).resolves.toBe("b");
 				// unrelated deletions are still propagated
-				await expect(fs.access(path.join(syncRepoDir, "pi", "settings.json"))).resolves.toBeTruthy();
+				await expect(
+					fs.access(path.join(syncRepoDir, "pi", "settings.json")),
+				).resolves.toBeTruthy();
 			},
 		);
 
