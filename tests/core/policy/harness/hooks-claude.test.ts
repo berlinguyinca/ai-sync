@@ -8,7 +8,7 @@ import {
 	renderClaudeHooks,
 } from "../../../../src/core/policy/harness/hooks-claude.js";
 import { HARNESS_RENDERERS, renderHarness } from "../../../../src/core/policy/harness/index.js";
-import { importHooks } from "../../../../src/core/policy/hooks.js";
+import { EVENT_MAP, importHooks } from "../../../../src/core/policy/hooks.js";
 import type { HookDef, MachineFile, Policy } from "../../../../src/core/policy/schema.js";
 import { planOwned, WriteError, writeOwned } from "../../../../src/core/policy/write.js";
 import { getStateDir } from "../../../../src/platform/paths.js";
@@ -78,6 +78,13 @@ describe("renderClaudeHooks", () => {
 			stop: "Stop",
 			user_prompt: "UserPromptSubmit",
 		});
+	});
+
+	it("is the exact inverse of the importer's EVENT_MAP", () => {
+		const inverse = Object.fromEntries(Object.entries(EVENT_MAP).map(([k, v]) => [v, k]));
+		expect(Object.fromEntries(Object.entries(CLAUDE_EVENT).map(([k, v]) => [k, v]))).toEqual(
+			Object.fromEntries(Object.entries(inverse).map(([k, v]) => [k, v])),
+		);
 	});
 
 	it("is registered for claude", () => {
