@@ -11,6 +11,7 @@
  * never put in error messages. `sops` is resolved from PATH.
  */
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as YAML from "yaml";
@@ -79,7 +80,13 @@ function runSops(
 	env.SOPS_AGE_KEY_FILE =
 		ctx.keyFile ?? process.env.SOPS_AGE_KEY_FILE ?? path.join(stateDirOf(ctx), "age-key.txt");
 	return new Promise((resolve, reject) => {
-		const child = spawn("sops", args, { cwd: ctx.repoDir, env, stdio: ["pipe", "pipe", "pipe"] });
+		// Neutral cwd plus an explicit empty --config so no .sops.yaml in the (synced, untrusted)
+		// repo or its parents can change encryption options (e.g. unencrypted_regex).
+		const child = spawn("sops", ["--config", "/dev/null", ...args], {
+			cwd: path.parse(process.cwd()).root,
+			env,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
 		let stdout = "";
 		let stderr = "";
 		child.stdout.setEncoding("utf8").on("data", (d: string) => {
@@ -171,7 +178,9 @@ async function decryptStore(ctx: SecretsContext): Promise<Record<string, string>
 	if (doc && typeof doc === "object") {
 		for (const [k, v] of Object.entries(doc as Record<string, unknown>)) {
 			if (typeof v !== "string") {
-				throw new SecretsError(`${SECRETS_FILE} has a non-string entry; refusing to rewrite it`);
+				throw new SecretsError(
+					`${SECRETS_FILE} has a non-string entry; only string secrets are supported`,
+				);
 			}
 			out[k] = v;
 		}
@@ -257,9 +266,9 @@ export async function setSecret(name: string, value: string, ctx: SecretsContext
 
 	const dest = path.join(ctx.repoDir, SECRETS_FILE);
 	fs.mkdirSync(path.dirname(dest), { recursive: true });
-	const tmp = `${dest}.${process.pid}.tmp`;
+	const tmp = `${dest}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
 	try {
-		fs.writeFileSync(tmp, r.stdout, { mode: 0o600 });
+		fs.writeFileSync(tmp, r.stdout, { mode: 0o600, flag: "wx" });
 		fs.renameSync(tmp, dest);
 	} finally {
 		fs.rmSync(tmp, { force: true });
