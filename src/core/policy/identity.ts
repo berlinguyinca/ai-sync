@@ -64,8 +64,12 @@ function headingId(level: number, raw: string): string | null {
 }
 
 /** CommonMark fenced-code tracking; an unclosed fence swallows the rest of the block. */
-class Fences {
+export class Fences {
 	private open: { char: string; len: number } | null = null;
+
+	get isOpen(): boolean {
+		return this.open !== null;
+	}
 
 	inFence(line: string): boolean {
 		const run = FENCE.exec(line)?.[1];
@@ -118,6 +122,16 @@ function scan(block: string): Scan {
 		}
 	}
 	return { marker: opener?.raw ?? null, body: kept.join("\n") };
+}
+
+/** sha256 of the normalized text: the `contentHash` of a block with this body. */
+export function hashText(text: string): string {
+	return sha256(normalizeText(text));
+}
+
+/** The block text with its first opener and paired closer removed (the fragment body). */
+export function blockBody(block: string): string {
+	return scan(block).body;
 }
 
 /**

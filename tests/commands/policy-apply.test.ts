@@ -67,6 +67,7 @@ afterEach(async () => {
 	await fs.rm(path.join(home(), ".claude"), { recursive: true, force: true });
 	await fs.rm(path.join(home(), ".codex"), { recursive: true, force: true });
 	await fs.rm(installDir, { recursive: true, force: true });
+	await fs.rm(path.join(getStateDir(), "policy-ledger.json"), { force: true });
 	await fx.cleanup();
 });
 
@@ -88,18 +89,18 @@ describe("policy apply", () => {
 		await expect(read(claudeFile())).resolves.toContain("Be terse.");
 	});
 
-	it("a hand-added paragraph blocks apply (exit 1, byte-identical); removing it lets apply succeed", async () => {
+	it("a block edited on disk and in the policy blocks apply (exit 1, byte-identical); restoring it lets apply succeed", async () => {
 		await writeRule("style", "Be terse.");
 		await runCli("apply", "--repo", fx.repoDir);
 		const clean = await read(codexFile());
-		const hand = `${clean}\nMy own note about tabs.\n`;
+		const hand = clean.replace("Be terse.", "Be curt.");
 		await fs.writeFile(codexFile(), hand);
 		await writeRule("style", "Be very terse.");
 		errs = [];
 		await runCli("apply", "--repo", fx.repoDir);
 		expect(process.exitCode).toBe(1);
 		expect(errs.join("\n")).toContain(codexFile());
-		expect(errs.join("\n")).toContain("My own note about tabs.");
+		expect(errs.join("\n")).toContain("edited");
 		expect(await read(codexFile())).toBe(hand);
 		expect(await read(claudeFile())).toBe(clean);
 		await fs.writeFile(codexFile(), clean);
@@ -110,20 +111,24 @@ describe("policy apply", () => {
 		expect((await fs.readdir(backups, { recursive: true })).length).toBeGreaterThan(0);
 	});
 
-	it("text already in the policy (just imported) is not foreign; a stale block is", async () => {
+	it("text already in the policy (just imported) is not foreign and is not ingested again", async () => {
 		await writeRule("style", "Be terse.");
 		await fs.writeFile(claudeFile(), "Be terse.\n");
 		await handlePolicyApply({ repoDir: fx.repoDir });
 		expect(await read(claudeFile())).toContain("<!-- ai-sync:rule style -->");
-		await fs.writeFile(
-			codexFile(),
-			"<!-- ai-sync:rule gone -->\nOld rule text.\n<!-- /ai-sync:rule -->\n",
-		);
-		const out = await handlePolicyApply({ repoDir: fx.repoDir });
-		expect(out).toEqual({
-			kind: "foreign",
-			files: [{ path: codexFile(), firstLine: "Old rule text." }],
-		});
+		await expect(fs.readdir(path.join(fx.repoDir, "policy", "rules"))).resolves.toEqual([
+			"style.md",
+		]);
+	});
+
+	it("a hand-added paragraph is ingested as a fragment and the CLI says so", async () => {
+		await writeRule("style", "Be terse.");
+		await fs.writeFile(codexFile(), "My own note about tabs.\n");
+		await runCli("apply", "--repo", fx.repoDir);
+		expect(errs).toEqual([]);
+		expect(process.exitCode).toBe(0);
+		expect(lines.join("\n")).toContain("Ingested: 1 added");
+		expect(await read(codexFile())).toContain("My own note about tabs.");
 	});
 
 	it("a malformed marker file fails before any file is written", async () => {
