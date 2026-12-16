@@ -9,14 +9,17 @@ function getConfigPath(): string {
 	return path.join(getInstallDir(), ENV_CONFIG_FILE);
 }
 
+/** Harnesses covered by cross-harness policy: enabled automatically when installed. */
+const AUTO_ENABLED_IDS: readonly string[] = ["claude", "codex", "opencode", "pi"];
+
 /**
- * Auto-detect which environments are installed by checking whether
- * their config directories exist on disk.  Falls back to ["claude"]
- * if none are found (e.g. fresh machine before any tool has run).
+ * Policy harnesses (claude, codex, opencode, pi) whose config directory exists.
+ * Antigravity is never auto-enabled: it stays opt-in via `env enable`.
  */
 function detectInstalledEnvironments(): string[] {
 	const detected: string[] = [];
 	for (const env of ALL_ENVIRONMENTS) {
+		if (!AUTO_ENABLED_IDS.includes(env.id)) continue;
 		try {
 			fs.accessSync(env.getConfigDir());
 			detected.push(env.id);
@@ -24,29 +27,31 @@ function detectInstalledEnvironments(): string[] {
 			// Config dir doesn't exist — tool not installed
 		}
 	}
-	return detected.length > 0 ? detected : ["claude"];
+	return detected;
 }
 
 /**
- * Returns the list of enabled environment IDs.
- *
- * If the user has explicitly configured environments (via `env enable`
- * or `env disable`), the stored list is used.  Otherwise, environments
- * are auto-detected by checking which tools have config directories on
- * disk.  This means a fresh install automatically syncs every tool
- * that is present — no manual `env enable` required.
+ * Returns the list of enabled environment IDs: the explicitly configured list
+ * (via `env enable`/`env disable`) plus every policy harness whose config
+ * directory exists. Antigravity is enabled only when listed explicitly. Falls
+ * back to ["claude"] when nothing is configured or installed.
  */
 export function getEnabledEnvironments(): string[] {
+	let explicit: string[] = [];
 	try {
 		const content = fs.readFileSync(getConfigPath(), "utf-8");
-		const parsed = JSON.parse(content);
-		if (Array.isArray(parsed) && parsed.every((e) => typeof e === "string")) {
-			return parsed;
+		const parsed: unknown = JSON.parse(content);
+		if (Array.isArray(parsed) && parsed.every((e): e is string => typeof e === "string")) {
+			explicit = parsed;
 		}
 	} catch {
 		// No file or parse error — fall through to auto-detection
 	}
-	return detectInstalledEnvironments();
+	const merged = [...explicit];
+	for (const id of detectInstalledEnvironments()) {
+		if (!merged.includes(id)) merged.push(id);
+	}
+	return merged.length > 0 ? merged : ["claude"];
 }
 
 /**

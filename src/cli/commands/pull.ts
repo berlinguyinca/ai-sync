@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
+import { firstEnable } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { enforcePiGateway, type PiGatewayReport } from "../../core/pi-gateway-policy.js";
 import { loadSyncConfig, type SyncConfig } from "../../core/sync-config.js";
@@ -61,26 +62,78 @@ export async function pullPiGatewayReports(
 }
 
 /**
+ * Migrates not-yet-recorded environments (scan, then push) before a pull can touch them.
+ * An environment that is blocked by a secret finding or fails to migrate is left out of
+ * this pull and reported in `errors`; findings list `path:line ruleId`, never values.
+ */
+async function migrateFirstEnables(
+	environments: Environment[],
+	syncRepoDir: string,
+	filterEnv: string | undefined,
+): Promise<{ pullable: Environment[]; errors: Record<string, string> }> {
+	const errors: Record<string, string> = {};
+	const pullable: Environment[] = [];
+	for (const env of environments) {
+		if (filterEnv !== undefined && env.id !== filterEnv) {
+			pullable.push(env);
+			continue;
+		}
+		try {
+			const outcome = await firstEnable(env, { syncRepoDir });
+			if (outcome.kind === "blocked") {
+				const list = outcome.findings.map((f) => `${f.path}:${f.line} ${f.ruleId}`).join(", ");
+				errors[`first-enable:${env.id}`] =
+					`blocked by ${outcome.findings.length} secret finding(s): ${list}. Nothing was pushed and ${env.id} was not pulled.`;
+				continue;
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			errors[`first-enable:${env.id}`] = `${message}. ${env.id} was not pulled.`;
+			continue;
+		}
+		pullable.push(env);
+	}
+	return { pullable, errors };
+}
+
+/**
  * Core pull logic extracted for testability.
  * Delegates to syncPull from the sync engine.
  */
 export async function handlePull(options: PullOptions): Promise<SyncPullResult> {
-	const environments = getEnabledEnvironmentInstances();
+	const enabled = getEnabledEnvironmentInstances();
 	const syncRepoDir = options.repoPath ?? getSyncRepoDir();
 	try {
 		return await withSyncLock(
 			syncRepoDir,
-			() =>
-				syncPull({
+			async () => {
+				const first = options.dryRun
+					? { pullable: enabled, errors: {} as Record<string, string> }
+					: await migrateFirstEnables(enabled, syncRepoDir, options.env);
+				const blocked = Object.keys(first.errors).length > 0;
+				if (blocked) process.exitCode = 1;
+				if (first.pullable.length === 0) {
+					// Never hand syncPull an empty list: it would fall back to the legacy claude path.
+					return {
+						backupDir: "",
+						filesApplied: 0,
+						message: "Nothing pulled: every environment is blocked by first-enable migration.",
+						fileChanges: [],
+						errors: first.errors,
+					};
+				}
+				const result = await syncPull({
 					claudeDir: options.claudeDir ?? getClaudeDir(),
 					syncRepoDir,
-					environments,
+					environments: first.pullable,
 					dryRun: options.dryRun,
 					filterEnv: options.env,
 					verbose: options.verbose,
 					force: options.force,
 					noProvision: options.noProvision,
-				}),
+				});
+				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
+			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
 		);
 	} catch (error) {
