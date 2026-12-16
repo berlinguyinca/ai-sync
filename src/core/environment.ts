@@ -114,7 +114,7 @@ export class CodexEnvironment implements Environment {
 	}
 
 	getSyncTargets(): readonly string[] {
-		return ["config.toml", "automations/"];
+		return ["config.toml", "hooks.json", "automations/"];
 	}
 
 	getPluginSyncPatterns(): readonly string[] {
@@ -126,7 +126,7 @@ export class CodexEnvironment implements Environment {
 	}
 
 	getPathRewriteTargets(): string[] {
-		return ["config.toml"];
+		return ["config.toml", "hooks.json"];
 	}
 
 	getSkillsSubdir(): string | null {

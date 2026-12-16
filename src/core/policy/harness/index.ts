@@ -4,6 +4,7 @@ import { type HarnessRender, planOwned, type RenderCtx } from "../write.js";
 import { renderClaudePermissions } from "./claude.js";
 import { renderCodexPermissions } from "./codex.js";
 import { renderClaudeHooks } from "./hooks-claude.js";
+import { renderCodexHooks } from "./hooks-codex.js";
 import { renderClaudeMcp, renderOpenCodeMcp } from "./mcp-json.js";
 import { renderCodexMcp, renderPiMcp } from "./mcp-toml.js";
 import { renderOpenCodePermissions } from "./opencode.js";
@@ -14,7 +15,7 @@ export type Renderer = (p: Policy, ctx: RenderCtx) => HarnessRender;
 /** Every harness has at least one renderer; MCP, skills and hooks renderers add to these lists. */
 export const HARNESS_RENDERERS: Record<HarnessId, Renderer[]> = {
 	claude: [renderClaudePermissions, renderClaudeMcp, renderClaudeHooks],
-	codex: [renderCodexPermissions, renderCodexMcp],
+	codex: [renderCodexPermissions, renderCodexMcp, renderCodexHooks],
 	opencode: [renderOpenCodePermissions, renderOpenCodeMcp],
 	pi: [(p) => renderPiDenyFloor(p), renderPiMcp],
 };
