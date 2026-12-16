@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { handleDenyFloor } from "../../src/cli/commands/hook.js";
+import { GAP_BLOCKED } from "../core/policy/deny-floor-gaps.js";
 
 const CLI = path.resolve(__dirname, "../../dist/cli.js");
 
@@ -48,6 +49,15 @@ describe("ai-sync hook deny-floor (built CLI)", () => {
 			expect(r.status).toBe(2);
 		}
 	});
+
+	it("blocks the shell-syntax forms of the root delete (#478) and allows benign look-alikes", () => {
+		for (const command of GAP_BLOCKED) {
+			expect(runHook(bash(command)).status, command).toBe(2);
+		}
+		for (const command of ["echo '#'", "rm -rf ./build", "echo a#b; ls"]) {
+			expect(runHook(bash(command)).status, command).toBe(0);
+		}
+	}, 120_000);
 
 	it("allows a harmless listing", () => {
 		expect(runHook(bash("ls -la")).status).toBe(0);

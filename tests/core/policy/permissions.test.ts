@@ -9,6 +9,7 @@ import {
 	resolveAllow,
 } from "../../../src/core/policy/permissions.js";
 import type { FloorRule, Permissions } from "../../../src/core/policy/schema.js";
+import { GAP_ALLOWED, GAP_BLOCKED } from "./deny-floor-gaps.js";
 
 const prov = { source: "import:test", addedAt: "2026-11-30T00:00:00Z" };
 const FLOOR: FloorRule[] = [
@@ -141,6 +142,16 @@ describe("matchDenyFloor table", () => {
 	it("treats an unparseable or empty command as allowed", () => {
 		expect(matchDenyFloor("", FLOOR)).toBeNull();
 		expect(matchDenyFloor("   ;; ", FLOOR)).toBeNull();
+	});
+});
+
+describe("matchDenyFloor shell-syntax gaps (#478)", () => {
+	it.each(GAP_BLOCKED)("blocks %j", (cmd) => {
+		expect(matchDenyFloor(cmd, FLOOR)).not.toBeNull();
+	});
+
+	it.each(GAP_ALLOWED)("allows %j", (cmd) => {
+		expect(matchDenyFloor(cmd, FLOOR)).toBeNull();
 	});
 });
 
