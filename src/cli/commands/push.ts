@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
+import type { SecretFinding } from "../../core/secret-scan.js";
 import type { SyncPushResult } from "../../core/sync-engine.js";
 import { syncPush } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
@@ -61,11 +62,24 @@ export async function handlePush(options: PushOptions): Promise<SyncPushResult> 
 
 /**
  * Prints per-environment error summary if any errors occurred.
+ * Secret findings are printed separately as `path:line ruleId` (never values).
  */
 function printErrors(errors: Record<string, string>): void {
 	for (const [envId, message] of Object.entries(errors)) {
+		if (envId === "secrets") continue;
 		console.error(pc.red(`  ${envId}: ${message}`));
 	}
+}
+
+/** Prints blocked-push findings, one `path:line ruleId` per line. */
+export function printSecretFindings(findings: readonly SecretFinding[]): void {
+	console.error(pc.red(`Push blocked: ${findings.length} secret finding(s). Nothing was pushed.`));
+	for (const f of findings) console.error(pc.red(`  ${f.path}:${f.line} ${f.ruleId}`));
+	console.error(
+		pc.red(
+			'  Remove the secret, or mark a deliberate false positive with "ai-sync:allow-secret <ruleId>" on that line.',
+		),
+	);
 }
 
 /**
@@ -96,17 +110,29 @@ export function registerPushCommand(program: Command): void {
 				try {
 					const result = await handlePush(opts);
 					if (result.lockBusy) return;
-					if (result.errors) {
+					const otherErrors = Object.keys(result.errors ?? {}).some((k) => k !== "secrets");
+					if (result.errors && otherErrors) {
 						console.error(pc.red("Errors during push:"));
 						printErrors(result.errors);
 					}
 					printSkippedLinks(result.skippedLinks);
+					if (result.secretFindings) {
+						printSecretFindings(result.secretFindings);
+						return;
+					}
 					if (result.dryRun) {
 						if (opts.verbose && result.fileChanges.length > 0) {
 							printFileChanges(result.fileChanges);
 						}
 						console.log(pc.cyan(result.message));
 					} else if (result.pushed) {
+						if (result.secretScanSkipped) {
+							console.warn(
+								pc.yellow(
+									`Warning: not scanned for secrets (binary, over 1 MiB or unreadable): ${result.secretScanSkipped.join(", ")}`,
+								),
+							);
+						}
 						if (opts.verbose && result.fileChanges.length > 0) {
 							printFileChanges(result.fileChanges);
 						}
