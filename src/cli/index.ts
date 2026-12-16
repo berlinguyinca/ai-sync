@@ -5,6 +5,7 @@ import { Command } from "commander";
 import pc from "picocolors";
 import { startupUpdateCheck } from "../core/updater.js";
 import { registerBootstrapCommand } from "./commands/bootstrap.js";
+import { registerDaemonCommand } from "./commands/daemon.js";
 import { registerEnvCommand } from "./commands/env.js";
 import { registerFabricCommand } from "./commands/fabric.js";
 import { registerFragmentCommand } from "./commands/fragment.js";
@@ -84,6 +85,7 @@ registerFabricCommand(program);
 registerVerifyCommand(program);
 registerPolicyCommand(program);
 registerHookCommand(program);
+registerDaemonCommand(program);
 
 export { program };
 
@@ -102,9 +104,12 @@ if (isDirectRun) {
 	const skipUpdate = process.argv.includes("--no-update-check");
 	const isUpdateCommand = process.argv.includes("update");
 	// Hooks run on every tool call: no startup update probe (latency).
-	const isHookCommand = process.argv.slice(2).find((a) => !a.startsWith("-")) === "hook";
+	const firstCommand = process.argv.slice(2).find((a) => !a.startsWith("-"));
+	const isHookCommand = firstCommand === "hook";
+	// The daemon updates only on request (`daemon tick --update`), never as a startup side effect.
+	const isDaemonCommand = firstCommand === "daemon";
 
-	if (!skipUpdate && !isUpdateCommand && !isHookCommand) {
+	if (!skipUpdate && !isUpdateCommand && !isHookCommand && !isDaemonCommand) {
 		startupUpdateCheck().then((res) => {
 			if (res) console.log(pc.cyan(res.notice));
 			if (res?.warning) console.log(pc.yellow(res.warning));
