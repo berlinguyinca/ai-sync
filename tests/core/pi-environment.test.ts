@@ -336,7 +336,7 @@ describe("PiEnvironment", () => {
 				// unrelated deletions are still propagated
 				await expect(
 					fs.access(path.join(syncRepoDir, "pi", "settings.json")),
-				).resolves.toBeTruthy();
+				).resolves.toBeUndefined();
 			},
 		);
 

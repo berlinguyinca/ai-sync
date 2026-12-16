@@ -66,7 +66,7 @@ describe("ingest of foreign text", () => {
 		expect(await read(codexFile())).toContain("<!-- ai-sync:rule block-");
 		expect(await read(claudeFile())).not.toContain("tabs");
 		const again = await apply();
-		expect(again).toEqual({ kind: "applied", changed: [] });
+		expect(again).toEqual({ kind: "applied", changed: [], skipped: [] });
 		expect(await ingested()).toHaveLength(1);
 	});
 
