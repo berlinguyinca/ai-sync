@@ -74,6 +74,22 @@ export const GAP_BLOCKED: string[] = [
 	// root glob
 	"rm -rf /[a-z]*",
 	"rm -rf /?",
+	// review findings: redirections, line continuations, `#` after a closing paren, deep eval
+	">/dev/null rm -rf /",
+	"2>&1 rm -rf /",
+	"<x rm -rf ~",
+	"rm >x -rf /",
+	"rm -rf 2>&1 /",
+	">x git push -f origin main",
+	"rm -rf \\\n/",
+	"r\\\nm -rf /",
+	"git push \\\n--force origin main",
+	"echo $(true)#x; rm -rf /",
+	"echo $(true)#x && git push -f origin main",
+	"eval eval eval eval eval rm -rf /",
+	"echo >; rm -rf /",
+	"echo >\nrm -rf /",
+	"echo > && rm -rf /",
 	// siblings that must keep blocking
 	"rm -rf --no-preserve-root /",
 	"rm -rf '/'/",
@@ -110,4 +126,9 @@ export const GAP_ALLOWED: string[] = [
 	"git push --force origin feature/{a,b}",
 	"echo 'rm -rf {,/}'",
 	"bash -c 'ls # rm -rf /'",
+	"echo hi >/dev/null",
+	"echo hi 2>&1 | cat",
+	"ls &>/dev/null",
+	"echo a \\\nb",
+	"echo $(true) # rm -rf /",
 ];

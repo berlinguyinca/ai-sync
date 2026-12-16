@@ -261,7 +261,7 @@ function matchForcePush(args: string[], opts: MatchOptions): boolean {
 
 /** Does a remote command (text after the ssh host) run `zfs destroy` or `sudo rm`? */
 function remoteDestructive(remote: string, sudo = false, depth = 0): boolean {
-	if (depth > MAX_DEPTH) return false;
+	if (depth > MAX_DEPTH) return true;
 	for (const seg of toSegments(remote)) {
 		const cmd = stripPrefix(seg);
 		if (cmd.length === 0) continue;
@@ -340,7 +340,7 @@ function firstKind(
 	opts: MatchOptions,
 	depth: number,
 ): string | null {
-	if (depth > MAX_DEPTH) return null;
+	if (depth > MAX_DEPTH) return kinds.values().next().value ?? null;
 	for (const seg of toSegments(command)) {
 		const kind = matchKinds(seg, kinds, opts);
 		if (kind !== null) return kind;

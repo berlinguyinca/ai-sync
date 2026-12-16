@@ -8,7 +8,7 @@
 const BRACE_CAP = 64;
 /** Stands in for a word whose brace expansion exceeded the cap; floor matchers deny it. */
 export const OVERFLOW = "\u0000overflow";
-const OPERATOR_CHARS = ";&|()<>";
+const OPERATOR_CHARS = ";&|()";
 
 /** End index of the closing brace matching the opener at `open`, plus the top-level commas. */
 function braceGroup(word: string, open: number): { end: number; commas: number[] } | null {
@@ -106,10 +106,12 @@ export function prepare(command: string): string {
 	const out: string[] = [];
 	let word = "";
 	let inWord = false;
+	let skip = false; // the word after a redirection operator is its target, not an argument
 	const endWord = (): void => {
 		if (!inWord) return;
 		const expanded = expandBraces(word);
-		out.push(expanded === null ? OVERFLOW : expanded.join(" "));
+		if (!skip) out.push(expanded === null ? OVERFLOW : expanded.join(" "));
+		skip = false;
 		word = "";
 		inWord = false;
 	};
@@ -126,15 +128,27 @@ export function prepare(command: string): string {
 			word += command.slice(i, end + 1);
 			inWord = true;
 			i = end;
+		} else if (c === "\\" && /^\r?\n/.test(command.slice(i + 1, i + 3))) {
+			i += command[i + 1] === "\r" ? 2 : 1;
 		} else if (c === "\\") {
 			word += c + (command[i + 1] ?? "");
 			inWord = true;
 			i++;
-		} else if (c === "#" && !inWord) {
+		} else if (c === "<" || c === ">") {
+			if (/^[0-9]+$/.test(word)) word = ""; // fd number
+			if (word === "") inWord = false;
+			endWord();
+			skip = true;
+			out.push(" ");
+			if (command[i + 1] === "&") i++;
+		} else if (c === "&" && command[i + 1] === ">") {
+			endWord();
+		} else if (c === "#" && !inWord && out[out.length - 1] !== ")") {
 			while (i + 1 < command.length && command[i + 1] !== "\n") i++;
 		} else if (c === "#") word += "\\#";
 		else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) {
 			endWord();
+			if (c !== " " && c !== "\t") skip = false;
 			out.push(c);
 		} else {
 			word += c;

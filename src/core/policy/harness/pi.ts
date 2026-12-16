@@ -27,7 +27,7 @@ export function piDenyFloorPath(): string {
 const MATCHER_SOURCE = String.raw`
 const MAX_DEPTH = 4; const KEYWORDS = new Set(["{", "}", "!", "then", "do", "else", "elif", "if", "while", "until"]);
 const PROTECTED = new Set(["main", "master"]); const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const BRACE_CAP = 64; const OVERFLOW = "\u0000overflow"; const OPERATOR_CHARS = ";&|()<>";
+const BRACE_CAP = 64; const OVERFLOW = "\u0000overflow"; const OPERATOR_CHARS = ";&|()";
 function braceGroup(word, open) { const commas = []; let depth = 0; let quote = null; for (let i = open; i < word.length; i++) { const c = word[i];
 if (quote !== null) { if (c === quote) quote = null; else if (quote === '"' && c === "\\") i++; } else if (c === "\\") i++;
 else if (c === "'" || c === '"') quote = c; else if (c === "{" && word[i - 1] !== "$") depth++;
@@ -46,14 +46,17 @@ if (/^[xuU]/.test(e)) return String.fromCodePoint(Math.min(0x10ffff, Number.pars
 if (/^[0-7]/.test(e)) return String.fromCharCode(Number.parseInt(e, 8) & 0xff); return whole; }); }
 function closingQuote(command, open, escapes) { const q = command[open]; let j = open + 1;
 while (j < command.length && command[j] !== q) j += escapes && command[j] === "\\" ? 2 : 1; return Math.min(j, command.length); }
-function prepare(command) { const out = []; let word = ""; let inWord = false; const endWord = () => { if (!inWord) return;
-const expanded = expandBraces(word); out.push(expanded === null ? OVERFLOW : expanded.join(" ")); word = ""; inWord = false; };
+function prepare(command) { const out = []; let word = ""; let inWord = false; let skip = false; const endWord = () => { if (!inWord) return;
+const expanded = expandBraces(word); if (!skip) out.push(expanded === null ? OVERFLOW : expanded.join(" ")); skip = false; word = ""; inWord = false; };
 for (let i = 0; i < command.length; i++) { const c = command[i]; if (c === "$" && command[i + 1] === "'") { const end = closingQuote(command, i + 1, true);
 const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.replace(/'/g, "'\\''") + "'"; inWord = true; i = end;
 } else if (c === "'" || c === '"') { const end = closingQuote(command, i, c === '"'); word += command.slice(i, end + 1); inWord = true; i = end;
+} else if (c === "\\" && /^\r?\n/.test(command.slice(i + 1, i + 3))) { i += command[i + 1] === "\r" ? 2 : 1;
 } else if (c === "\\") { word += c + (command[i + 1] || ""); inWord = true; i++;
-} else if (c === "#" && !inWord) { while (i + 1 < command.length && command[i + 1] !== "\n") i++; } else if (c === "#") word += "\\#";
-else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); out.push(c); } else { word += c; inWord = true; } }
+} else if (c === "<" || c === ">") { if (/^[0-9]+$/.test(word)) word = ""; if (word === "") inWord = false; endWord(); skip = true; out.push(" "); if (command[i + 1] === "&") i++;
+} else if (c === "&" && command[i + 1] === ">") { endWord();
+} else if (c === "#" && !inWord && out[out.length - 1] !== ")") { while (i + 1 < command.length && command[i + 1] !== "\n") i++; } else if (c === "#") word += "\\#";
+else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); if (c !== " " && c !== "\t") skip = false; out.push(c); } else { word += c; inWord = true; } }
 endWord(); return out.join(""); }
 const base = (t) => t.replace(/\/+$/, "").split("/").pop() || t;
 function toSegments(command) { const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, " ; "); const segs = []; let cur = []; let tok = "";
@@ -118,7 +121,7 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 function suInner(args) { const c = args.indexOf("-c"); return c >= 0 && c + 1 < args.length ? args[c + 1] : null; }
 function innerCommand(name, args) { if (name === "eval") return args.join(" "); if (!SHELLS.has(name)) return null;
 const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a)); return c >= 0 && c + 1 < args.length ? args[c + 1] : null; }
-function remoteDestructive(remote, sudo, depth) { if (depth > MAX_DEPTH) return false; for (const seg of toSegments(remote)) {
+function remoteDestructive(remote, sudo, depth) { if (depth > MAX_DEPTH) return true; for (const seg of toSegments(remote)) {
 const cmd = stripPrefix(seg); if (cmd.length === 0) continue; const name = base(cmd[0]);
 const escalated = sudo || seg.some((t) => ["sudo", "doas"].includes(base(t)) && t !== cmd[0]);
 if (name === "zfs" && cmd.slice(1).find((t) => !t.startsWith("-")) === "destroy") return true; if (name === "rm" && escalated) return true;
@@ -130,7 +133,7 @@ function matchKinds(seg, kinds, cwd) { const cmd = stripPrefix(seg); if (cmd.len
 const args = cmd.slice(1); if (kinds.has("rm-root") && name === "rm" && matchRmRoot(args)) return "rm-root";
 if (kinds.has("force-push-main") && name === "git" && matchForcePush(args, cwd)) return "force-push-main";
 if (kinds.has("ssh-destructive") && name === "ssh" && matchSsh(args)) return "ssh-destructive"; return null; }
-function firstKind(command, kinds, cwd, depth) { if (depth > MAX_DEPTH) return null; for (const seg of toSegments(command)) {
+function firstKind(command, kinds, cwd, depth) { if (depth > MAX_DEPTH) return kinds.values().next().value || null; for (const seg of toSegments(command)) {
 const kind = matchKinds(seg, kinds, cwd); if (kind !== null) return kind; const cmd = stripPrefix(seg); if (cmd.length === 0) continue;
 const inner = innerCommand(base(cmd[0]), cmd.slice(1)); if (inner !== null) { const nested = firstKind(inner, kinds, cwd, depth + 1);
 if (nested !== null) return nested; } } return null; }
