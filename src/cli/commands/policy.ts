@@ -298,12 +298,6 @@ async function persistIngest(repoDir: string, plan: IngestPlan, backupRoot: stri
 		taken.add(name);
 		await writeInsidePolicy(repoDir, path.join(rulesDir, name), serializeFragment(rule));
 	}
-	for (const id of plan.deleted) {
-		const name = files.get(id);
-		if (name === undefined) continue;
-		await backup(name);
-		await fs.rm(path.join(rulesDir, name));
-	}
 	if (plan.tombstones.length > 0) {
 		const file = path.join(repoDir, "policy", "tombstones.yaml");
 		const prior = parseYaml((await readTextOrNull(file)) ?? "") as {
@@ -311,6 +305,12 @@ async function persistIngest(repoDir: string, plan: IngestPlan, backupRoot: stri
 		} | null;
 		const next = { tombstones: [...(prior?.tombstones ?? []), ...plan.tombstones] };
 		await writeInsidePolicy(repoDir, file, stringifyYaml(next));
+	}
+	for (const id of plan.deleted) {
+		const name = files.get(id);
+		if (name === undefined) continue;
+		await backup(name);
+		await fs.rm(path.join(rulesDir, name));
 	}
 }
 

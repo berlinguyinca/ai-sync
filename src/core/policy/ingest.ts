@@ -168,8 +168,11 @@ class Planner {
 		const d = hashText(disk);
 		if (d === hashText(rendered)) return;
 		const last = this.ctx.ledger[file]?.[id];
-		if (last === undefined)
-			return this.conflict(file, `rule ${id} differs and has no apply record`);
+		// No apply record (first run on this machine, or a rule new since the last apply): the block
+		// cannot be attributed to a hand edit, so it is treated as stale and re-rendered. writeOwned
+		// backs the old text up, so nothing is lost; a hand edit made before the first apply is
+		// recoverable from that backup rather than ingested.
+		if (last === undefined) return;
 		if (d === last) return; // policy moved on (e.g. pulled); the block is just stale
 		if (hashText(rendered) !== last)
 			return this.conflict(file, `rule ${id} edited on disk and in policy`);

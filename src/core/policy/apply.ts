@@ -21,9 +21,9 @@ export interface ApplyOptions {
 	backupRoot: string;
 	/** Non-rule files (permissions, hooks, ...); passed through to `writeOwned` incl. `merge`. */
 	extraFiles?: HarnessRender["files"];
-	/** Foreign text `planIngest` already handled (ingested, known or tombstoned): not foreign. */
 	/** Ids of deleted rules: their stale blocks are removed from the files (`writeOwned`). */
 	retire?: readonly string[];
+	/** Foreign text `planIngest` already handled (ingested, known or tombstoned): not foreign. */
 	absorbed?: { paragraphs: ReadonlySet<string>; blockIds: ReadonlySet<string> };
 }
 

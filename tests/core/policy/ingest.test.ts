@@ -162,10 +162,13 @@ describe("ingest fails closed", () => {
 		await expect(fs.stat(path.join(rulesDir(), "style.md"))).resolves.toBeDefined();
 	});
 
-	it("refuses an edit it cannot attribute when no apply record exists", async () => {
+	it("re-renders a differing block when no apply record exists, keeping a backup", async () => {
 		await fs.rm(path.join(getStateDir(), "policy-ledger.json"), { force: true });
 		await fs.writeFile(codexFile(), (await read(codexFile())).replace("terse", "curt"));
-		expect((await apply()).kind).toBe("foreign");
+		const out = await apply();
+		expect(out.kind).toBe("applied");
+		expect(await read(codexFile())).toContain("Be terse.");
+		expect(await read(path.join(rulesDir(), "style.md"))).toContain("Be terse.");
 	});
 
 	it("refuses an unclosed installer block and two harnesses editing one rule differently", async () => {
