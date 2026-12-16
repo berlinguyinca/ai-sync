@@ -90,6 +90,12 @@ export const GAP_BLOCKED: string[] = [
 	"echo >; rm -rf /",
 	"echo >\nrm -rf /",
 	"echo > && rm -rf /",
+	"(true)#; rm -rf /",
+	"echo >`rm -rf /`",
+	"echo 2>`git push -f origin main`",
+	"rm -rf >|x /",
+	'rm -rf "/\\\n"',
+	'git push --force origin "ma\\\nin"',
 	// siblings that must keep blocking
 	"rm -rf --no-preserve-root /",
 	"rm -rf '/'/",

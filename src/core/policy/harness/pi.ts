@@ -47,15 +47,15 @@ if (/^[0-7]/.test(e)) return String.fromCharCode(Number.parseInt(e, 8) & 0xff); 
 function closingQuote(command, open, escapes) { const q = command[open]; let j = open + 1;
 while (j < command.length && command[j] !== q) j += escapes && command[j] === "\\" ? 2 : 1; return Math.min(j, command.length); }
 function prepare(command) { const out = []; let word = ""; let inWord = false; let skip = false; const endWord = () => { if (!inWord) return;
-const expanded = expandBraces(word); if (!skip) out.push(expanded === null ? OVERFLOW : expanded.join(" ")); skip = false; word = ""; inWord = false; };
+const expanded = expandBraces(word); if (!skip || word.includes("\x60")) out.push(expanded === null ? OVERFLOW : expanded.join(" ")); skip = false; word = ""; inWord = false; };
 for (let i = 0; i < command.length; i++) { const c = command[i]; if (c === "$" && command[i + 1] === "'") { const end = closingQuote(command, i + 1, true);
 const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.replace(/'/g, "'\\''") + "'"; inWord = true; i = end;
-} else if (c === "'" || c === '"') { const end = closingQuote(command, i, c === '"'); word += command.slice(i, end + 1); inWord = true; i = end;
+} else if (c === "'" || c === '"') { const end = closingQuote(command, i, c === '"'); const raw = command.slice(i, end + 1); word += c === '"' ? raw.replace(/\\\r?\n/g, "") : raw; inWord = true; i = end;
 } else if (c === "\\" && /^\r?\n/.test(command.slice(i + 1, i + 3))) { i += command[i + 1] === "\r" ? 2 : 1;
 } else if (c === "\\") { word += c + (command[i + 1] || ""); inWord = true; i++;
-} else if (c === "<" || c === ">") { if (/^[0-9]+$/.test(word)) word = ""; if (word === "") inWord = false; endWord(); skip = true; out.push(" "); if (command[i + 1] === "&") i++;
+} else if (c === "<" || c === ">") { if (/^[0-9]+$/.test(word)) word = ""; if (word === "") inWord = false; endWord(); skip = true; out.push(" "); if (command[i + 1] === "&" || (c === ">" && command[i + 1] === "|")) i++;
 } else if (c === "&" && command[i + 1] === ">") { endWord();
-} else if (c === "#" && !inWord && out[out.length - 1] !== ")") { while (i + 1 < command.length && command[i + 1] !== "\n") i++; } else if (c === "#") word += "\\#";
+} else if (c === "#" && !inWord && out[out.length - 1] !== ")") { while (i + 1 < command.length && command[i + 1] !== "\n") i++; } else if (c === "#") { word += "\\#"; inWord = true; }
 else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); if (c !== " " && c !== "\t") skip = false; out.push(c); } else { word += c; inWord = true; } }
 endWord(); return out.join(""); }
 const base = (t) => t.replace(/\/+$/, "").split("/").pop() || t;

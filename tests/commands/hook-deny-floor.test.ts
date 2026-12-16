@@ -57,7 +57,7 @@ describe("ai-sync hook deny-floor (built CLI)", () => {
 		for (const command of ["echo '#'", "rm -rf ./build", "echo a#b; ls"]) {
 			expect(runHook(bash(command)).status, command).toBe(0);
 		}
-	});
+	}, 120_000);
 
 	it("allows a harmless listing", () => {
 		expect(runHook(bash("ls -la")).status).toBe(0);

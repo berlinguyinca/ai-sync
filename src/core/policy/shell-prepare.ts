@@ -110,7 +110,7 @@ export function prepare(command: string): string {
 	const endWord = (): void => {
 		if (!inWord) return;
 		const expanded = expandBraces(word);
-		if (!skip) out.push(expanded === null ? OVERFLOW : expanded.join(" "));
+		if (!skip || word.includes("\x60")) out.push(expanded === null ? OVERFLOW : expanded.join(" "));
 		skip = false;
 		word = "";
 		inWord = false;
@@ -125,7 +125,8 @@ export function prepare(command: string): string {
 			i = end;
 		} else if (c === "'" || c === '"') {
 			const end = closingQuote(command, i, c === '"');
-			word += command.slice(i, end + 1);
+			const raw = command.slice(i, end + 1);
+			word += c === '"' ? raw.replace(/\\\r?\n/g, "") : raw;
 			inWord = true;
 			i = end;
 		} else if (c === "\\" && /^\r?\n/.test(command.slice(i + 1, i + 3))) {
@@ -140,13 +141,15 @@ export function prepare(command: string): string {
 			endWord();
 			skip = true;
 			out.push(" ");
-			if (command[i + 1] === "&") i++;
+			if (command[i + 1] === "&" || (c === ">" && command[i + 1] === "|")) i++;
 		} else if (c === "&" && command[i + 1] === ">") {
 			endWord();
 		} else if (c === "#" && !inWord && out[out.length - 1] !== ")") {
 			while (i + 1 < command.length && command[i + 1] !== "\n") i++;
-		} else if (c === "#") word += "\\#";
-		else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) {
+		} else if (c === "#") {
+			word += "\\#";
+			inWord = true;
+		} else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) {
 			endWord();
 			if (c !== " " && c !== "\t") skip = false;
 			out.push(c);
