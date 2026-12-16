@@ -18,7 +18,7 @@ export interface ImportHooksOptions {
 	now?: Date;
 }
 
-const EVENT_MAP: Readonly<Record<string, HookEvent>> = {
+export const EVENT_MAP: Readonly<Record<string, HookEvent>> = {
 	SessionStart: "session_start",
 	PreToolUse: "pre_tool",
 	PostToolUse: "post_tool",
