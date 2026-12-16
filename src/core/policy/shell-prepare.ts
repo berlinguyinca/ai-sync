@@ -1,0 +1,163 @@
+/**
+ * Shell-syntax normalisation for the deny-floor matcher (issue #478).
+ * The embedded port in harness/pi.ts mirrors this file; tests/core/policy/harness/pi.test.ts
+ * asserts parity. Pure string handling, nothing here executes anything.
+ */
+
+/** Brace groups expanding to more words than this are unresolvable: treated as hostile. */
+const BRACE_CAP = 64;
+/** Stands in for a word whose brace expansion exceeded the cap; floor matchers deny it. */
+export const OVERFLOW = "\u0000overflow";
+const OPERATOR_CHARS = ";&|()";
+
+/** End index of the closing brace matching the opener at `open`, plus the top-level commas. */
+function braceGroup(word: string, open: number): { end: number; commas: number[] } | null {
+	const commas: number[] = [];
+	let depth = 0;
+	let quote: string | null = null;
+	for (let i = open; i < word.length; i++) {
+		const c = word[i] as string;
+		if (quote !== null) {
+			if (c === quote) quote = null;
+			else if (quote === '"' && c === "\\") i++;
+		} else if (c === "\\") i++;
+		else if (c === "'" || c === '"') quote = c;
+		else if (c === "{" && word[i - 1] !== "$") depth++;
+		else if (c === "}" && depth > 0 && --depth === 0) return { end: i, commas };
+		else if (c === "," && depth === 1) commas.push(i);
+	}
+	return null;
+}
+
+/** Bash brace expansion on raw (still quoted) word text; null when it exceeds BRACE_CAP. */
+function expandBraces(word: string): string[] | null {
+	let quote: string | null = null;
+	for (let i = 0; i < word.length; i++) {
+		const c = word[i] as string;
+		if (quote !== null) {
+			if (c === quote) quote = null;
+			else if (quote === '"' && c === "\\") i++;
+		} else if (c === "\\") i++;
+		else if (c === "'" || c === '"') quote = c;
+		else if (c === "{" && word[i - 1] !== "$") {
+			const group = braceGroup(word, i);
+			if (group === null || group.commas.length === 0) continue;
+			const cuts = [i, ...group.commas, group.end];
+			const out: string[] = [];
+			for (let k = 0; k + 1 < cuts.length; k++) {
+				const alt = word.slice((cuts[k] as number) + 1, cuts[k + 1]);
+				const more = expandBraces(word.slice(0, i) + alt + word.slice(group.end + 1));
+				if (more === null) return null;
+				out.push(...more);
+				if (out.length > BRACE_CAP) return null;
+			}
+			return out;
+		}
+	}
+	return [word];
+}
+
+const ANSI_SIMPLE: Record<string, string> = {
+	n: "\n",
+	t: "\t",
+	r: "\r",
+	a: "\x07",
+	b: "\b",
+	e: "\x1b",
+	E: "\x1b",
+	f: "\f",
+	v: "\v",
+	"\\": "\\",
+	"'": "'",
+	'"': '"',
+	"?": "?",
+};
+
+/** Decode the body of an ANSI-C quoted string. */
+function decodeAnsiC(body: string): string {
+	const escapeRe = /\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|[\s\S])/g;
+	return body.replace(escapeRe, (whole: string, e: string) => {
+		const simple = ANSI_SIMPLE[e];
+		if (simple !== undefined) return simple;
+		if (/^[xuU]/.test(e)) {
+			return String.fromCodePoint(Math.min(0x10ffff, Number.parseInt(e.slice(1), 16)));
+		}
+		if (/^[0-7]/.test(e)) return String.fromCharCode(Number.parseInt(e, 8) & 0xff);
+		return whole;
+	});
+}
+
+/** Index of the closing quote of the quoted run starting after `open` (or the string end). */
+function closingQuote(command: string, open: number, escapes: boolean): number {
+	const q = command[open] as string;
+	let j = open + 1;
+	while (j < command.length && command[j] !== q) {
+		j += escapes && command[j] === "\\" ? 2 : 1;
+	}
+	return Math.min(j, command.length);
+}
+
+/**
+ * Rewrite a command into the plain-quoting subset the tokenizers understand: `#` starts a
+ * comment only at the start of a word, ANSI-C quoted strings are decoded, and brace groups
+ * are expanded (as bash does before quote removal). Unresolvable groups become OVERFLOW.
+ */
+export function prepare(command: string): string {
+	const out: string[] = [];
+	let word = "";
+	let inWord = false;
+	let skip = false; // the word after a redirection operator is its target, not an argument
+	const endWord = (): void => {
+		if (!inWord) return;
+		const expanded = expandBraces(word);
+		if (!skip || word.includes("\x60")) out.push(expanded === null ? OVERFLOW : expanded.join(" "));
+		skip = false;
+		word = "";
+		inWord = false;
+	};
+	for (let i = 0; i < command.length; i++) {
+		const c = command[i] as string;
+		if (c === "$" && command[i + 1] === "'") {
+			const end = closingQuote(command, i + 1, true);
+			const decoded = decodeAnsiC(command.slice(i + 2, end));
+			word += `'${decoded.replace(/'/g, "'\\''")}'`;
+			inWord = true;
+			i = end;
+		} else if (c === "'" || c === '"') {
+			const end = closingQuote(command, i, c === '"');
+			const raw = command.slice(i, end + 1);
+			word += c === '"' ? raw.replace(/\\\r?\n/g, "") : raw;
+			inWord = true;
+			i = end;
+		} else if (c === "\\" && /^\r?\n/.test(command.slice(i + 1, i + 3))) {
+			i += command[i + 1] === "\r" ? 2 : 1;
+		} else if (c === "\\") {
+			word += c + (command[i + 1] ?? "");
+			inWord = true;
+			i++;
+		} else if (c === "<" || c === ">") {
+			if (/^[0-9]+$/.test(word)) word = ""; // fd number
+			if (word === "") inWord = false;
+			endWord();
+			skip = true;
+			out.push(" ");
+			if (command[i + 1] === "&" || (c === ">" && command[i + 1] === "|")) i++;
+		} else if (c === "&" && command[i + 1] === ">") {
+			endWord();
+		} else if (c === "#" && !inWord && out[out.length - 1] !== ")") {
+			while (i + 1 < command.length && command[i + 1] !== "\n") i++;
+		} else if (c === "#") {
+			word += "\\#";
+			inWord = true;
+		} else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) {
+			endWord();
+			if (c !== " " && c !== "\t") skip = false;
+			out.push(c);
+		} else {
+			word += c;
+			inWord = true;
+		}
+	}
+	endWord();
+	return out.join("");
+}
