@@ -1,0 +1,222 @@
+import { execFile } from "node:child_process";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { handleDaemonTick, tickExitCode } from "../../../src/cli/commands/daemon.js";
+import { readDaemonState, type TickResult, tick } from "../../../src/core/daemon/tick.js";
+import { withSyncLock } from "../../../src/core/lock.js";
+import { createSyncFixture, type SyncFixture } from "../../helpers/git-fixture.js";
+
+const run = promisify(execFile);
+const git = async (cwd: string, ...args: string[]): Promise<string> =>
+	(await run("git", args, { cwd })).stdout.trim();
+const read = (f: string) => fs.readFile(f, "utf8");
+// Built from fragments so no literal credential-shaped string sits in the repo.
+const ghToken = ["gh", "p_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"].join("");
+
+interface Machine {
+	home: string;
+	repoDir: string;
+}
+
+const ENV_KEYS = [
+	"HOME",
+	"USERPROFILE",
+	"XDG_CONFIG_HOME",
+	"XDG_STATE_HOME",
+	"CODEX_HOME",
+	"PI_CODING_AGENT_DIR",
+	"AI_SYNC_INSTALL_DIR",
+] as const;
+
+let fx: SyncFixture;
+let root: string;
+let a: Machine;
+let b: Machine;
+const saved: Record<string, string | undefined> = {};
+let savedExit: typeof process.exitCode;
+
+/** Points every home-derived path at `m` for the duration of `fn` (one process, two machines). */
+async function as<T>(m: Machine, fn: () => Promise<T>): Promise<T> {
+	const before = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+	Object.assign(process.env, {
+		HOME: m.home,
+		USERPROFILE: m.home,
+		XDG_CONFIG_HOME: path.join(m.home, ".config"),
+		XDG_STATE_HOME: path.join(m.home, ".local", "state"),
+		CODEX_HOME: path.join(m.home, ".codex"),
+		PI_CODING_AGENT_DIR: path.join(m.home, ".pi", "agent"),
+		AI_SYNC_INSTALL_DIR: path.join(m.home, "install"),
+	});
+	try {
+		return await fn();
+	} finally {
+		for (const k of ENV_KEYS) {
+			if (before[k] === undefined) delete process.env[k];
+			else process.env[k] = before[k];
+		}
+	}
+}
+
+async function machine(name: string, repoDir: string): Promise<Machine> {
+	const home = path.join(root, name);
+	await fs.mkdir(path.join(home, ".codex"), { recursive: true });
+	await fs.mkdir(path.join(home, ".claude"), { recursive: true });
+	await fs.mkdir(path.join(home, "install"), { recursive: true });
+	return { home, repoDir };
+}
+
+async function writeRule(repo: string, id: string, body: string): Promise<void> {
+	const dir = path.join(repo, "policy", "rules");
+	await fs.mkdir(dir, { recursive: true });
+	const fm = `id: ${id}\nharnesses: [all]\nprovenance:\n  source: import:claude\n  addedAt: 2026-01-01T00:00:00Z\n`;
+	await fs.writeFile(path.join(dir, `${id}.md`), `---\n${fm}---\n${body}\n`);
+}
+
+const tickOn = (m: Machine, over: { lockTimeoutMs?: number } = {}): Promise<TickResult> =>
+	as(m, () => tick({ repoDir: m.repoDir, lockTimeoutMs: 100, ...over }));
+const remoteHead = () => git(fx.remoteDir, "rev-parse", "refs/heads/main");
+const commitCount = (repo: string) => git(repo, "rev-list", "--count", "HEAD");
+
+beforeEach(async () => {
+	for (const k of ENV_KEYS) saved[k] = process.env[k];
+	savedExit = process.exitCode;
+	process.exitCode = undefined;
+	fx = await createSyncFixture();
+	root = await fs.mkdtemp(path.join(os.tmpdir(), "daemon-tick-"));
+	const bRepo = path.join(root, "b-repo");
+	await git(root, "clone", fx.remoteDir, bRepo);
+	a = await machine("a-home", fx.repoDir);
+	b = await machine("b-home", bRepo);
+});
+
+afterEach(async () => {
+	for (const k of ENV_KEYS) {
+		if (saved[k] === undefined) delete process.env[k];
+		else process.env[k] = saved[k];
+	}
+	process.exitCode = savedExit;
+	await fs.rm(root, { recursive: true, force: true });
+	await fx.cleanup();
+});
+
+describe("daemon tick", () => {
+	it("propagates a rule added on A to B's AGENTS.md after one tick each", async () => {
+		await tickOn(b); // settle B at the initial head
+		await writeRule(a.repoDir, "style", "Be terse.");
+		const first = await tickOn(a);
+		expect(first).toEqual({ kind: "pushed", files: expect.any(Number) });
+		expect(await git(fx.remoteDir, "ls-tree", "-r", "--name-only", "main")).toContain(
+			"policy/rules/style.md",
+		);
+		const second = await tickOn(b);
+		expect(second.kind).toBe("pulled");
+		const agents = await read(path.join(b.home, ".codex", "AGENTS.md"));
+		expect(agents).toContain("<!-- ai-sync:rule style -->");
+		expect(agents).toContain("Be terse.");
+	});
+
+	it("returns idle and makes no commits when nothing changed", async () => {
+		await writeRule(a.repoDir, "style", "Be terse.");
+		await tickOn(a);
+		const headBefore = await remoteHead();
+		const localBefore = await commitCount(a.repoDir);
+		expect(await tickOn(a)).toEqual({ kind: "idle" });
+		expect(await tickOn(a)).toEqual({ kind: "idle" });
+		expect(await commitCount(a.repoDir)).toBe(localBefore);
+		expect(await remoteHead()).toBe(headBefore);
+	});
+
+	it("records state: remote head, time, result", async () => {
+		await writeRule(a.repoDir, "style", "Be terse.");
+		await tickOn(a);
+		const state = await as(a, () => readDaemonState());
+		expect(state.lastRemoteHead).toBe(await remoteHead());
+		expect(state.lastResult).toBe("pushed");
+		expect(Date.parse(state.lastTickAt ?? "")).not.toBeNaN();
+		const stat = await fs.stat(
+			path.join(a.home, ".local", "state", "ai-sync", "daemon-state.json"),
+		);
+		expect(stat.mode & 0o777).toBe(0o600);
+	});
+
+	it("returns busy without touching state when another process holds the lock", async () => {
+		let release!: () => void;
+		let held!: () => void;
+		const holding = new Promise<void>((r) => {
+			held = r;
+		});
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		const holder = as(a, () =>
+			withSyncLock(a.repoDir, async () => {
+				held();
+				await gate;
+			}),
+		);
+		await holding;
+		try {
+			expect(await tickOn(a, { lockTimeoutMs: 50 })).toEqual({ kind: "busy" });
+			expect(await as(a, () => readDaemonState())).toEqual({});
+			await as(a, () => handleDaemonTick({ repoPath: a.repoDir, lockTimeoutMs: 50 }));
+			expect(process.exitCode).toBe(0);
+		} finally {
+			release();
+			await holder;
+		}
+	});
+
+	it("blocks, pushes nothing and exits non-zero when ingest would publish a secret", async () => {
+		await writeRule(a.repoDir, "leaky", `token ${ghToken}`);
+		const before = await remoteHead();
+		const result = await tickOn(a);
+		expect(result.kind).toBe("blocked");
+		if (result.kind === "blocked") {
+			expect(result.findings[0]?.path).toBe("policy/rules/leaky.md");
+			expect(JSON.stringify(result)).not.toContain(ghToken);
+		}
+		expect(await remoteHead()).toBe(before);
+		expect(tickExitCode(result)).toBe(1);
+		expect((await as(a, () => readDaemonState())).lastResult).toBe("blocked");
+	});
+
+	it("reports a pull conflict, applies nothing and does not advance the stored head", async () => {
+		await fs.writeFile(path.join(b.repoDir, "README.md"), "from B\n");
+		await git(b.repoDir, "commit", "-am", "B edit");
+		await git(b.repoDir, "push", "origin", "main");
+		await fs.writeFile(path.join(a.repoDir, "README.md"), "from A\n");
+		await git(a.repoDir, "commit", "-am", "A edit");
+		const result = await tickOn(a);
+		expect(result).toEqual({ kind: "conflict", files: ["README.md"] });
+		expect((await as(a, () => readDaemonState())).lastRemoteHead).toBeUndefined();
+		expect(await git(a.repoDir, "status", "--porcelain")).toBe("");
+		expect(await git(a.repoDir, "log", "--format=%s", "-1")).toBe("A edit");
+	});
+
+	it("records an error and keeps retrying the pull when the remote is unreachable", async () => {
+		await git(a.repoDir, "remote", "set-url", "origin", path.join(root, "missing.git"));
+		const result = await tickOn(a);
+		expect(result.kind).toBe("error");
+		const state = await as(a, () => readDaemonState());
+		expect(state.lastResult).toBe("error");
+		expect(state.lastError).toBeTruthy();
+		expect(state.lastRemoteHead).toBeUndefined();
+		await as(a, () => handleDaemonTick({ repoPath: a.repoDir }));
+		expect(process.exitCode).toBe(1);
+	});
+
+	it("a lagging machine pulls first, so a stale ingest never overwrites remote policy", async () => {
+		await tickOn(b);
+		await writeRule(a.repoDir, "style", "Be terse.");
+		await tickOn(a);
+		await writeRule(b.repoDir, "extra", "Extra rule.");
+		const result = await tickOn(b);
+		expect(result.kind).toBe("pushed");
+		const files = await git(fx.remoteDir, "ls-tree", "-r", "--name-only", "main");
+		expect(files).toContain("policy/rules/style.md");
+		expect(files).toContain("policy/rules/extra.md");
+	});
+});
