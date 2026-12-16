@@ -1,10 +1,12 @@
 import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
+import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import type { SyncPushResult } from "../../core/sync-engine.js";
 import { syncPush } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
 import { printFileChanges, printSkippedLinks } from "../format.js";
+import { reportLockBusy } from "../lock-busy.js";
 
 /**
  * Options for the push command handler.
@@ -16,6 +18,8 @@ export interface PushOptions {
 	env?: string;
 	verbose?: boolean;
 	skipDiscovery?: boolean;
+	/** How long to wait for the sync lock before giving up (default 30s). */
+	lockTimeoutMs?: number;
 }
 
 /**
@@ -24,17 +28,35 @@ export interface PushOptions {
  */
 export async function handlePush(options: PushOptions): Promise<SyncPushResult> {
 	const environments = getEnabledEnvironmentInstances();
-	const result = await syncPush({
-		claudeDir: options.claudeDir ?? getClaudeDir(),
-		syncRepoDir: options.repoPath ?? getSyncRepoDir(),
-		environments,
-		dryRun: options.dryRun,
-		filterEnv: options.env,
-		verbose: options.verbose,
-		skipDiscovery: options.skipDiscovery,
-	});
-	if (result.errors) process.exitCode = 1;
-	return result;
+	const syncRepoDir = options.repoPath ?? getSyncRepoDir();
+	try {
+		const result = await withSyncLock(
+			syncRepoDir,
+			() =>
+				syncPush({
+					claudeDir: options.claudeDir ?? getClaudeDir(),
+					syncRepoDir,
+					environments,
+					dryRun: options.dryRun,
+					filterEnv: options.env,
+					verbose: options.verbose,
+					skipDiscovery: options.skipDiscovery,
+				}),
+			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
+		);
+		if (result.errors) process.exitCode = 1;
+		return result;
+	} catch (error) {
+		if (!(error instanceof LockBusyError)) throw error;
+		reportLockBusy(error, "push");
+		return {
+			filesUpdated: 0,
+			pushed: false,
+			message: error.message,
+			fileChanges: [],
+			lockBusy: true,
+		};
+	}
 }
 
 /**
@@ -73,6 +95,7 @@ export function registerPushCommand(program: Command): void {
 			}) => {
 				try {
 					const result = await handlePush(opts);
+					if (result.lockBusy) return;
 					if (result.errors) {
 						console.error(pc.red("Errors during push:"));
 						printErrors(result.errors);

@@ -10,7 +10,8 @@ It is loaded the same way as `tools/merge-config.json`.
 | --------- | --------- | ------- | --------------------------------------------------------------------------- |
 | `plugins` | `boolean` | `true`  | Sync Claude Code plugin files (`plugins/marketplaces`, `plugins/cache`, `plugins/data`, `plugins/installed_plugins.json`, `plugins/known_marketplaces.json`, `plugins/blocklist.json`). |
 | `verify`  | `boolean` | `false` | After a non-dry-run `ai-sync pull`, run the read-only verifier for each pulled environment and exit non-zero if it finds errors. See [`verify.md`](verify.md). |
-
+| `piGatewayHosts` | `string[]` | `["llm.metabolomics.us"]` | Hostnames Pi `models.json` providers may point at; `["*"]` disables. See [`pi-gateway-policy.md`](pi-gateway-policy.md). |
+| `piGatewayRepair` | `boolean` | `true` | `ai-sync pull` removes Pi providers outside `piGatewayHosts` (with a backup); `false` only reports. |
 | `exclude` | `string[]` | (none) | Glob patterns for paths that are never synced. See [Excluding paths](#excluding-paths). |
 
 Unknown keys are rejected, so a typo does not silently leave plugins syncing.

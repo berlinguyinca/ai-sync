@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnvironmentById } from "../../core/environment.js";
+import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import {
 	acceptStaged,
 	getStagedContent,
@@ -11,6 +12,7 @@ import {
 	type StagedEntry,
 } from "../../core/merge/staging.js";
 import { getSyncRepoDir } from "../../platform/paths.js";
+import { reportLockBusy } from "../lock-busy.js";
 
 export interface ResolveOptions {
 	repoPath?: string;
@@ -18,6 +20,8 @@ export interface ResolveOptions {
 
 export interface ResolveTargetOptions extends ResolveOptions {
 	all?: boolean;
+	/** How long to wait for the sync lock before giving up (default 30s). */
+	lockTimeoutMs?: number;
 }
 
 /** Resolve the sync repo dir from options or fall back to default. */
@@ -150,7 +154,7 @@ async function acceptOne(syncRepoDir: string, entry: StagedEntry): Promise<void>
 	console.log(pc.green(`Accepted ${entry.envName}/${entry.relativePath} -> ${targetPath}`));
 }
 
-export async function handleResolveAccept(
+async function resolveAcceptLocked(
 	relpath: string | undefined,
 	options: ResolveTargetOptions,
 ): Promise<void> {
@@ -197,7 +201,7 @@ async function rejectOne(syncRepoDir: string, entry: StagedEntry): Promise<void>
 	console.log(pc.green(`Rejected ${entry.envName}/${entry.relativePath}`));
 }
 
-export async function handleResolveReject(
+async function resolveRejectLocked(
 	relpath: string | undefined,
 	options: ResolveTargetOptions,
 ): Promise<void> {
@@ -237,6 +241,38 @@ export async function handleResolveReject(
 		console.error(pc.red(`Error: ${m}`));
 		process.exitCode = 1;
 	}
+}
+
+/** Runs a mutating resolve action under the sync lock; a busy lock exits 75 with nothing changed. */
+async function underLock(
+	command: string,
+	options: ResolveTargetOptions,
+	fn: () => Promise<void>,
+): Promise<void> {
+	try {
+		await withSyncLock(
+			resolveRepoPath(options),
+			fn,
+			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
+		);
+	} catch (error) {
+		if (!(error instanceof LockBusyError)) throw error;
+		reportLockBusy(error, command);
+	}
+}
+
+export function handleResolveAccept(
+	relpath: string | undefined,
+	options: ResolveTargetOptions,
+): Promise<void> {
+	return underLock("resolve accept", options, () => resolveAcceptLocked(relpath, options));
+}
+
+export function handleResolveReject(
+	relpath: string | undefined,
+	options: ResolveTargetOptions,
+): Promise<void> {
+	return underLock("resolve reject", options, () => resolveRejectLocked(relpath, options));
 }
 
 /**

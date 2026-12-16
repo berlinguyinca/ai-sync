@@ -5,12 +5,17 @@ import pc from "picocolors";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { getEnabledEnvironments } from "../../core/env-config.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
+import { type ApplyOutcome, applyPolicy } from "../../core/policy/apply.js";
 import {
 	type DiffItem,
+	defaultHarnessDirs,
 	diffExitCode,
 	diffPolicy,
+	dirExists,
 	type PolicyDiffReport,
 } from "../../core/policy/diff.js";
+import { floorEnforcement, renderHarness } from "../../core/policy/harness/index.js";
+import { importPermissions, type PermissionImport } from "../../core/policy/import-permissions.js";
 import {
 	type ImportReport,
 	importRules,
@@ -19,15 +24,17 @@ import {
 } from "../../core/policy/import-rules.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
-import { HarnessId } from "../../core/policy/schema.js";
+import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
 import {
 	getClaudeDir,
 	getCodexConfigDir,
 	getHomeDir,
 	getOpenCodeConfigDir,
 	getPiConfigDir,
+	getStateDir,
 	getSyncRepoDir,
 } from "../../platform/paths.js";
+import { reportLockBusy } from "../lock-busy.js";
 
 const EXIT_LOCK_BUSY = 75;
 const EXIT_ERROR = 1;
@@ -163,6 +170,22 @@ async function ruleFileNames(rulesDir: string): Promise<Set<string>> {
 	}
 }
 
+/** Adds the imported allow entries to `policy/permissions.yaml`, keeping its deny floor. */
+async function importPermissionsInto(
+	repoDir: string,
+	existing: Policy | null,
+): Promise<PermissionImport["report"]> {
+	const imported = await importPermissions(getHomeDir());
+	const prior = existing?.permissions;
+	const allow = [...new Set([...(prior?.allow ?? []), ...imported.allow])];
+	const doc = { posture: "no-prompts", allow, denyFloor: prior?.denyFloor ?? [] };
+	const file = path.join(repoDir, "policy", "permissions.yaml");
+	await writeInsidePolicy(repoDir, file, stringifyYaml(doc));
+	return imported.report;
+}
+
+export type PolicyImportResult = ImportReport & { permissions: PermissionImport["report"] };
+
 export interface PolicyImportOptions {
 	repoDir?: string;
 	lockTimeoutMs?: number;
@@ -172,7 +195,9 @@ export interface PolicyImportOptions {
  * Imports existing harness rule files and ~/.agent-rules into policy/rules/*.md and writes
  * policy/import-report.json. Writes only under `<repo>/policy/`; never commits.
  */
-export async function handlePolicyImport(opts: PolicyImportOptions = {}): Promise<ImportReport> {
+export async function handlePolicyImport(
+	opts: PolicyImportOptions = {},
+): Promise<PolicyImportResult> {
 	const repoDir = opts.repoDir ?? getSyncRepoDir();
 	return withSyncLock(
 		repoDir,
@@ -194,7 +219,8 @@ export async function handlePolicyImport(opts: PolicyImportOptions = {}): Promis
 			}
 			const reportFile = path.join(repoDir, "policy", "import-report.json");
 			await writeInsidePolicy(repoDir, reportFile, `${JSON.stringify(report, null, 2)}\n`);
-			return report;
+			const permissions = await importPermissionsInto(repoDir, existing);
+			return { ...report, permissions };
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
 	);
@@ -212,7 +238,57 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	const targets = opts.harness ? [opts.harness] : enabledHarnesses();
 	const ctx = { home: getHomeDir(), os: process.platform };
 	const files = targets.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
-	return diffPolicy(files, []);
+	const dirs = defaultHarnessDirs();
+	const renderCtx = { machine: loaded.machine, ...ctx };
+	const unsupported: Unsupported[] = [];
+	const floor: DiffItem[] = [];
+	for (const h of targets) {
+		const render = renderHarness(h, loaded.policy, renderCtx);
+		unsupported.push(...render.unsupported);
+		floor.push(
+			(await dirExists(dirs[h]))
+				? await floorEnforcement(h, render)
+				: {
+						harness: h,
+						path: "floor-enforced",
+						status: "skipped",
+						reason: "harness config dir not found",
+					},
+		);
+	}
+	const report = await diffPolicy(files, unsupported, dirs);
+	return { items: [...report.items, ...floor] };
+}
+
+export type PolicyApplyOptions = PolicyDiffOptions & { lockTimeoutMs?: number };
+
+/**
+ * Writes the rendered rules into each enabled harness's config dir (never creating one)
+ * under the sync lock. Refuses, writing nothing, when a target holds foreign content.
+ */
+export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<ApplyOutcome> {
+	const repoDir = opts.repoDir ?? getSyncRepoDir();
+	return withSyncLock(
+		repoDir,
+		async () => {
+			const loaded = await loadPolicy(repoDir);
+			if (loaded.kind === "absent") return { kind: "applied", changed: [] } as const;
+			const dirs = defaultHarnessDirs();
+			const ctx = { home: getHomeDir(), os: process.platform };
+			const targets = opts.harness ? [opts.harness] : enabledHarnesses();
+			const present: HarnessId[] = [];
+			for (const h of targets) if (await dirExists(dirs[h])) present.push(h);
+			const rendered = present.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
+			const renderCtx = { machine: loaded.machine, ...ctx };
+			const extraFiles = present.flatMap((h) => renderHarness(h, loaded.policy, renderCtx).files);
+			const skipped = targets.filter((h) => !present.includes(h));
+			const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
+			const backupRoot = path.join(getStateDir(), "backups", "policy", `${stamp}-${process.pid}`);
+			const outcome = await applyPolicy(loaded.policy, rendered, { dirs, backupRoot, extraFiles });
+			return outcome.kind === "applied" ? { ...outcome, skipped } : outcome;
+		},
+		{ timeoutMs: opts.lockTimeoutMs },
+	);
 }
 
 function statusColor(status: DiffItem["status"]): string {
@@ -231,12 +307,14 @@ function formatDiffTable(report: PolicyDiffReport): string[] {
 	});
 }
 
-function formatImportSummary(report: ImportReport): string[] {
+function formatImportSummary(report: PolicyImportResult): string[] {
+	const unparsed = report.permissions.denies.filter((d) => d.entry.startsWith("unparsed"));
 	const n = report.merged.length;
 	return [
 		pc.green(`Imported ${n} fragment${n === 1 ? "" : "s"} into policy/rules (not committed).`),
 		`${report.duplicatesCollapsed.length} duplicate(s) collapsed, ${report.unmapped.length} unmapped.`,
 		...report.unmapped.map((u) => pc.yellow(`  unmapped: ${u}`)),
+		...unparsed.map((d) => pc.yellow(`  review ${d.harness}: ${d.entry}`)),
 	];
 }
 
@@ -303,6 +381,40 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				process.exitCode = diffExitCode(report);
 			} catch (error) {
 				fail(io, "Policy diff", error);
+			}
+		});
+
+	policy
+		.command("apply")
+		.description(
+			"Write the rendered rules to each harness (exit 1 if a file holds foreign content)",
+		)
+		.option("--harness <id>", `Only this harness (${HARNESS_ORDER.join("|")})`)
+		.addOption(repoOption())
+		.action(async (opts: { harness?: string; repo?: string }) => {
+			try {
+				const outcome = await handlePolicyApply({
+					repoDir: opts.repo,
+					harness: parseHarness(opts.harness),
+					lockTimeoutMs: io.lockTimeoutMs,
+				});
+				if (outcome.kind === "foreign") {
+					io.err(pc.red("Policy apply refused: files contain content not in the policy."));
+					for (const f of outcome.files) io.err(`  ${f.path}: ${f.firstLine}`);
+					io.err("Nothing was written; remove the text or stale rule block first.");
+					process.exitCode = EXIT_ERROR;
+					return;
+				}
+				const n = outcome.changed.length;
+				io.out(pc.green(`Applied policy: ${n} file${n === 1 ? "" : "s"} changed.`));
+				for (const f of outcome.changed) io.out(`  ${f}`);
+				for (const h of outcome.skipped ?? []) {
+					io.out(pc.yellow(`  skipped ${h}: config dir not found (rules and floor not applied)`));
+				}
+				process.exitCode = 0;
+			} catch (error) {
+				if (error instanceof LockBusyError) reportLockBusy(error, "Policy apply");
+				else fail(io, "Policy apply", error);
 			}
 		});
 }

@@ -9,7 +9,12 @@ export default defineConfig({
 		environment: "node",
 		include: ["tests/**/*.test.ts"],
 		// Wall-time/scaling tests run serially via `npm run test:perf` (vitest.perf.config.ts).
-		exclude: ["tests/perf/**", "node_modules/**"],
+		// E2E (installed harness CLIs) runs only on request: `AI_SYNC_E2E=1 npx vitest run tests/e2e`.
+		exclude: [
+			"tests/perf/**",
+			"node_modules/**",
+			...(process.env.AI_SYNC_E2E === "1" ? [] : ["tests/e2e/**"]),
+		],
 		setupFiles: ["tests/setup/hermetic-env.ts"],
 		coverage: {
 			provider: "v8",

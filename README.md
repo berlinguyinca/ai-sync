@@ -493,8 +493,9 @@ Protocol and details: [docs/fabric.md](docs/fabric.md).
 | `bin/` | Helper scripts |
 | `prompts/` | Prompt templates |
 | `skills/` | Skills |
-| `AGENTS.md` | Global instructions |
 | `settings.json` | Settings (no path rewriting) |
+
+**Note:** `AGENTS.md` is not synced by ai-sync. It is owned by the agent-rules repo (`~/.agent-rules/AGENTS.md`), pinned to an immutable tag/commit by herdr-engineering's fleet enforcement, and symlinked from `~/.pi/agent/AGENTS.md` by the agent-rules installer. Syncing it via ai-sync would destroy the symlink on pull and create redundant per-env copies.
 
 ### Pi — Excluded (secrets and machine state)
 

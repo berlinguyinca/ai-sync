@@ -15,7 +15,14 @@ export type Format = "json" | "toml" | "markdown" | "text";
 
 /** One file a harness renderer wants written; see `writeOwned` for field meaning. */
 export interface HarnessRender {
-	files: { path: string; format: Format; owned: string[]; next: unknown }[];
+	files: {
+		path: string;
+		format: Format;
+		owned: string[];
+		next: unknown;
+		/** Custom merge to pass to `writeOwned` (e.g. Claude hooks). */
+		merge?: (current: string | null, next: unknown) => string;
+	}[];
 	unsupported: Unsupported[];
 }
 
@@ -216,6 +223,23 @@ async function attempt(
 		await fs.rm(tmp, { force: true });
 		throw err;
 	}
+}
+
+/**
+ * Dry run of `writeOwned`: reads the target, runs the same merge and validation, writes nothing.
+ * Throws `WriteError` exactly where `writeOwned` would (foreign or unparseable content).
+ */
+export async function planOwned(opts: Omit<WriteOwnedOptions, "backupRoot">): Promise<{
+	changed: boolean;
+}> {
+	const target = await resolveTarget(opts.file);
+	const cur = await readIfExists(target);
+	const merged = opts.merge
+		? opts.merge(cur, opts.next)
+		: defaultMerge({ ...opts, backupRoot: "" }, cur);
+	if (cur === null && merged === "") return { changed: false };
+	validate(opts.format, cur, merged, opts.owned);
+	return { changed: merged !== cur };
 }
 
 /**

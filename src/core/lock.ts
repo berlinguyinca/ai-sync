@@ -10,6 +10,12 @@ const STALE_MS = 120_000;
 /** Heartbeat interval that keeps a live holder's lock fresh. */
 const UPDATE_MS = 10_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
+/**
+ * A dead holder's lock dir is only reaped while younger than this. It must stay strictly
+ * below STALE_MS (proper-lockfile's own takeover threshold) with a safety margin, yet cover
+ * the whole window in which a caller can arrive before that takeover kicks in.
+ */
+const REAP_MAX_AGE_MS = STALE_MS - 15_000;
 const POLL_MS = 100;
 
 /** Thrown when the sync lock could not be acquired before the timeout. */
@@ -63,8 +69,17 @@ function statLock(lockPath: string): (LockId & { mtimeMs: number }) | undefined 
 	}
 }
 
-const sameId = (a: Partial<LockId>, b: Partial<LockId>): boolean =>
-	a.ino !== undefined && a.ino === b.ino && a.birth === b.birth;
+/** Birthtime 0 / missing means the filesystem has no btime: identity cannot be proven. */
+const hasBirth = (id: Partial<LockId>): boolean =>
+	id.birth !== undefined && id.birth !== "" && id.birth !== "0";
+
+/**
+ * True only when both ids carry an inode AND a real birthtime and both match exactly.
+ * Without btime, inodes are reused immediately, so an inode match proves nothing.
+ * @internal exported for tests
+ */
+export const sameId = (a: Partial<LockId>, b: Partial<LockId>): boolean =>
+	a.ino !== undefined && a.ino === b.ino && hasBirth(a) && a.birth === b.birth;
 
 function parseRecord(raw: string): HolderRecord | undefined {
 	const text = raw.trim();
@@ -113,8 +128,9 @@ function isProcessDead(pid: number): boolean {
  * Invariant (mutual exclusion): a lock dir is only removed here when ALL hold:
  *  - the pid file is bound to this exact lock-dir instance (ino + birthtime),
  *  - it names a dead pid on this host,
- *  - the dir is younger than STALE_MS / 2, so proper-lockfile's own stale takeover
- *    (only after STALE_MS) cannot be replacing it concurrently,
+ *  - the dir is younger than REAP_MAX_AGE_MS (STALE_MS minus a margin), so proper-lockfile's
+ *    own stale takeover (only after STALE_MS) cannot be replacing it concurrently,
+ *  - the identity includes a real birthtime (no btime = no identity = never reap),
  *  - we exclusively claimed the pid file by rename, and after the claim the claimed
  *    record and the dir identity are unchanged.
  * A live holder never has a record naming a dead pid bound to its own dir, and a
@@ -124,7 +140,7 @@ function reapDeadHolder(lockPath: string): boolean {
 	const before = statLock(lockPath);
 	const rec = readRecord(pidPath(lockPath));
 	if (!before || !rec || rec.host !== os.hostname() || !sameId(rec, before)) return false;
-	if (Date.now() - before.mtimeMs > STALE_MS / 2 || !isProcessDead(rec.pid)) return false;
+	if (Date.now() - before.mtimeMs > REAP_MAX_AGE_MS || !isProcessDead(rec.pid)) return false;
 	const claimed = `${pidPath(lockPath)}.reap.${process.pid}`;
 	try {
 		fs.renameSync(pidPath(lockPath), claimed);
@@ -227,13 +243,15 @@ async function releaseHeld(lockPath: string, held: Held): Promise<void> {
 		lost = (err as { code?: string }).code === "ERELEASED" && held.compromised();
 	}
 	const now = statLock(lockPath);
-	// ino only: some filesystems rewrite birthtime when mtime is set backwards. Also require
-	// the pid file not to name another holder, so a successor's dir is left alone.
+	// Exact ino + birth match only. If a filesystem rewrites birthtime we leak the dir and
+	// recover via the stale window rather than risk removing a successor's lock. Also require
+	// the pid file not to name another holder.
 	const owner = readHolderPid(lockPath);
 	if (
 		lost &&
 		held.id &&
-		now?.ino === held.id.ino &&
+		now &&
+		sameId(now, held.id) &&
 		(owner === undefined || owner === process.pid)
 	) {
 		fs.rmSync(lockPath, { recursive: true, force: true });
