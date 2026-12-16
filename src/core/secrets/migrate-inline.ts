@@ -9,12 +9,20 @@
  *   3. Only then is the local file rewritten: backed up (mode 600) first, written atomically
  *      (temp file + rename) with its mode preserved. Any earlier failure leaves it byte-identical.
  */
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { claudeRef, openCodeRef, type Ref } from "../policy/harness/mcp-json.js";
 import { type InlineSecret, locateMcpSource, slugOf } from "../policy/mcp.js";
 import { refName, upperSnake } from "../policy/mcp-scrub.js";
 import type { HarnessId } from "../policy/schema.js";
-import { getSecret, type SecretsContext, SecretsUnavailableError, setSecret } from "./store.js";
+import {
+	getSecret,
+	listSecretNames,
+	type SecretsContext,
+	SecretsUnavailableError,
+	setSecret,
+} from "./store.js";
 
 export interface MigrateResult {
 	/** Secret names now held in the store and referenced from the local file. */
@@ -35,10 +43,11 @@ export interface MigrateOptions {
 type Json = Record<string, unknown>;
 
 /** Where each harness keeps the env of an MCP server; Codex TOML cannot read env references. */
-const ENV_FIELD: Partial<Record<HarnessId, { servers: string; env: string }>> = {
-	claude: { servers: "mcpServers", env: "env" },
-	pi: { servers: "mcpServers", env: "env" },
-	opencode: { servers: "mcp", env: "environment" },
+const ENV_FIELD: Partial<Record<HarnessId, { servers: string; env: string; ref: Ref }>> = {
+	claude: { servers: "mcpServers", env: "env", ref: claudeRef },
+	pi: { servers: "mcpServers", env: "env", ref: claudeRef },
+	// OpenCode expands only `{env:NAME}`; a literal `${NAME}` would reach the server unexpanded.
+	opencode: { servers: "mcp", env: "environment", ref: openCodeRef },
 };
 
 export function toSecretName(server: string, key: string): string {
@@ -58,6 +67,7 @@ interface Loaded {
 	doc: Json;
 	env: Json;
 	value: string;
+	ref: Ref;
 }
 
 async function load(s: InlineSecret, opts: MigrateOptions): Promise<Loaded> {
@@ -82,9 +92,13 @@ async function load(s: InlineSecret, opts: MigrateOptions): Promise<Loaded> {
 		throw new Skip("source file is not valid JSON");
 	}
 	const servers = isObject(doc) ? doc[fields.servers] : undefined;
-	const entry = isObject(servers)
-		? Object.entries(servers).find(([name]) => slugOf(name) === s.server)?.[1]
-		: undefined;
+	const matches = isObject(servers)
+		? Object.entries(servers).filter(([name]) => slugOf(name) === s.server)
+		: [];
+	if (matches.length > 1) {
+		throw new Fail("ambiguous: several servers share this id; rename one and import again");
+	}
+	const entry = matches[0]?.[1];
 	const env = isObject(entry) ? entry[fields.env] : undefined;
 	const value = isObject(env) ? env[s.key] : undefined;
 	if (!isObject(doc) || !isObject(env) || value === undefined) {
@@ -94,21 +108,29 @@ async function load(s: InlineSecret, opts: MigrateOptions): Promise<Loaded> {
 		throw new Skip("not a plain env entry; left in place for manual review");
 	if (refName(value) !== null) throw new Skip("already a reference");
 	const mode = (await fs.stat(file)).mode & 0o777;
-	return { file, raw, mode, doc, env, value };
+	return { file, raw, mode, doc, env, value, ref: fields.ref };
 }
 
-/** Store write, then read-back compare. Returns normally only when the store holds `value`. */
+/** Store write, then read-back compare. Returns normally only when the encrypted store holds `value`. */
 async function storeVerified(name: string, value: string, ctx: SecretsContext): Promise<void> {
-	if (process.env[name] !== undefined) {
+	// Same rule as getSecret: only a non-empty variable shadows the store.
+	if (process.env[name]) {
 		throw new Fail("an environment variable of that name would shadow the store");
 	}
 	try {
-		const existing = await getSecret(name, ctx);
-		if (existing !== undefined && existing !== value) {
-			throw new Fail("collision: store holds a different value");
+		// A value found only in the machine-local fallback file is not in the synced store.
+		if ((await listSecretNames(ctx)).includes(name)) {
+			const existing = await getSecret(name, ctx);
+			if (existing !== undefined && existing !== value) {
+				throw new Fail("collision: store holds a different value");
+			}
+		} else {
+			await setSecret(name, value, ctx);
 		}
-		if (existing === undefined) await setSecret(name, value, ctx);
-		if ((await getSecret(name, ctx)) !== value) throw new Fail("store read-back mismatch");
+		const stored = (await listSecretNames(ctx)).includes(name);
+		if (!stored || (await getSecret(name, ctx)) !== value) {
+			throw new Fail("store read-back mismatch");
+		}
 	} catch (err) {
 		if (err instanceof Fail) throw err;
 		if (err instanceof SecretsUnavailableError) {
@@ -139,7 +161,7 @@ async function rewrite(l: Loaded, key: string, ref: string): Promise<void> {
 	l.env[key] = ref;
 	const next = `${JSON.stringify(l.doc, null, indentOf(text))}${text.endsWith("\n") ? "\n" : ""}`;
 	if (!(await fs.readFile(l.file)).equals(l.raw)) throw new Fail("file changed while migrating");
-	const tmp = `${l.file}.${process.pid}.tmp`;
+	const tmp = `${l.file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
 	try {
 		await fs.writeFile(tmp, next, { flag: "wx", mode: l.mode });
 		await fs.chmod(tmp, l.mode);
@@ -166,7 +188,7 @@ export async function migrateInlineSecrets(
 			await storeVerified(name, l.value, opts.ctx);
 			try {
 				await backupOnce(l, opts, backedUp);
-				await rewrite(l, s.key, `\${${name}}`);
+				await rewrite(l, s.key, l.ref(name));
 			} catch (err) {
 				if (err instanceof Fail) throw err;
 				throw new Fail("could not rewrite the local file");

@@ -35,11 +35,11 @@ let ctx: SecretsContext;
 let backupRoot: string;
 let savedPath: string | undefined;
 
-const openCodeConfig = (value: string = VALUE): string =>
+const openCodeConfig = (value: string = VALUE, name = "context7"): string =>
 	`${JSON.stringify(
 		{
 			mcp: {
-				context7: {
+				[name]: {
 					type: "local",
 					command: ["npx", "-y", "@upstash/context7-mcp"],
 					environment: { API_KEY: value },
@@ -110,7 +110,7 @@ describe.skipIf(!haveTools)("migrateInlineSecrets (real sops + age)", () => {
 
 		expect(res).toEqual({ moved: [NAME], failed: [], skipped: [] });
 		const after = fs.readFileSync(openCodeJson(), "utf8");
-		expect(after).toBe(openCodeConfig("${MCP_CONTEXT7_API_KEY}"));
+		expect(after).toBe(openCodeConfig("{env:MCP_CONTEXT7_API_KEY}"));
 		expect(after).not.toContain(VALUE);
 		expect(await getSecret(NAME, ctx)).toBe(VALUE);
 		expect(fs.statSync(openCodeJson()).mode & 0o777).toBe(0o640);
@@ -209,8 +209,15 @@ describe.skipIf(!haveTools)("migrateInlineSecrets (real sops + age)", () => {
 		const before = [fs.readFileSync(openCodeJson()), fs.readFileSync(claudeJson())];
 		const { inlineSecrets } = await importMcp(home());
 		expect(inlineSecrets).toHaveLength(2);
-		process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), "no-sops-"));
-		const res = await migrateInlineSecrets(inlineSecrets, { home: home(), ctx, backupRoot });
+		const noSops = fs.mkdtempSync(path.join(os.tmpdir(), "no-sops-"));
+		process.env.PATH = noSops;
+		let res: Awaited<ReturnType<typeof migrateInlineSecrets>>;
+		try {
+			res = await migrateInlineSecrets(inlineSecrets, { home: home(), ctx, backupRoot });
+		} finally {
+			process.env.PATH = savedPath;
+			fs.rmSync(noSops, { recursive: true, force: true });
+		}
 		expect(res.moved).toEqual([]);
 		expect(res.failed).toHaveLength(2);
 		for (const f of res.failed) expect(f.reason).toBe("secret store unavailable (sops not found)");
@@ -262,6 +269,40 @@ describe.skipIf(!haveTools)("migrateInlineSecrets (real sops + age)", () => {
 		}
 	});
 
+	it("treats an empty env var as not shadowing, like getSecret", async () => {
+		process.env[NAME] = "";
+		write(openCodeJson(), openCodeConfig());
+		const { inlineSecrets } = await importMcp(home());
+		const res = await migrateInlineSecrets(inlineSecrets, { home: home(), ctx, backupRoot });
+		expect(res.moved).toEqual([NAME]);
+	});
+
+	it("does not report moved when the value exists only in the local fallback file", async () => {
+		// the store is written, so the local-only value must not short-circuit it
+		const local = path.join(getStateDir(), "secrets.local.yaml");
+		write(local, `${NAME}: ${VALUE}\n`, 0o600);
+		write(openCodeJson(), openCodeConfig());
+		const { inlineSecrets } = await importMcp(home());
+		const res = await migrateInlineSecrets(inlineSecrets, { home: home(), ctx, backupRoot });
+		expect(res.moved).toEqual([NAME]);
+		expect(fs.existsSync(path.join(fx.repoDir, "policy", "secrets.enc.yaml"))).toBe(true);
+		fs.rmSync(local, { force: true });
+		expect(await getSecret(NAME, ctx)).toBe(VALUE);
+	});
+
+	it("flags servers whose names slugify to the same id as ambiguous", async () => {
+		const text = `${JSON.stringify({ mcpServers: { "My Server": { command: "x", env: { TOKEN: VALUE } }, "my-server": { command: "y", env: { TOKEN: VALUE } } } })}\n`;
+		write(claudeJson(), text);
+		const res = await migrateInlineSecrets(
+			[{ server: "my-server", key: "TOKEN", source: ".claude.json" }],
+			{ home: home(), ctx, backupRoot },
+		);
+		expect(res.moved).toEqual([]);
+		expect(res.failed).toHaveLength(1);
+		expect(res.failed[0]?.reason).toMatch(/^ambiguous/);
+		expect(fs.readFileSync(claudeJson(), "utf8")).toBe(text);
+	});
+
 	it("skips findings whose file or server is gone", async () => {
 		const res = await migrateInlineSecrets(
 			[
@@ -283,7 +324,7 @@ describe.skipIf(!haveTools)("policy import wiring", () => {
 	let errs: string[];
 	let savedExit: typeof process.exitCode;
 
-	async function runImport(): Promise<void> {
+	async function runImport(...extra: string[]): Promise<void> {
 		const program = new Command();
 		program.exitOverride();
 		registerPolicyCommand(program, {
@@ -291,7 +332,9 @@ describe.skipIf(!haveTools)("policy import wiring", () => {
 			err: (m) => void errs.push(m),
 			lockTimeoutMs: 50,
 		});
-		await program.parseAsync(["policy", "import", "--repo", fx.repoDir], { from: "user" });
+		await program.parseAsync(["policy", "import", "--repo", fx.repoDir, ...extra], {
+			from: "user",
+		});
 	}
 
 	beforeEach(() => {
@@ -304,13 +347,28 @@ describe.skipIf(!haveTools)("policy import wiring", () => {
 		process.exitCode = savedExit;
 	});
 
-	it("import moves the key, records only the name in import-report.json, exits 0", async () => {
+	it("import without --move-secrets only reports the name and changes nothing", async () => {
 		write(openCodeJson(), openCodeConfig());
+		const before = fs.readFileSync(openCodeJson());
 		await runImport();
+		expect(process.exitCode).toBe(0);
+		expect(fs.readFileSync(openCodeJson()).equals(before)).toBe(true);
+		expect(await getSecret(NAME, ctx)).toBeUndefined();
+		expect(lines.join("\n")).toContain(NAME);
+		expect(lines.join("\n")).toContain("--move-secrets");
+		expect([...lines, ...errs].join("\n")).not.toContain(VALUE);
+		expect(fs.existsSync(backupRoot)).toBe(false);
+	});
+
+	it("import --move-secrets moves the key, records only the name in import-report.json, exits 0", async () => {
+		write(openCodeJson(), openCodeConfig());
+		await runImport("--move-secrets");
 
 		expect(process.exitCode).toBe(0);
-		expect(fs.readFileSync(openCodeJson(), "utf8")).toContain("${MCP_CONTEXT7_API_KEY}");
+		expect(fs.readFileSync(openCodeJson(), "utf8")).toContain("{env:MCP_CONTEXT7_API_KEY}");
 		expect(await getSecret(NAME, ctx)).toBe(VALUE);
+		expect(lines.join("\n")).toContain("export MCP_CONTEXT7_API_KEY");
+		expect(lines.join("\n")).toContain(path.join(getStateDir(), "backups", "policy"));
 		const reportText = fs.readFileSync(
 			path.join(fx.repoDir, "policy", "import-report.json"),
 			"utf8",
@@ -327,7 +385,7 @@ describe.skipIf(!haveTools)("policy import wiring", () => {
 		fs.rmSync(path.join(fx.repoDir, RECIPIENTS_FILE));
 		write(openCodeJson(), openCodeConfig());
 		const before = fs.readFileSync(openCodeJson());
-		await runImport();
+		await runImport("--move-secrets");
 
 		expect(process.exitCode).toBe(1);
 		expect(fs.readFileSync(openCodeJson()).equals(before)).toBe(true);
