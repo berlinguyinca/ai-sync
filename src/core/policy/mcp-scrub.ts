@@ -93,7 +93,7 @@ export function envRefsIn(value: string): string[] {
 	return [...value.matchAll(ENV_REF_RE)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4] ?? "");
 }
 
-function upperSnake(s: string): string {
+export function upperSnake(s: string): string {
 	return s
 		.replace(/[^A-Za-z0-9]+/g, "_")
 		.replace(/^_+|_+$/g, "")

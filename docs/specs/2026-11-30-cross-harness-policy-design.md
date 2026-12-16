@@ -294,6 +294,10 @@ the existing mirror model. Every write is parse-validated and atomic
 ## Commands
 
 - `ai-sync policy import` — bootstrap/merge current configs into the source.
+  Inline MCP env secrets are only reported by name; `--move-secrets` moves them into the
+  encrypted store and writes a per-harness reference (`${NAME}` Claude/Pi, `{env:NAME}`
+  OpenCode). Nothing exports store values into the environment yet, so the user must export
+  each referenced variable.
 - `ai-sync policy diff [--harness x] [--json]` — what differs between disk and
   the rendered policy, per harness, including `unsupported` items. Exit code
   non-zero on difference. (Distinct from the existing `status` drift report,

@@ -13,10 +13,10 @@ import type { HarnessRender, RenderCtx } from "../write.js";
  */
 
 type Json = Record<string, unknown>;
-type Ref = (name: string) => string;
+export type Ref = (name: string) => string;
 
-const claudeRef: Ref = (n) => `\${${n}}`;
-const openCodeRef: Ref = (n) => `{env:${n}}`;
+export const claudeRef: Ref = (n) => `\${${n}}`;
+export const openCodeRef: Ref = (n) => `{env:${n}}`;
 
 const refs = (names: string[], ref: Ref): Json => Object.fromEntries(names.map((n) => [n, ref(n)]));
 
