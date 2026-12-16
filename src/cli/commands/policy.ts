@@ -15,6 +15,8 @@ import {
 	dirExists,
 	type PolicyDiffReport,
 } from "../../core/policy/diff.js";
+import { floorEnforcement, renderHarness } from "../../core/policy/harness/index.js";
+import { importPermissions, type PermissionImport } from "../../core/policy/import-permissions.js";
 import {
 	type ImportReport,
 	importRules,
@@ -30,7 +32,7 @@ import {
 } from "../../core/policy/ingest.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
-import { HarnessId } from "../../core/policy/schema.js";
+import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
 import {
 	getClaudeDir,
 	getCodexConfigDir,
@@ -176,6 +178,22 @@ async function ruleFileNames(rulesDir: string): Promise<Set<string>> {
 	}
 }
 
+/** Adds the imported allow entries to `policy/permissions.yaml`, keeping its deny floor. */
+async function importPermissionsInto(
+	repoDir: string,
+	existing: Policy | null,
+): Promise<PermissionImport["report"]> {
+	const imported = await importPermissions(getHomeDir());
+	const prior = existing?.permissions;
+	const allow = [...new Set([...(prior?.allow ?? []), ...imported.allow])];
+	const doc = { posture: "no-prompts", allow, denyFloor: prior?.denyFloor ?? [] };
+	const file = path.join(repoDir, "policy", "permissions.yaml");
+	await writeInsidePolicy(repoDir, file, stringifyYaml(doc));
+	return imported.report;
+}
+
+export type PolicyImportResult = ImportReport & { permissions: PermissionImport["report"] };
+
 export interface PolicyImportOptions {
 	repoDir?: string;
 	lockTimeoutMs?: number;
@@ -185,7 +203,9 @@ export interface PolicyImportOptions {
  * Imports existing harness rule files and ~/.agent-rules into policy/rules/*.md and writes
  * policy/import-report.json. Writes only under `<repo>/policy/`; never commits.
  */
-export async function handlePolicyImport(opts: PolicyImportOptions = {}): Promise<ImportReport> {
+export async function handlePolicyImport(
+	opts: PolicyImportOptions = {},
+): Promise<PolicyImportResult> {
 	const repoDir = opts.repoDir ?? getSyncRepoDir();
 	return withSyncLock(
 		repoDir,
@@ -207,7 +227,8 @@ export async function handlePolicyImport(opts: PolicyImportOptions = {}): Promis
 			}
 			const reportFile = path.join(repoDir, "policy", "import-report.json");
 			await writeInsidePolicy(repoDir, reportFile, `${JSON.stringify(report, null, 2)}\n`);
-			return report;
+			const permissions = await importPermissionsInto(repoDir, existing);
+			return { ...report, permissions };
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
 	);
@@ -225,7 +246,26 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	const targets = opts.harness ? [opts.harness] : enabledHarnesses();
 	const ctx = { home: getHomeDir(), os: process.platform };
 	const files = targets.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
-	return diffPolicy(files, []);
+	const dirs = defaultHarnessDirs();
+	const renderCtx = { machine: loaded.machine, ...ctx };
+	const unsupported: Unsupported[] = [];
+	const floor: DiffItem[] = [];
+	for (const h of targets) {
+		const render = renderHarness(h, loaded.policy, renderCtx);
+		unsupported.push(...render.unsupported);
+		floor.push(
+			(await dirExists(dirs[h]))
+				? await floorEnforcement(h, render)
+				: {
+						harness: h,
+						path: "floor-enforced",
+						status: "skipped",
+						reason: "harness config dir not found",
+					},
+		);
+	}
+	const report = await diffPolicy(files, unsupported, dirs);
+	return { items: [...report.items, ...floor] };
 }
 
 export type PolicyApplyOptions = PolicyDiffOptions & { lockTimeoutMs?: number };
@@ -314,9 +354,13 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 				loaded = reloaded;
 				rendered = renderAll(loaded);
 			}
+			const renderCtx = { machine: loaded.machine, ...ctx };
+			const extraFiles = present.flatMap((h) => renderHarness(h, loaded.policy, renderCtx).files);
+			const skipped = targets.filter((h) => !present.includes(h));
 			const outcome = await applyPolicy(loaded.policy, rendered, {
 				dirs,
 				backupRoot,
+				extraFiles,
 				absorbed: plan.absorbed,
 				retire: plan.deleted,
 			});
@@ -327,8 +371,8 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 			await writeLedger(ledgerFile, ledger);
 			const { added, updated, tombstoned } = plan;
 			return added.length + updated.length + tombstoned.length === 0
-				? outcome
-				: { ...outcome, ingested: { added, updated, tombstoned } };
+				? { ...outcome, skipped }
+				: { ...outcome, skipped, ingested: { added, updated, tombstoned } };
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
 	);
@@ -350,12 +394,14 @@ function formatDiffTable(report: PolicyDiffReport): string[] {
 	});
 }
 
-function formatImportSummary(report: ImportReport): string[] {
+function formatImportSummary(report: PolicyImportResult): string[] {
+	const unparsed = report.permissions.denies.filter((d) => d.entry.startsWith("unparsed"));
 	const n = report.merged.length;
 	return [
 		pc.green(`Imported ${n} fragment${n === 1 ? "" : "s"} into policy/rules (not committed).`),
 		`${report.duplicatesCollapsed.length} duplicate(s) collapsed, ${report.unmapped.length} unmapped.`,
 		...report.unmapped.map((u) => pc.yellow(`  unmapped: ${u}`)),
+		...unparsed.map((d) => pc.yellow(`  review ${d.harness}: ${d.entry}`)),
 	];
 }
 
@@ -454,6 +500,9 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				}
 				io.out(pc.green(`Applied policy: ${n} file${n === 1 ? "" : "s"} changed.`));
 				for (const f of outcome.changed) io.out(`  ${f}`);
+				for (const h of outcome.skipped ?? []) {
+					io.out(pc.yellow(`  skipped ${h}: config dir not found (rules and floor not applied)`));
+				}
 				process.exitCode = 0;
 			} catch (error) {
 				if (error instanceof LockBusyError) reportLockBusy(error, "Policy apply");

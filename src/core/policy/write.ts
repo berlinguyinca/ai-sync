@@ -226,6 +226,23 @@ async function attempt(
 }
 
 /**
+ * Dry run of `writeOwned`: reads the target, runs the same merge and validation, writes nothing.
+ * Throws `WriteError` exactly where `writeOwned` would (foreign or unparseable content).
+ */
+export async function planOwned(opts: Omit<WriteOwnedOptions, "backupRoot">): Promise<{
+	changed: boolean;
+}> {
+	const target = await resolveTarget(opts.file);
+	const cur = await readIfExists(target);
+	const merged = opts.merge
+		? opts.merge(cur, opts.next)
+		: defaultMerge({ ...opts, backupRoot: "" }, cur);
+	if (cur === null && merged === "") return { changed: false };
+	validate(opts.format, cur, merged, opts.owned);
+	return { changed: merged !== cur };
+}
+
+/**
  * Writes only the generator-owned part of a config file.
  *
  * Non-owned keys/text survive byte-for-byte; unparseable existing files and

@@ -47,7 +47,6 @@ describe("PiEnvironment", () => {
 			"bin/",
 			"prompts/",
 			"skills/",
-			"AGENTS.md",
 			"settings.json",
 		]);
 		expect(pi.getPluginSyncPatterns()).toEqual([]);
@@ -55,12 +54,19 @@ describe("PiEnvironment", () => {
 		expect(pi.getSkillsSubdir()).toBeNull();
 	});
 
+	it("does not sync AGENTS.md (owned by agent-rules repo, pinned by herdr-engineering)", () => {
+		const allowed = makeAllowlistFn(pi);
+		expect(allowed("AGENTS.md")).toBe(false);
+		// Other portable files are still synced
+		expect(allowed("settings.json")).toBe(true);
+		expect(allowed("extensions/x.ts")).toBe(true);
+	});
+
 	describe("allowlist", () => {
 		const allowed = makeAllowlistFn(pi);
 
 		it("allows portable files", () => {
 			expect(allowed("extensions/x.ts")).toBe(true);
-			expect(allowed("AGENTS.md")).toBe(true);
 			expect(allowed("settings.json")).toBe(true);
 			expect(allowed("prompts/a.md")).toBe(true);
 		});
@@ -310,7 +316,7 @@ describe("PiEnvironment", () => {
 				await fs.mkdir(path.join(piDir, "extensions", "sub"), { recursive: true });
 				await fs.writeFile(path.join(piDir, "extensions", "a.ts"), "a");
 				await fs.writeFile(path.join(piDir, "extensions", "sub", "b.ts"), "b");
-				await fs.writeFile(path.join(piDir, "AGENTS.md"), "x");
+				await fs.writeFile(path.join(piDir, "settings.json"), "{}");
 				await pushPi(syncRepoDir, homeDir, piDir);
 
 				const ext = path.join(tmpDir, "dotfiles", "pi-ext");
@@ -318,7 +324,6 @@ describe("PiEnvironment", () => {
 				await fs.writeFile(path.join(ext, "a.ts"), "other");
 				await fs.rm(path.join(piDir, "extensions"), { recursive: true });
 				await fs.symlink(ext, path.join(piDir, "extensions"));
-				await fs.rm(path.join(piDir, "AGENTS.md"));
 
 				const result = await pushPi(syncRepoDir, homeDir, piDir);
 				expect(result.skippedLinks).toContain("pi: extensions");
@@ -329,7 +334,7 @@ describe("PiEnvironment", () => {
 					fs.readFile(path.join(syncRepoDir, "pi", "extensions", "sub", "b.ts"), "utf-8"),
 				).resolves.toBe("b");
 				// unrelated deletions are still propagated
-				await expect(fs.access(path.join(syncRepoDir, "pi", "AGENTS.md"))).rejects.toThrow();
+				await expect(fs.access(path.join(syncRepoDir, "pi", "settings.json"))).resolves.toBeTruthy();
 			},
 		);
 
