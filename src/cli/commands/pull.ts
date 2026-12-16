@@ -112,7 +112,10 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					: await migrateFirstEnables(enabled, syncRepoDir, options.env);
 				const blocked = Object.keys(first.errors).length > 0;
 				if (blocked) process.exitCode = 1;
-				if (first.pullable.length === 0) {
+				if (
+					first.pullable.length === 0 ||
+					(options.env && !first.pullable.some((e) => e.id === options.env))
+				) {
 					// Never hand syncPull an empty list: it would fall back to the legacy claude path.
 					return {
 						backupDir: "",

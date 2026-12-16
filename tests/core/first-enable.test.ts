@@ -143,6 +143,14 @@ describe("handlePull first-enable ordering", () => {
 		expect(await remoteHead()).toBe(before);
 	});
 
+	it("does not fall back to the legacy pull when --env names a blocked env", async () => {
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "codex" });
+		process.exitCode = undefined;
+		expect(result.filesApplied).toBe(0);
+		expect(result.errors?.["first-enable:codex"]).toBeDefined();
+	});
+
 	it("never falls back to a legacy pull when every env is blocked", async () => {
 		await fs.rm(path.join(fx.home, ".claude"), { recursive: true });
 		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);

@@ -62,8 +62,16 @@ async function scanLocalMirror(
 	let relPaths: string[];
 	try {
 		relPaths = await scanDirectory(configDir, makeAllowlistFn(env, syncConfig));
-	} catch {
-		return [];
+	} catch (err) {
+		// Only an absent config dir (harness not installed) means "nothing to scan".
+		if (
+			!(await fs.access(configDir).then(
+				() => true,
+				() => false,
+			))
+		)
+			return [];
+		throw err;
 	}
 	const files: { path: string; content: string }[] = [];
 	for (const rel of relPaths) {
