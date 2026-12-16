@@ -35,7 +35,7 @@ const isDenyFloor = (g: unknown): boolean =>
 	Array.isArray(g.hooks) &&
 	g.hooks.some((h: unknown) => isPlainObject(h) && h._aiSync === DENY_FLOOR_MARKER);
 
-function groupFor(h: HookDef, home: string): PlainObject {
+export function groupFor(h: HookDef, home: string): PlainObject {
 	// Plain substitution (function replacer: `$` in home is not a replacement pattern).
 	const command = h.command.replaceAll(HOME_TOKEN, () => home);
 	return {
