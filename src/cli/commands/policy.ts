@@ -32,6 +32,7 @@ import {
 } from "../../core/policy/ingest.js";
 import {
 	hasStructured,
+	keepsLocalMcp,
 	planMcp,
 	planStructuredIngest,
 	type StructuredPlan,
@@ -313,7 +314,7 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	const renderCtx = {
 		machine: loaded.machine,
 		...ctx,
-		keepLocalMcp: (await planMcp(loaded.policy, ctx.home, host)).held.length > 0,
+		keepLocalMcp: keepsLocalMcp(await planMcp(loaded.policy, ctx.home, host)),
 	};
 	const unsupported: Unsupported[] = [];
 	const floor: DiffItem[] = [];
@@ -482,7 +483,7 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 			const renderCtx = {
 				machine: loaded.machine,
 				...ctx,
-				keepLocalMcp: (await planMcp(loaded.policy, ctx.home, host)).held.length > 0,
+				keepLocalMcp: keepsLocalMcp(await planMcp(loaded.policy, ctx.home, host)),
 			};
 			const extraFiles = present.flatMap((h) => renderHarness(h, loaded.policy, renderCtx).files);
 			const skipped = targets.filter((h) => !present.includes(h));

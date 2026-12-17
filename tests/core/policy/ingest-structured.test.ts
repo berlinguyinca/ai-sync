@@ -88,6 +88,73 @@ describe("structured ingest: allow entries", () => {
 	});
 });
 
+describe("structured ingest: secret scan of allow entries and MCP args", () => {
+	const token = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+	// Shaped so the MCP importer's own scrub misses it and only the ingest scan catches it.
+	const sendgrid = `SG.${"a1B2c3D4e5f6g7h8i9j0k1"}.${"a1B2c3D4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v"}`;
+	const linesOf = (out: Awaited<ReturnType<typeof apply>>) =>
+		(out.kind === "applied" ? (out.structured?.lines ?? []) : []).join("\n");
+
+	it("refuses an allow entry holding a secret, reporting rule and position but never the value", async () => {
+		await writeSettings({
+			permissions: {
+				allow: [`Bash(curl -H "Authorization: token ${token}":*)`, "Bash(git status:*)"],
+			},
+		});
+		const lines = linesOf(await apply());
+		expect(lines).toMatch(/Ingest refused allow entry .*allow entry #1: /);
+		expect(lines).not.toContain(token);
+		const text = await read(path.join(fx.repoDir, "policy", "permissions.yaml"));
+		expect(text).not.toContain(token);
+		expect((await policyYaml("permissions.yaml")).allow).toEqual([
+			"Bash(ls:*)",
+			"Bash(git status:*)",
+		]);
+	});
+
+	it("refuses an oversized (scanner-skipped) allow entry", async () => {
+		await writeSettings({
+			permissions: { allow: [`Bash(${"x".repeat(1_100_000)}:*)`, "Bash(git status:*)"] },
+		});
+		const lines = linesOf(await apply());
+		expect(lines).toContain("allow entry #1: unscanned");
+		expect((await policyYaml("permissions.yaml")).allow).toEqual([
+			"Bash(ls:*)",
+			"Bash(git status:*)",
+		]);
+	});
+
+	it("refuses an MCP server whose args hold a secret, ingests the others and keeps the local entry", async () => {
+		await seedPolicy();
+		await claudeJson({
+			leaky: { command: "node", args: ["srv.js", sendgrid] },
+			plain: { command: "node", args: ["plain.js"] },
+		});
+		const lines = linesOf(await apply());
+		expect(lines).toContain(
+			"Ingest refused MCP server leaky (args hold a secret; value not shown)",
+		);
+		expect(lines).not.toContain(sendgrid);
+		const doc = await policyYaml("mcp.yaml");
+		expect(doc.servers.map((s: { id: string }) => s.id)).toEqual(["plain"]);
+		expect(await read(path.join(fx.repoDir, "policy", "mcp.yaml"))).not.toContain(sendgrid);
+		const claude = await readJson(path.join(home(), ".claude.json"));
+		expect(Object.keys(claude.mcpServers).sort()).toEqual(["leaky", "plain"]);
+	});
+
+	it("refuses an MCP server with oversized (scanner-skipped) args", async () => {
+		await claudeJson({
+			big: { command: "node", args: ["x".repeat(1_100_000)] },
+			plain: { command: "node", args: ["plain.js"] },
+		});
+		const lines = linesOf(await apply());
+		expect(lines).toContain("Ingest refused MCP server big");
+		expect((await policyYaml("mcp.yaml")).servers.map((s: { id: string }) => s.id)).toEqual([
+			"plain",
+		]);
+	});
+});
+
 describe("structured ingest: MCP servers", () => {
 	it("ingests a server with provenance and env names only", async () => {
 		await claudeJson({
