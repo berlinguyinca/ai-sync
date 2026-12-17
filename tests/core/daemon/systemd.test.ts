@@ -75,6 +75,12 @@ describe("renderUnits", () => {
 		expect(service).toContain('"/o\\"p/100%%/$$x/node"');
 	});
 
+	it("does not double $ in Environment and rejects ':' in the node dir", () => {
+		const { service } = renderUnits({ ...opts, node: "/o/$x/node" });
+		expect(service).toContain('Environment="PATH=/o/$x:');
+		expect(() => renderUnits({ ...opts, node: "/a:b/node" })).toThrow(/':'/);
+	});
+
 	it("rejects relative paths, control chars, bad unit names and bad intervals", () => {
 		expect(() => renderUnits({ ...opts, node: "node" })).toThrow(/absolute/);
 		expect(() => renderUnits({ ...opts, cli: "/a\nb" })).toThrow(/control/);
@@ -116,6 +122,7 @@ describe("plans", () => {
 		expect(p.commands.map((c) => c.args)).toEqual([
 			["--user", "daemon-reload"],
 			["--user", "enable", "--now", "ai-sync.timer"],
+			["--user", "restart", "ai-sync.timer"],
 		]);
 	});
 
@@ -141,6 +148,7 @@ describe("installSystemd / uninstallSystemd (injected runner)", () => {
 		expect(calls).toEqual([
 			["systemctl", "--user", "daemon-reload"],
 			["systemctl", "--user", "enable", "--now", "ai-sync.timer"],
+			["systemctl", "--user", "restart", "ai-sync.timer"],
 		]);
 		expect(
 			(await fs.readdir(path.dirname(plan.timerFile))).filter((f) => f.endsWith(".tmp")),
@@ -179,6 +187,22 @@ describe("installSystemd / uninstallSystemd (injected runner)", () => {
 		expect(calls.map((c) => c[2])).toEqual(["disable", "daemon-reload"]);
 		await expect(fs.stat(plan.timerFile)).rejects.toThrow();
 		await expect(fs.stat(plan.serviceFile)).rejects.toThrow();
+	});
+
+	it("uninstall does not treat a missing user bus as not-loaded", async () => {
+		const plan = await installSystemd(opts, recorder());
+		await expect(
+			uninstallSystemd("ai-sync", {
+				...opts,
+				run: recorder({
+					"systemctl --user disable --now ai-sync.timer": {
+						code: 1,
+						stderr: "Failed to connect to bus: No such file or directory",
+					},
+				}),
+			}),
+		).rejects.toThrow(/Failed to connect/);
+		await expect(fs.stat(plan.timerFile)).resolves.toBeTruthy();
 	});
 
 	it("uninstall fails on an unexpected disable error and keeps the files", async () => {

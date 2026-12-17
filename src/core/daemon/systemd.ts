@@ -57,7 +57,7 @@ export const defaultRunner: Runner = (cmd, args) =>
 
 function requireAbsolute(what: string, p: string): void {
 	if (!path.isAbsolute(p)) throw new Error(`systemd: ${what} must be an absolute path: ${p}`);
-	if (/[\n\r\0]/.test(p)) throw new Error(`systemd: ${what} contains a control character`);
+	if (/[\x00-\x1f]/.test(p)) throw new Error(`systemd: ${what} contains a control character`);
 }
 
 function validate(o: SystemdOptions): { unit: string; intervalSec: number } {
@@ -68,6 +68,8 @@ function validate(o: SystemdOptions): { unit: string; intervalSec: number } {
 		throw new Error(`systemd: interval must be a positive integer of seconds: ${intervalSec}`);
 	}
 	requireAbsolute("node", o.node);
+	if (path.dirname(o.node).includes(":"))
+		throw new Error("systemd: node directory must not contain ':'");
 	requireAbsolute("cli", o.cli);
 	return { unit, intervalSec };
 }
@@ -80,6 +82,11 @@ function q(s: string): string {
 		.replace(/%/g, "%%")
 		.replace(/\$/g, "$$$$");
 	return `"${e}"`;
+}
+
+/** Environment= does no `$` expansion, so only `\\`, `"` and `%` are escaped. */
+function qEnv(s: string): string {
+	return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
 }
 
 function interval(sec: number): string {
@@ -95,7 +102,7 @@ Description=ai-sync daemon tick
 
 [Service]
 Type=oneshot
-Environment=${q(`PATH=${pathEnv}`)}
+Environment=${qEnv(`PATH=${pathEnv}`)}
 ExecStart=${q(o.node)} ${q(o.cli)} daemon tick
 `;
 	const timer = `[Unit]
@@ -139,7 +146,12 @@ export function planInstall(o: SystemdOptions): SystemdPlan {
 	return {
 		unit,
 		...files(unit, o),
-		commands: [cmd(["daemon-reload"]), cmd(["enable", "--now", `${unit}.timer`])],
+		commands: [
+			cmd(["daemon-reload"]),
+			cmd(["enable", "--now", `${unit}.timer`]),
+			// enable --now does not re-arm an already-active timer, so pick up a changed interval.
+			cmd(["restart", `${unit}.timer`]),
+		],
 	};
 }
 
@@ -166,7 +178,10 @@ function assertLinux(): void {
 async function exec(c: SystemctlCommand, run: Runner): Promise<void> {
 	const r = await run(c.cmd, c.args);
 	if (r.code === 0) return;
-	if (c.tolerateNotLoaded && /not loaded|not found|does not exist|No such file/i.test(r.stderr)) {
+	if (
+		c.tolerateNotLoaded &&
+		/Unit \S+ (is )?not loaded|Unit \S+ not found|does not exist/i.test(r.stderr)
+	) {
 		return;
 	}
 	throw new Error(`systemctl ${c.args.slice(1).join(" ")} failed: ${r.stderr.trim()}`);
