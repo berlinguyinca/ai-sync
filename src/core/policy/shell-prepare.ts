@@ -11,6 +11,8 @@ const BRACE_CAP = 64;
  * closer, so thousands of them cost quadratic time. Treated as hostile (OVERFLOW), fail closed.
  */
 const MAX_BRACE_OPENS = 128;
+/** More heredoc openers than this are unresolvable (each rescans the rest): throws, fail closed. */
+const MAX_HEREDOCS = 64;
 /** Stands in for a word whose brace expansion exceeded the cap; floor matchers deny it. */
 export const OVERFLOW = "\u0000overflow";
 const OPERATOR_CHARS = ";&|()";
@@ -180,7 +182,9 @@ function rewriteHeredocs(command: string): string {
 	const re = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g;
 	let out = "";
 	let pos = 0;
+	let openers = 0;
 	for (let m = re.exec(command); m !== null; m = re.exec(command)) {
+		if (++openers > MAX_HEREDOCS) throw new Error("too many heredocs");
 		if (m.index < pos || (m.index > 0 && command[m.index - 1] === "<")) continue;
 		const delim = (m[1] ?? m[2] ?? m[3]) as string;
 		const eol = command.indexOf("\n", re.lastIndex);

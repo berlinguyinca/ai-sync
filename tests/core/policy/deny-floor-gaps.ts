@@ -437,6 +437,9 @@ export const GAP_BLOCKED: string[] = [
 	["echo $", "{}"].join(""),
 	['echo "$', '{a"'].join(""),
 	["ls $", "{x; rm -rf /tmp/x"].join(""),
+	["echo $", "{x:-a b}"].join(""), // a space inside the expansion: unparsable, blocked (conservative)
+	"cat <<E\n".repeat(65),
+	"cat <<'E'\n".repeat(65),
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -624,6 +627,8 @@ export const GAP_ALLOWED: string[] = [
 	"rm -rf ./{a,b}/build",
 	["echo '$", "{a'"].join(""),
 	["echo $", "{a:-b}"].join(""),
+	["echo $$", "{"].join(""),
+	"cat <<E\nhello\nE\ncat <<'F'\nworld\nF",
 	`echo ${"a ".repeat(40_000)}`,
 ];
 

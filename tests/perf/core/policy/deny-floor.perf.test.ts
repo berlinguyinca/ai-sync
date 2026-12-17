@@ -28,6 +28,12 @@ describe("issue #503: deny-floor matching scales linearly with command length", 
 		}
 	});
 
+	it("heredoc floods stay fast (each opener rescanned the rest)", () => {
+		const start = performance.now();
+		expect(matchDenyFloor("cat <<E\n".repeat(25_000), FLOOR)).not.toBeNull();
+		expect(performance.now() - start).toBeLessThan(1_500);
+	});
+
 	it("refuses an over-limit command quickly instead of parsing it", () => {
 		const start = performance.now();
 		expect(matchDenyFloor(`echo ${"'a' ".repeat(500_000)}`, FLOOR)).not.toBeNull();

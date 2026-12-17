@@ -27,7 +27,7 @@ export function piDenyFloorPath(): string {
 const MATCHER_SOURCE = String.raw`
 const MAX_DEPTH = 4; const KEYWORDS = new Set(["{", "}", "!", "then", "do", "else", "elif", "if", "while", "until"]);
 const PROTECTED = new Set(["main", "master"]); const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const BRACE_CAP = 64; const MAX_BRACE_OPENS = 128; const MAX_COMMAND_LENGTH = 262144; const MAX_WORDS = 50000; const OVERFLOW = "\u0000overflow"; const OPERATOR_CHARS = ";&|()";
+const BRACE_CAP = 64; const MAX_HEREDOCS = 64; const MAX_BRACE_OPENS = 128; const MAX_COMMAND_LENGTH = 262144; const MAX_WORDS = 50000; const OVERFLOW = "\u0000overflow"; const OPERATOR_CHARS = ";&|()";
 function paramEnd(word, open) { let depth = 0; let quote = null; for (let i = open + 1; i < word.length; i++) { const c = word[i];
 if (quote !== null) { if (c === quote) quote = null; else if (quote === '"' && c === "\\") i++; } else if (c === "\\") i++;
 else if (c === "'" || c === '"') quote = c; else if (c === "{") depth++; else if (c === "}" && --depth === 0) return i; } return word.length - 1; }
@@ -59,8 +59,8 @@ if (/^[xuU]/.test(e)) return String.fromCodePoint(Math.min(0x10ffff, Number.pars
 if (/^[0-7]/.test(e)) return String.fromCharCode(Number.parseInt(e, 8) & 0xff); return whole; }); }
 function closingQuote(command, open, escapes) { const q = command[open]; let j = open + 1;
 while (j < command.length && command[j] !== q) j += escapes && command[j] === "\\" ? 2 : 1; return Math.min(j, command.length); }
-function rewriteHeredocs(command) { const re = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g; let out = ""; let pos = 0;
-for (let m = re.exec(command); m !== null; m = re.exec(command)) { if (m.index < pos || (m.index > 0 && command[m.index - 1] === "<")) continue;
+function rewriteHeredocs(command) { const re = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g; let out = ""; let pos = 0; let openers = 0;
+for (let m = re.exec(command); m !== null; m = re.exec(command)) { if (++openers > MAX_HEREDOCS) throw new Error("too many heredocs"); if (m.index < pos || (m.index > 0 && command[m.index - 1] === "<")) continue;
 const delim = m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]; const eol = command.indexOf("\n", re.lastIndex); if (eol < 0) continue;
 const lines = command.slice(eol + 1).split("\n"); const end = lines.findIndex((l) => l.trim() === delim); if (end < 0) continue;
 const body = lines.slice(0, end).join("\n"); const quoted = "'" + body.replace(/'/g, "'\\''") + "'";
@@ -82,18 +82,19 @@ const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.re
 else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); if (c !== " " && c !== "\t") skip = false; out.push(c); } else { word += c; inWord = true; } }
 endWord(); return out.join(""); }
 const base = (t) => t.replace(/\/+$/, "").split("/").pop() || t;
-function checkParam(src, i) { if (src[i + 2] === "}") throw new Error("Bad substitution"); let depth = 1; let v = i + 2;
-while (depth > 0 && v < src.length) { if (src[v] === "{" && src[v - 1] === "$") depth++; else if (src[v] === "}") depth--; v++; } if (depth !== 0) throw new Error("Bad substitution"); }
+function checkParam(src, i, inDq) { if (src[i - 1] === "$") return; let end = i + 2; while (end < src.length && (inDq ? src[end] !== '"' : !/[\s;&|()<>]/.test(src[end]))) end++;
+if (src[i + 2] === "}") throw new Error("Bad substitution"); let depth = 1; let v = i + 2;
+while (depth > 0 && v < end) { if (src[v] === "{" && src[v - 1] === "$") depth++; else if (src[v] === "}") depth--; v++; } if (depth !== 0) throw new Error("Bad substitution"); }
 function toEntries(command) { let open = false; const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, () => { open = !open; return open ? " ( " : " ) "; }); const segs = []; let cur = []; let tok = ""; let pending = "";
 let has = false; const endTok = () => { if (has) cur.push(tok); tok = ""; has = false; };
 const endSeg = () => { endTok(); if (cur.length > 0) { segs.push({ seg: cur, op: pending }); pending = ""; } cur = []; }; for (let i = 0; i < src.length; i++) { const c = src[i];
 if (c === "'") { has = true; const j = src.indexOf("'", i + 1); const end = j < 0 ? src.length : j; tok += src.slice(i + 1, end); i = end;
 } else if (c === '"') { has = true; i++; while (i < src.length && src[i] !== '"') {
 if (src[i] === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); tok += "$" + src.slice(i + 2, e); i = e + 1; continue; }
-if (src[i] === "$" && src[i + 1] === "{") checkParam(src, i);
+if (src[i] === "$" && src[i + 1] === "{") checkParam(src, i, true);
 if (src[i] === "\\" && i + 1 < src.length && '"\\$'.includes(src[i + 1])) i++; tok += src[i++]; }
 } else if (c === "\\") { has = true; if (i + 1 < src.length) tok += src[++i]; }
-else if (c === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); has = true; tok += "$" + src.slice(i + 2, e); i = e; } else if (c === "$" && src[i + 1] === "{") { checkParam(src, i); has = true; tok += c; } else if (/\s/.test(c)) endTok(); else if (";&|()<>".includes(c)) { endSeg(); pending += c; }
+else if (c === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); has = true; tok += "$" + src.slice(i + 2, e); i = e; } else if (c === "$" && src[i + 1] === "{") { checkParam(src, i, false); has = true; tok += c; } else if (/\s/.test(c)) endTok(); else if (";&|()<>".includes(c)) { endSeg(); pending += c; }
 else { has = true; tok += c; } } endSeg(); return segs; }
 const toSegments = (command) => toEntries(command).map((e) => e.seg);
 const WRAPPER_ARGS = { sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--chroot", "--role", "--type", "--other-user", "--command-timeout"],
