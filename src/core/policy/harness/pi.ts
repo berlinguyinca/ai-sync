@@ -127,20 +127,25 @@ if (!endOpts && a === "--") endOpts = true; else if (!endOpts && a.startsWith("-
 recursive = recursive || a === "--recursive" || (/^-[A-Za-z]+$/.test(a) && /[rR]/.test(a)); } else targets.push(a); }
 return recursive && targets.some(isRootOrHome); }
 const GIT_GLOBAL_WITH_ARG = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
-const PUSH_WITH_ARG = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
+const PUSH_LONG_WITH_ARG = ["push-option", "repo", "receive-pack", "exec"];
+const PUSH_LONG_FORCING = ["force", "force-with-lease", "force-if-includes", "delete", "mirror"];
+function abbrevOf(a, names) { const name = a.slice(2).split("=")[0]; return name.length > 0 && names.some((n) => n.startsWith(name)); }
+function destProtected(ref) { const dst = refDestination(ref).replace(/^(refs\/)?heads\//, "").replace(/[*?]*\*[*?]*/g, "*"); if (PROTECTED.has(dst)) return true; if (!/[*?[]/.test(dst)) return false;
+const pattern = dst.split(/(\[[^\]]*\]?|\*|\?)/).map((t) => (t === "*" ? ".*" : t[0] === "?" || t[0] === "[" ? "." : t.replace(/[.+^(){}|\\$]/g, "\\$&"))).join("");
+const re = new RegExp("^" + pattern + "$"); return [...PROTECTED].some((b) => re.test(b) || re.test("refs/heads/" + b)); }
 function refDestination(ref) { const stripped = ref.replace(/^\+/, ""); const dst = stripped.includes(":") ? stripped.split(":").pop() : stripped;
 return dst.replace(/^refs\/heads\//, ""); }
 function currentBranch(cwd) { try { const out = execFileSync("git", ["symbolic-ref", "--short", "-q", "HEAD"], {
 cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, }); return out.trim() || null; } catch { return null; } }
 function matchForcePush(args, cwd) { let i = 0; while (i < args.length && args[i].startsWith("-")) i += GIT_GLOBAL_WITH_ARG.includes(args[i]) ? 2 : 1;
-if (args[i] !== "push") return false; let force = false; let allRefs = false; const positional = []; let endOpts = false;
+if (args[i] !== "push") return false; let force = false; let allRefs = false; let repoOpt = false; const positional = []; let endOpts = false;
 for (let j = i + 1; j < args.length; j++) { const a = args[j]; if (!endOpts && a === "--") endOpts = true;
-else if (!endOpts && PUSH_WITH_ARG.includes(a)) j++; else if (!endOpts && a.startsWith("--")) {
-if (a === "--force" || a.startsWith("--force-with-lease") || a === "--force-if-includes") force = true;
-if (a === "--all" || a === "--mirror") allRefs = true; if (a === "--delete") force = true;
-} else if (!endOpts && a.startsWith("-") && a.length > 1) { if (/f/.test(a)) force = true; } else positional.push(a); }
-const refspecs = positional.slice(1); if (refspecs.some((r) => r.startsWith("+") && PROTECTED.has(refDestination(r)))) return true;
-if (!force) return false; if (refspecs.some((r) => PROTECTED.has(refDestination(r)))) return true;
+else if (!endOpts && a === "-o") j++; else if (!endOpts && a.startsWith("--")) {
+if (abbrevOf(a, PUSH_LONG_FORCING)) force = true; if (abbrevOf(a, ["all", "mirror"])) allRefs = true;
+if (abbrevOf(a, ["repo"])) repoOpt = true; if (!a.includes("=") && abbrevOf(a, PUSH_LONG_WITH_ARG)) j++;
+} else if (!endOpts && a.startsWith("-") && a.length > 1) { if (/^-[^o]*[fd]/.test(a)) force = true; } else positional.push(a); }
+const refspecs = repoOpt ? positional : positional.slice(1); if (refspecs.some((r) => (r.startsWith("+") || /^:/.test(r)) && destProtected(r))) return true;
+if (!force) return false; if (refspecs.some(destProtected)) return true;
 if (refspecs.some((r) => (/[$()]/.test(r) || r.startsWith(OVERFLOW)))) return true; if (refspecs.map(refDestination).some((d) => d === "HEAD" || d === "@")) {
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); } if (refspecs.length > 0) return false; if (allRefs) return true;
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); }
