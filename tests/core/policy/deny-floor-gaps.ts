@@ -2,6 +2,8 @@
  * Matcher input for issue #478 (fail-open gaps in matchDenyFloor). These strings are only
  * ever parsed by the matcher; nothing here is executed.
  */
+import { MAX_COMMAND_LENGTH, MAX_WORDS } from "../../../src/core/policy/permissions.js";
+
 const HOME_VAR = ["$", "HOME"].join("");
 const HOME_BRACED = ["$", "{HOME}"].join("");
 /** A parameter expansion `${body}`, built so the source holds no template-looking literal. */
@@ -428,6 +430,13 @@ export const GAP_BLOCKED: string[] = [
 	`rm -rf /proc/self/root/${HOME_VAR}`,
 	`rm -rf /proc/self/root/${HOME_BRACED}`,
 	`rm -rf /${HOME_VAR}`,
+	// #519: unresolvable input fails closed
+	`rm -rf ${"{".repeat(200)}`,
+	`rm -rf ${"{a,".repeat(200)}`,
+	["echo $", "{a"].join(""),
+	["echo $", "{}"].join(""),
+	['echo "$', '{a"'].join(""),
+	["ls $", "{x; rm -rf /tmp/x"].join(""),
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -609,4 +618,26 @@ export const GAP_ALLOWED: string[] = [
 	"rm -rf /proc/self/root/tmp/../build",
 	"rm -rf /proc/self/task/1/cwd",
 	`rm -rf /${HOME_VAR}/build`,
+	// #519: benign counterparts
+	`echo ${"{".repeat(200)}`,
+	`echo ${"{".repeat(100)}`,
+	"rm -rf ./{a,b}/build",
+	["echo '$", "{a'"].join(""),
+	["echo $", "{a:-b}"].join(""),
+	`echo ${"a ".repeat(40_000)}`,
+];
+
+const words = (n: number): string => `echo${" w".repeat(n - 1)}`;
+
+/** Inputs over the matcher limits (#519): blocked without parsing, even though benign. */
+export const OVERSIZE_BLOCKED: { name: string; command: string }[] = [
+	{ name: "over the length limit", command: `echo ${"x".repeat(MAX_COMMAND_LENGTH)}` },
+	{ name: "over the word limit", command: words(MAX_WORDS + 1) },
+	{ name: "over the word limit, split by operators", command: `${"a;".repeat(MAX_WORDS + 1)}` },
+];
+
+/** Inputs exactly at the limits stay allowed. */
+export const AT_LIMIT_ALLOWED: { name: string; command: string }[] = [
+	{ name: "at the length limit", command: `echo ${"x".repeat(MAX_COMMAND_LENGTH - 5)}` },
+	{ name: "at the word limit", command: words(MAX_WORDS) },
 ];

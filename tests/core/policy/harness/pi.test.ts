@@ -13,7 +13,12 @@ import type { FloorRule, Policy } from "../../../../src/core/policy/schema.js";
 import { writeOwned } from "../../../../src/core/policy/write.js";
 import { getStateDir } from "../../../../src/platform/paths.js";
 import { createSyncFixture, type SyncFixture } from "../../../helpers/git-fixture.js";
-import { GAP_ALLOWED, GAP_BLOCKED } from "../deny-floor-gaps.js";
+import {
+	AT_LIMIT_ALLOWED,
+	GAP_ALLOWED,
+	GAP_BLOCKED,
+	OVERSIZE_BLOCKED,
+} from "../deny-floor-gaps.js";
 
 const prov = { source: "import:test", addedAt: "2026-11-30T00:00:00Z" };
 const FLOOR: FloorRule[] = [
@@ -202,6 +207,17 @@ echo $(rm -rf ~)
 			.concat(GAP_BLOCKED, GAP_ALLOWED);
 
 		it.each(corpus)("agrees on %j", async (command) => {
+			const handler = await loadHandler(await writeExtension());
+			const ours = await handler({ toolName: "bash", input: { command } });
+			const real = matchDenyFloor(command, FLOOR, { cwd: process.cwd() });
+			expect(ours?.reason).toBe(real?.message);
+			expect(ours?.block ?? false).toBe(real !== null);
+		});
+
+		it.each([
+			...OVERSIZE_BLOCKED,
+			...AT_LIMIT_ALLOWED,
+		])("agrees on input bounds: $name (#519)", async ({ command }) => {
 			const handler = await loadHandler(await writeExtension());
 			const ours = await handler({ toolName: "bash", input: { command } });
 			const real = matchDenyFloor(command, FLOOR, { cwd: process.cwd() });

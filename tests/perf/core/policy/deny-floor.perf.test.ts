@@ -19,4 +19,24 @@ describe("issue #503: deny-floor matching scales linearly with command length", 
 		const hit = matchDenyFloor(`echo ${"word ".repeat(20_000)}; rm -rf /`, FLOOR);
 		expect(hit).not.toBeNull();
 	});
+
+	it("brace floods stay fast (the opener rescan was quadratic)", () => {
+		for (const unit of ["{", "{a,"]) {
+			const start = performance.now();
+			expect(matchDenyFloor(`rm -rf ${unit.repeat(20_000)}`, FLOOR)).not.toBeNull();
+			expect(performance.now() - start).toBeLessThan(1_500);
+		}
+	});
+
+	it("refuses an over-limit command quickly instead of parsing it", () => {
+		const start = performance.now();
+		expect(matchDenyFloor(`echo ${"'a' ".repeat(500_000)}`, FLOOR)).not.toBeNull();
+		expect(performance.now() - start).toBeLessThan(1_500);
+	});
+
+	it("parses a command at the limits within budget", () => {
+		const start = performance.now();
+		expect(matchDenyFloor("echo a; ".repeat(25_000), FLOOR)).toBeNull();
+		expect(performance.now() - start).toBeLessThan(3_000);
+	});
 });

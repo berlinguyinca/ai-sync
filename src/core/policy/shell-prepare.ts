@@ -6,6 +6,11 @@
 
 /** Brace groups expanding to more words than this are unresolvable: treated as hostile. */
 const BRACE_CAP = 64;
+/**
+ * A word with more unquoted `{` than this is not scanned: every opener rescans the word for its
+ * closer, so thousands of them cost quadratic time. Treated as hostile (OVERFLOW), fail closed.
+ */
+const MAX_BRACE_OPENS = 128;
 /** Stands in for a word whose brace expansion exceeded the cap; floor matchers deny it. */
 export const OVERFLOW = "\u0000overflow";
 const OPERATOR_CHARS = ";&|()";
@@ -79,6 +84,23 @@ function braceGroup(word: string, open: number): { end: number; commas: number[]
 		else if (c === "," && depth === 1) commas.push(i);
 	}
 	return null;
+}
+
+/** True when the raw word holds more than MAX_BRACE_OPENS unquoted `{` (one linear pass). */
+function tooManyBraceOpens(word: string): boolean {
+	let opens = 0;
+	let quote: string | null = null;
+	for (let i = 0; i < word.length; i++) {
+		const c = word[i] as string;
+		if (quote !== null) {
+			if (c === quote) quote = null;
+			else if (quote === '"' && c === "\\") i++;
+		} else if (c === "\\") i++;
+		else if (c === "'" || c === '"') quote = c;
+		else if (c === "$" && word[i + 1] === "{") i = paramEnd(word, i);
+		else if (c === "{" && ++opens > MAX_BRACE_OPENS) return true;
+	}
+	return false;
 }
 
 /** Bash brace expansion on raw (still quoted) word text; null when it exceeds BRACE_CAP. */
@@ -188,7 +210,7 @@ export function prepare(source: string): string {
 	let skip = false; // the word after a redirection operator is its target, not an argument
 	const endWord = (): void => {
 		if (!inWord) return;
-		const expanded = expandBraces(normalizeHomeExpansions(word));
+		const expanded = tooManyBraceOpens(word) ? null : expandBraces(normalizeHomeExpansions(word));
 		if (!skip || word.includes("\x60")) out.push(expanded === null ? OVERFLOW : expanded.join(" "));
 		skip = false;
 		word = "";
