@@ -70,15 +70,17 @@ if (src[i] === "\\" && i + 1 < src.length && '"\\$'.includes(src[i + 1])) i++; t
 else if (c === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); has = true; tok += "$" + src.slice(i + 2, e); i = e; } else if (/\s/.test(c)) endTok(); else if (";&|()<>".includes(c)) endSeg();
 else { has = true; tok += c; } } endSeg(); return segs; }
 const WRAPPER_ARGS = { sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--chroot", "--role", "--type", "--other-user", "--command-timeout"],
-doas: ["-u", "-C"], env: ["-u", "-C", "-S", "-a", "--unset", "--chdir", "--argv0"], nice: ["-n", "--adjustment"], timeout: ["-s", "-k", "--signal", "--kill-after"],
-xargs: ["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--arg-file", "--process-slot-var"],
+doas: ["-u", "-C"], exec: ["-a"], env: ["-u", "-C", "-S", "-a", "-P", "--unset", "--chdir", "--argv0"], nice: ["-n", "--adjustment"], timeout: ["-s", "-k", "--signal", "--kill-after"],
+xargs: ["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-chars", "--delimiter", "--arg-file", "--process-slot-var"],
 stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"], ionice: ["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"],
 watch: ["-n", "--interval"], flock: ["-w", "-E", "--timeout", "--wait", "--conflict-exit-code"],
-strace: ["-o", "-e", "-p", "-s", "-u", "-E", "-a", "-b", "-I", "-P", "-S", "-O", "-X", "--output", "--trace", "--abbrev", "--env", "--user", "--string-limit", "--signal", "--status", "--inject", "--fault", "--trace-path", "--summary-sort-by", "--columns", "--attach", "--raw", "--verbose", "--read", "--write", "--decode-fds", "--secontext"],
+strace: ["-o", "-e", "-p", "-s", "-u", "-E", "-a", "-b", "-I", "-P", "-S", "-O", "-X", "-U", "--output", "--trace", "--abbrev", "--env", "--user", "--string-limit", "--signal", "--status", "--inject", "--fault", "--trace-path", "--summary-sort-by", "--columns", "--attach", "--raw", "--verbose", "--read", "--write", ],
 pkexec: ["-u", "--user"], runuser: ["-u", "-g", "-G", "-s", "-w", "--user", "--group", "--supp-group", "--shell", "--whitelist-environment"], };
 const WRAPPER_POSITIONALS = { timeout: 1 }; const COMMAND_STRING_WRAPPERS = new Set(["flock", "runuser"]);
 const WRAPPERS = new Set(["sudo", "doas", "env", "command", "nohup", "nice", "time", "exec",
 "builtin", "timeout", "xargs", "busybox", "setsid", "stdbuf", "ionice", "watch", "flock", "strace", "pkexec", "runuser"]);
+function clusterTakesNext(opt, withArg) { if (!/^-[A-Za-z]{2,}$/.test(opt)) return false;
+for (let k = 1; k < opt.length; k++) { if (withArg.includes("-" + opt[k])) return k === opt.length - 1; } return false; }
 function commandString(tok, following) { if (tok === "-c" || tok === "--command" || /^-[A-Za-z]+c$/.test(tok)) return following === undefined ? null : { value: following, used: 2 };
 if (tok.startsWith("--command=")) return { value: tok.slice(10), used: 1 }; const attached = /^-c([\s\S]+)$/.exec(tok); return attached === null ? null : { value: attached[1], used: 1 }; }
 function envSplitString(tok, following) { if (tok === "--split-string") return following === undefined ? null : { value: following, used: 2 };
@@ -91,8 +93,9 @@ while (i < seg.length) { const next = seg[i]; const split = name === "env" ? env
 if (split !== null) { const words = toSegments(split.value.replace(/\\_/g, " ")).flat(); return stripPrefix([...words, ...seg.slice(i + split.used)]); }
 const cmdStr = COMMAND_STRING_WRAPPERS.has(name) ? commandString(next, seg[i + 1]) : null;
 if (cmdStr !== null) return stripPrefix(["sh", "-c", cmdStr.value, ...seg.slice(i + cmdStr.used)]);
-if (next === "--") { i++; break; } if (next.startsWith("-") && next.length > 1) { if (name === "runuser" && (next === "-u" || next === "--user")) userGiven = true;
-if (name === "watch" && (next === "-x" || next === "--exec")) execForm = true; i += withArg.includes(next) ? 2 : 1; }
+if (next === "--") { i++; if (lead > 0 && !userGiven) { lead--; i++; continue; } break; }
+if (name === "runuser" && next === "-") i++; else if (next.startsWith("-") && next.length > 1) { if (name === "runuser" && (/^--user(=|$)/.test(next) || /^-[A-Za-z]*u/.test(next))) userGiven = true;
+if (name === "watch" && (next === "-x" || next === "--exec")) execForm = true; i += withArg.includes(next) || clusterTakesNext(next, withArg) ? 2 : 1; }
 else if (name === "env" && ASSIGN.test(next)) i++; else if (lead > 0 && !userGiven) { lead--; i++; } else break; }
 if (name === "watch" && !execForm && i < seg.length) return stripPrefix(["sh", "-c", seg.slice(i).join(" ")]);
 i += Math.min(WRAPPER_POSITIONALS[name] || 0, Math.max(0, seg.length - i)); }

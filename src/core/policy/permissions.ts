@@ -80,7 +80,8 @@ const WRAPPER_ARG_OPTS: Record<string, Set<string>> = {
 		"--command-timeout",
 	]),
 	doas: new Set(["-u", "-C"]),
-	env: new Set(["-u", "-C", "-S", "-a", "--unset", "--chdir", "--argv0"]),
+	exec: new Set(["-a"]),
+	env: new Set(["-u", "-C", "-S", "-a", "-P", "--unset", "--chdir", "--argv0"]),
 	nice: new Set(["-n", "--adjustment"]),
 	timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
 	xargs: new Set([
@@ -94,7 +95,6 @@ const WRAPPER_ARG_OPTS: Record<string, Set<string>> = {
 		"-a",
 		"--max-args",
 		"--max-procs",
-		"--max-lines",
 		"--max-chars",
 		"--delimiter",
 		"--arg-file",
@@ -129,6 +129,7 @@ const WRAPPER_ARG_OPTS: Record<string, Set<string>> = {
 		"-S",
 		"-O",
 		"-X",
+		"-U",
 		"--output",
 		"--trace",
 		"--abbrev",
@@ -147,8 +148,6 @@ const WRAPPER_ARG_OPTS: Record<string, Set<string>> = {
 		"--verbose",
 		"--read",
 		"--write",
-		"--decode-fds",
-		"--secontext",
 	]),
 	pkexec: new Set(["-u", "--user"]),
 	runuser: new Set([
@@ -190,6 +189,15 @@ const WRAPPERS = new Set([
 	"pkexec",
 	"runuser",
 ]);
+
+/** A short-option cluster whose last letter takes the next token (`-nu root`, `-fo out`). */
+function clusterTakesNext(opt: string, withArg: Set<string>): boolean {
+	if (!/^-[A-Za-z]{2,}$/.test(opt)) return false;
+	for (let k = 1; k < opt.length; k++) {
+		if (withArg.has(`-${opt[k]}`)) return k === opt.length - 1;
+	}
+	return false;
+}
 
 /** The shell string a `-c` / `--command[=]` option carries, with the tokens it consumed. */
 function commandString(
@@ -247,12 +255,20 @@ function stripPrefix(seg: Segment): Segment {
 			}
 			if (next === "--") {
 				i++;
+				if (lead > 0 && !userGiven) {
+					lead--;
+					i++;
+					continue;
+				}
 				break;
 			}
-			if (next.startsWith("-") && next.length > 1) {
-				if (name === "runuser" && (next === "-u" || next === "--user")) userGiven = true;
+			if (name === "runuser" && next === "-") i++;
+			else if (next.startsWith("-") && next.length > 1) {
+				if (name === "runuser" && (/^--user(=|$)/.test(next) || /^-[A-Za-z]*u/.test(next))) {
+					userGiven = true;
+				}
 				if (name === "watch" && (next === "-x" || next === "--exec")) execForm = true;
-				i += withArg.has(next) ? 2 : 1;
+				i += withArg.has(next) || clusterTakesNext(next, withArg) ? 2 : 1;
 			} else if (name === "env" && ASSIGNMENT_RE.test(next)) i++;
 			else if (lead > 0 && !userGiven) {
 				lead--;
