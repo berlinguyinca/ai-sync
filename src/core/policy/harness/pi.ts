@@ -28,13 +28,22 @@ const MATCHER_SOURCE = String.raw`
 const MAX_DEPTH = 4; const KEYWORDS = new Set(["{", "}", "!", "then", "do", "else", "elif", "if", "while", "until"]);
 const PROTECTED = new Set(["main", "master"]); const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const BRACE_CAP = 64; const OVERFLOW = "\u0000overflow"; const OPERATOR_CHARS = ";&|()";
+function paramEnd(word, open) { let depth = 0; let quote = null; for (let i = open + 1; i < word.length; i++) { const c = word[i];
+if (quote !== null) { if (c === quote) quote = null; else if (quote === '"' && c === "\\") i++; } else if (c === "\\") i++;
+else if (c === "'" || c === '"') quote = c; else if (c === "{") depth++; else if (c === "}" && --depth === 0) return i; } return word.length - 1; }
+const HOME_OPERATOR = /^[:#%/,^@+=?[\\-]/;
+function normalizeHomeExpansions(word) { let out = ""; let quote = null; for (let i = 0; i < word.length; i++) { const c = word[i];
+if (quote === "'") { if (c === "'") quote = null; } else if (c === "\\") { out += c + (word[i + 1] || ""); i++; continue; }
+else if (c === "'" || c === '"') quote = quote === '"' && c === '"' ? null : (quote || c);
+else if (c === "$" && word.startsWith("{HOME", i + 1) && HOME_OPERATOR.test(word[i + 6] || "")) { out += "$" + "{HOME}"; i = paramEnd(word, i); continue; }
+out += c; } return out; }
 function braceGroup(word, open) { const commas = []; let depth = 0; let quote = null; for (let i = open; i < word.length; i++) { const c = word[i];
 if (quote !== null) { if (c === quote) quote = null; else if (quote === '"' && c === "\\") i++; } else if (c === "\\") i++;
-else if (c === "'" || c === '"') quote = c; else if (c === "{" && word[i - 1] !== "$") depth++;
+else if (c === "'" || c === '"') quote = c; else if (c === "$" && word[i + 1] === "{") i = paramEnd(word, i); else if (c === "{" && word[i - 1] !== "$") depth++;
 else if (c === "}" && depth > 0 && --depth === 0) return { end: i, commas }; else if (c === "," && depth === 1) commas.push(i); } return null; }
 function expandBraces(word) { let quote = null; for (let i = 0; i < word.length; i++) { const c = word[i];
 if (quote !== null) { if (c === quote) quote = null; else if (quote === '"' && c === "\\") i++; } else if (c === "\\") i++;
-else if (c === "'" || c === '"') quote = c; else if (c === "{" && word[i - 1] !== "$") { const group = braceGroup(word, i);
+else if (c === "'" || c === '"') quote = c; else if (c === "$" && word[i + 1] === "{") i = paramEnd(word, i); else if (c === "{" && word[i - 1] !== "$") { const group = braceGroup(word, i);
 if (group === null || group.commas.length === 0) continue; const cuts = [i, ...group.commas, group.end]; const out = [];
 for (let k = 0; k + 1 < cuts.length; k++) { const alt = word.slice(cuts[k] + 1, cuts[k + 1]);
 const more = expandBraces(word.slice(0, i) + alt + word.slice(group.end + 1)); if (more === null) return null; out.push(...more);
@@ -54,9 +63,10 @@ const body = lines.slice(0, end).join("\n"); const quoted = "'" + body.replace(/
 out += command.slice(pos, m.index) + "<<< " + quoted + command.slice(re.lastIndex, eol) + "\n" + body + "\n"; pos = eol + 1 + lines.slice(0, end + 1).join("\n").length; re.lastIndex = pos; }
 return pos === 0 ? command : out + command.slice(pos); }
 function prepare(source) { const command = rewriteHeredocs(source); const out = []; let word = ""; let inWord = false; let skip = false; const endWord = () => { if (!inWord) return;
-const expanded = expandBraces(word); if (!skip || word.includes("\x60")) out.push(expanded === null ? OVERFLOW : expanded.join(" ")); skip = false; word = ""; inWord = false; };
+const expanded = expandBraces(normalizeHomeExpansions(word)); if (!skip || word.includes("\x60")) out.push(expanded === null ? OVERFLOW : expanded.join(" ")); skip = false; word = ""; inWord = false; };
 for (let i = 0; i < command.length; i++) { const c = command[i]; if (c === "$" && command[i + 1] === "'") { const end = closingQuote(command, i + 1, true);
 const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.replace(/'/g, "'\\''") + "'"; inWord = true; i = end;
+} else if (c === "$" && command[i + 1] === '"') { // locale quoting: plain double quotes
 } else if (c === "'" || c === '"') { const end = closingQuote(command, i, c === '"'); const raw = command.slice(i, end + 1); word += c === '"' ? raw.replace(/\\\r?\n/g, "") : raw; inWord = true; i = end;
 } else if (c === "\\" && /^\r?\n/.test(command.slice(i + 1, i + 3))) { i += command[i + 1] === "\r" ? 2 : 1;
 } else if (c === "\\") { word += c + (command[i + 1] || ""); inWord = true; i++;
@@ -117,8 +127,12 @@ t = next; } return t; }
 function resolveDots(raw) { const stack = []; for (const seg of raw.split("/")) { if (seg === "" || seg === ".") continue; const top = stack[stack.length - 1];
 if (seg !== "..") stack.push(seg); else if (top === "~" || top === "$HOME") return "/"; else if (top !== undefined && top !== "..") stack.pop();
 else if (!raw.startsWith("/")) stack.push(".."); } return (raw.startsWith("/") ? "/" : "") + stack.join("/"); }
-function isRootOrHome(arg) { if (arg.startsWith(OVERFLOW)) return true; let raw = arg.replace(/\/+/g, "/");
-if (raw.split("/").includes("..")) { raw = resolveDots(raw); if (raw === "") return false; }
+const PROC_ROOT = /^\/proc\/(?:self|thread-self|[0-9]+)(?:\/task\/[0-9]+)?\/root(?=\/|\$|$)/;
+function stripProcRoot(raw) { let t = raw.startsWith("/proc/") ? raw.replace(/\/\.(?=\/|$)/g, "") : raw;
+while (PROC_ROOT.test(t)) t = t.replace(PROC_ROOT, "") || "/";
+return t.startsWith("/$HOME") && (t.length === 6 || t[6] === "/") ? t.slice(1) : t; }
+function isRootOrHome(arg) { if (arg.startsWith(OVERFLOW)) return true; let raw = stripProcRoot(arg.replace(/\/+/g, "/"));
+if (raw.split("/").includes("..")) { raw = stripProcRoot(resolveDots(raw)); if (raw === "") return false; }
 if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw) || /^\/[*?[]/.test(raw)) return true;
 const t = normalizeTarget(raw); if (t === "" || t === "~" || t === "$HOME") return true; const home = process.env.HOME;
 return home !== undefined && home !== "/" && home !== "" && t === normalizeTarget(home); }

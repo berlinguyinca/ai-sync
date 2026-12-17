@@ -10,6 +10,57 @@ const BRACE_CAP = 64;
 export const OVERFLOW = "\u0000overflow";
 const OPERATOR_CHARS = ";&|()";
 
+/** Index of the `}` closing the parameter expansion that opens at `open` (a `$`), nesting counted. */
+function paramEnd(word: string, open: number): number {
+	let depth = 0;
+	let quote: string | null = null;
+	for (let i = open + 1; i < word.length; i++) {
+		const c = word[i] as string;
+		if (quote !== null) {
+			if (c === quote) quote = null;
+			else if (quote === '"' && c === "\\") i++;
+		} else if (c === "\\") i++;
+		else if (c === "'" || c === '"') quote = c;
+		else if (c === "{") depth++;
+		else if (c === "}" && --depth === 0) return i;
+	}
+	return word.length - 1;
+}
+
+/** Operator characters that may follow the name in a parameter expansion of HOME. */
+const HOME_OPERATOR = /^[:#%/,^@+=?[\\-]/;
+
+/**
+ * `${HOME:-x}`, `${HOME:0}`, `${HOME#x}` ... may all yield the home directory: present every
+ * such form as plain `${HOME}` so the root/home check sees it (fail closed). Single-quoted
+ * text is literal and left alone.
+ */
+function normalizeHomeExpansions(word: string): string {
+	let out = "";
+	let quote: string | null = null;
+	for (let i = 0; i < word.length; i++) {
+		const c = word[i] as string;
+		if (quote === "'") {
+			if (c === "'") quote = null;
+		} else if (c === "\\") {
+			out += c + (word[i + 1] ?? "");
+			i++;
+			continue;
+		} else if (c === "'" || c === '"') quote = quote === '"' && c === '"' ? null : (quote ?? c);
+		else if (
+			c === "$" &&
+			word.startsWith("{HOME", i + 1) &&
+			HOME_OPERATOR.test(word[i + 6] ?? "")
+		) {
+			out += "$" + "{HOME}";
+			i = paramEnd(word, i);
+			continue;
+		}
+		out += c;
+	}
+	return out;
+}
+
 /** End index of the closing brace matching the opener at `open`, plus the top-level commas. */
 function braceGroup(word: string, open: number): { end: number; commas: number[] } | null {
 	const commas: number[] = [];
@@ -22,6 +73,7 @@ function braceGroup(word: string, open: number): { end: number; commas: number[]
 			else if (quote === '"' && c === "\\") i++;
 		} else if (c === "\\") i++;
 		else if (c === "'" || c === '"') quote = c;
+		else if (c === "$" && word[i + 1] === "{") i = paramEnd(word, i);
 		else if (c === "{" && word[i - 1] !== "$") depth++;
 		else if (c === "}" && depth > 0 && --depth === 0) return { end: i, commas };
 		else if (c === "," && depth === 1) commas.push(i);
@@ -39,6 +91,7 @@ function expandBraces(word: string): string[] | null {
 			else if (quote === '"' && c === "\\") i++;
 		} else if (c === "\\") i++;
 		else if (c === "'" || c === '"') quote = c;
+		else if (c === "$" && word[i + 1] === "{") i = paramEnd(word, i);
 		else if (c === "{" && word[i - 1] !== "$") {
 			const group = braceGroup(word, i);
 			if (group === null || group.commas.length === 0) continue;
@@ -135,7 +188,7 @@ export function prepare(source: string): string {
 	let skip = false; // the word after a redirection operator is its target, not an argument
 	const endWord = (): void => {
 		if (!inWord) return;
-		const expanded = expandBraces(word);
+		const expanded = expandBraces(normalizeHomeExpansions(word));
 		if (!skip || word.includes("\x60")) out.push(expanded === null ? OVERFLOW : expanded.join(" "));
 		skip = false;
 		word = "";
@@ -149,6 +202,8 @@ export function prepare(source: string): string {
 			word += `'${decoded.replace(/'/g, "'\\''")}'`;
 			inWord = true;
 			i = end;
+		} else if (c === "$" && command[i + 1] === '"') {
+			// locale quoting $"..." is plain double quoting: drop the `$`, the quote follows
 		} else if (c === "'" || c === '"') {
 			const end = closingQuote(command, i, c === '"');
 			const raw = command.slice(i, end + 1);

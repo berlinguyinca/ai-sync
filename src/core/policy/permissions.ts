@@ -344,11 +344,21 @@ function resolveDots(raw: string): string {
 	return (raw.startsWith("/") ? "/" : "") + stack.join("/");
 }
 
+/** `/proc/<pid>[/task/<tid>]/root` is the filesystem root of that process. */
+const PROC_ROOT = /^\/proc\/(?:self|thread-self|[0-9]+)(?:\/task\/[0-9]+)?\/root(?=\/|\$|$)/;
+
+/** Drop `.` segments of a /proc path, strip any process-root prefix, and unwrap `/$HOME`. */
+function stripProcRoot(raw: string): string {
+	let t = raw.startsWith("/proc/") ? raw.replace(/\/\.(?=\/|$)/g, "") : raw;
+	while (PROC_ROOT.test(t)) t = t.replace(PROC_ROOT, "") || "/";
+	return t.startsWith("/$HOME") && (t.length === 6 || t[6] === "/") ? t.slice(1) : t;
+}
+
 function isRootOrHome(arg: string): boolean {
 	if (arg.startsWith(OVERFLOW)) return true;
-	let raw = arg.replace(/\/+/g, "/");
+	let raw = stripProcRoot(arg.replace(/\/+/g, "/"));
 	if (raw.split("/").includes("..")) {
-		raw = resolveDots(raw);
+		raw = stripProcRoot(resolveDots(raw));
 		if (raw === "") return false;
 	}
 	if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw) || /^\/[*?[]/.test(raw)) return true;
