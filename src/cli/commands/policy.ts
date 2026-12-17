@@ -32,6 +32,7 @@ import {
 } from "../../core/policy/ingest.js";
 import {
 	hasStructured,
+	planMcp,
 	planStructuredIngest,
 	type StructuredPlan,
 	structuredReport,
@@ -308,7 +309,12 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	const ctx = { home: getHomeDir(), os: process.platform };
 	const files = targets.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
 	const dirs = defaultHarnessDirs();
-	const renderCtx = { machine: loaded.machine, ...ctx };
+	const host = loaded.machine?.hostname ?? os.hostname();
+	const renderCtx = {
+		machine: loaded.machine,
+		...ctx,
+		keepLocalMcp: (await planMcp(loaded.policy, ctx.home, host)).held.length > 0,
+	};
 	const unsupported: Unsupported[] = [];
 	const floor: DiffItem[] = [];
 	for (const h of targets) {
@@ -445,7 +451,11 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 				loaded = reloaded;
 				rendered = renderAll(loaded);
 			}
-			const renderCtx = { machine: loaded.machine, ...ctx };
+			const renderCtx = {
+				machine: loaded.machine,
+				...ctx,
+				keepLocalMcp: (await planMcp(loaded.policy, ctx.home, host)).held.length > 0,
+			};
 			const extraFiles = present.flatMap((h) => renderHarness(h, loaded.policy, renderCtx).files);
 			const skipped = targets.filter((h) => !present.includes(h));
 			const outcome = await applyPolicy(loaded.policy, rendered, {

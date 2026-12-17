@@ -73,7 +73,7 @@ function planAllow(policy: Policy, entries: string[]): Pick<StructuredPlan, "all
 	return out;
 }
 
-async function planMcp(
+export async function planMcp(
 	policy: Policy,
 	home: string,
 	host: string,

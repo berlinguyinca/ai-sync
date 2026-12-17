@@ -174,3 +174,58 @@ describe("structured ingest: hooks", () => {
 		await expect(fs.access(path.join(fx.repoDir, "policy", "hooks.yaml"))).rejects.toThrow();
 	});
 });
+
+describe("held MCP ingest preserves local servers", () => {
+	const secret = "sk-live-0123456789abcdefghij";
+	const seedServer = () =>
+		fs.writeFile(
+			path.join(fx.repoDir, "policy", "mcp.yaml"),
+			stringifyYaml({
+				servers: [
+					{
+						id: "shared",
+						transport: "stdio",
+						command: "node",
+						args: ["shared.js"],
+						env: [],
+						provenance: { source: "import:claude", addedAt: "2026-01-01T00:00:00Z" },
+					},
+				],
+			}),
+		);
+
+	it("keeps a held local server in .claude.json while rendering policy servers", async () => {
+		await seedServer();
+		await claudeJson({
+			demo: { command: "node", args: ["demo.js"], env: { API_TOKEN: secret } },
+		});
+		const out = await apply();
+		expect(out.kind === "applied" && out.structured?.lines.join("\n")).toContain("MCP ingest held");
+		const servers = (await readJson(path.join(home(), ".claude.json"))).mcpServers;
+		expect(Object.keys(servers).sort()).toEqual(["demo", "shared"]);
+		expect(servers.demo.env.API_TOKEN).toBe(secret);
+	});
+
+	it("keeps a held local server in codex config.toml", async () => {
+		await seedServer();
+		await claudeJson({
+			demo: { command: "node", args: ["demo.js"], env: { API_TOKEN: secret } },
+		});
+		await fs.writeFile(
+			path.join(home(), ".codex", "config.toml"),
+			'[mcp_servers.localonly]\ncommand = "keep-me"\n',
+		);
+		await apply();
+		const text = await read(path.join(home(), ".codex", "config.toml"));
+		expect(text).toContain("localonly");
+		expect(text).toContain("shared");
+	});
+
+	it("ingests an unheld local server next to the policy ones", async () => {
+		await seedServer();
+		await claudeJson({ stale: { command: "node", args: ["stale.js"] } });
+		await apply();
+		const servers = (await readJson(path.join(home(), ".claude.json"))).mcpServers;
+		expect(Object.keys(servers).sort()).toEqual(["shared", "stale"]);
+	});
+});
