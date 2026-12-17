@@ -44,7 +44,7 @@ function toEntries(command: string): Entry[] {
 		.replace(/\r?\n/g, " ; ")
 		.replace(/`/g, () => {
 			open = !open;
-			return open ? " ( " : " ) ";
+			return open ? " $( " : " ) ";
 		});
 	const parsed = parse(prepared, (key) => `$${key}`);
 	const entries: Entry[] = [];
@@ -732,13 +732,48 @@ function sshSink(cmd: Segment): { escalated: boolean } | null {
 
 /** A bare `sudo -s` / `sudo -i` (stripPrefix leaves nothing): a login shell reading stdin. */
 function loginShell(seg: Segment): boolean {
-	return (
-		["sudo", "doas"].includes(base(seg[0] as string)) &&
-		seg.some((t) => /^-[A-Za-z]*[si]/.test(t) || t === "--login" || t === "--shell")
-	);
+	const at = seg.findIndex((t) => ["sudo", "doas"].includes(base(t)));
+	if (at < 0) return false;
+	// Wrappers before it (`env sudo -s`, `timeout 5 sudo -s`) do not change what runs.
+	if (at > 0 && stripPrefix([...seg.slice(0, at), "x"]).length !== 1) return false;
+	return seg.slice(at).some((t) => /^-[A-Za-z]*[si]/.test(t) || t === "--login" || t === "--shell");
 }
 
 const count = (s: string, c: string): number => s.split(c).length - 1;
+
+const COMPOUND_OPEN = new Set(["for", "while", "until", "if", "case", "select"]);
+const COMPOUND_CLOSE = new Set(["done", "fi", "esac"]);
+const COMPOUND_LEAD = new Set(["do", "then", "else", "elif", "!"]);
+
+/** Net compound-command nesting a statement opens: `for` / `while` / `if` ... `done` / `fi`. */
+function compoundDelta(seg: Segment): number {
+	if (COMPOUND_CLOSE.has(seg[0] as string)) return 1;
+	let i = 0;
+	while (i < seg.length && COMPOUND_LEAD.has(seg[i] as string)) i++;
+	return COMPOUND_OPEN.has(seg[i] as string) ? -1 : 0;
+}
+
+/** A command string with a `$(...)` or backtick substitution: the output it makes is the command. */
+function substitutionInput(text: string): FedInput | null {
+	if (!/\$\(|`/.test(text)) return null;
+	const words = toEntries(text).flatMap((e) => e.seg);
+	return { words, remote: false, escalated: false, literal: true };
+}
+
+/** Words of the unquoted substitution (`$(...)` or backticks) that follows entry `k`, if any. */
+function followingSubstitution(entries: Entry[], k: number): string[] | null {
+	const next = entries[k + 1];
+	if (next === undefined || !next.op.startsWith("(")) return null;
+	const words = [...next.seg];
+	let depth = count(next.op, "(") - count(next.op, ")");
+	for (let j = k + 2; j < entries.length && depth > 0; j++) {
+		const e = entries[j] as Entry;
+		depth += count(e.op, "(") - count(e.op, ")");
+		if (depth <= 0) break;
+		words.push(...e.seg);
+	}
+	return words;
+}
 
 /** Words of every statement whose output (or here-string text) a stdin-reading command runs. */
 function fedInputs(entries: Entry[]): FedInput[] {
@@ -746,11 +781,10 @@ function fedInputs(entries: Entry[]): FedInput[] {
 	entries.forEach((entry, k) => {
 		const cmd = stripPrefix(entry.seg);
 		if (cmd.length > 0 && base(cmd[0] as string) === "eval") {
-			const text = cmd.slice(1).join(" ");
-			if (/\$\(|`/.test(text)) {
-				const words = toEntries(text).flatMap((e) => e.seg);
-				out.push({ words, remote: false, escalated: false, literal: true });
-			}
+			const input = substitutionInput(cmd.slice(1).join(" "));
+			if (input !== null) out.push(input);
+			const bare = followingSubstitution(entries, k);
+			if (bare !== null) out.push({ words: bare, remote: false, escalated: false, literal: true });
 			return;
 		}
 		const ssh = cmd.length === 0 ? null : sshSink(cmd);
@@ -766,6 +800,7 @@ function fedInputs(entries: Entry[]): FedInput[] {
 				words.unshift(...e.seg);
 				depth += count(e.op, ")") - count(e.op, "(");
 				depth += (e.seg[0] === "}" ? 1 : 0) - (e.seg[0] === "{" ? 1 : 0);
+				depth += compoundDelta(e.seg);
 				if (grouped ? depth <= 0 : depth <= 0 && isBoundary(e.op)) break;
 			}
 			out.push({ words, ...sink });
@@ -812,7 +847,34 @@ function opaque(words: string[]): boolean {
 const verbsOf = (words: string[]): string[] =>
 	words.flatMap((w) => w.split(/[\s();|&"'<>]+/)).map((w) => base(w));
 
-/** Shell text piped or here-stringed into a shell: literals are matched, opaque text fails closed. */
+/** The floor kind a fed input hits: literals are matched, opaque text fails closed. */
+function inputKind(
+	input: FedInput,
+	kinds: Set<string>,
+	opts: MatchOptions,
+	depth: number,
+): string | null {
+	const { words } = input;
+	if (input.remote) {
+		if (!kinds.has("ssh-destructive")) return null;
+		const remote = fedTexts(words).some((t) => remoteDestructive(t, input.escalated, depth + 1));
+		const unknown =
+			opaque(words) && verbsOf(words).some((v) => v === "zfs" || (input.escalated && v === "rm"));
+		return remote || unknown ? "ssh-destructive" : null;
+	}
+	for (const text of fedTexts(words)) {
+		const nested = firstKind(text, kinds, opts, depth + 1);
+		if (nested !== null) return nested;
+	}
+	if (input.literal === true || !opaque(words)) return null;
+	for (const verb of verbsOf(words)) {
+		const kind = VERB_KINDS[verb];
+		if (kind !== undefined && kinds.has(kind)) return kind;
+	}
+	return null;
+}
+
+/** Shell text piped or here-stringed into a shell. */
 function fedKind(
 	entries: Entry[],
 	kinds: Set<string>,
@@ -820,24 +882,8 @@ function fedKind(
 	depth: number,
 ): string | null {
 	for (const input of fedInputs(entries)) {
-		const { words } = input;
-		if (input.remote) {
-			if (!kinds.has("ssh-destructive")) continue;
-			const remote = fedTexts(words).some((t) => remoteDestructive(t, input.escalated, depth + 1));
-			const unknown =
-				opaque(words) && verbsOf(words).some((v) => v === "zfs" || (input.escalated && v === "rm"));
-			if (remote || unknown) return "ssh-destructive";
-			continue;
-		}
-		for (const text of fedTexts(words)) {
-			const nested = firstKind(text, kinds, opts, depth + 1);
-			if (nested !== null) return nested;
-		}
-		if (input.literal === true || !opaque(words)) continue;
-		for (const verb of verbsOf(words)) {
-			const kind = VERB_KINDS[verb];
-			if (kind !== undefined && kinds.has(kind)) return kind;
-		}
+		const kind = inputKind(input, kinds, opts, depth);
+		if (kind !== null) return kind;
 	}
 	return null;
 }
@@ -886,6 +932,9 @@ function segmentKind(
 	if (inner !== null) {
 		const nested = firstKind(inner, kinds, opts, depth + 1);
 		if (nested !== null) return nested;
+		const sub = name === "eval" ? null : substitutionInput(inner);
+		const fromSub = sub === null ? null : inputKind(sub, kinds, opts, depth);
+		if (fromSub !== null) return fromSub;
 	}
 	if (name === "find") {
 		for (const exec of findExecCommands(cmd.slice(1))) {
