@@ -945,6 +945,40 @@ function segmentKind(
 	return null;
 }
 
+/** Substitutions inspected per command (bounds the raw scan). */
+const MAX_SUBSTITUTIONS = 64;
+
+/** Where a `$(` may start the program text: after `eval` or a shell's `-c`, optionally quoted. */
+const PROGRAM_CONTEXT =
+	/(?:^|[\s/])eval\s(?:[^"';&|]*\s)?["']?$|(?:^|[\s/])(?:ba|z|da|k|a)?sh\s(?:[^"';&|]*\s)?-[A-Za-z]*c\s+["']?$/;
+
+/**
+ * Bodies of `$(...)` found in the raw text where they supply the program (`bash -c "$(...)"`).
+ * The tokenizer ends a double quote at the first inner `"`, so nested quotes are read here.
+ */
+function programSubstitutions(command: string, anywhere = false): string[] {
+	const out: string[] = [];
+	let from = command.indexOf("$(");
+	for (let seen = 0; from >= 0 && seen < MAX_SUBSTITUTIONS; seen++) {
+		const lead = command.slice(0, from);
+		const start = Math.max(lead.lastIndexOf(";"), lead.lastIndexOf("|"), lead.lastIndexOf("&"));
+		if (anywhere || PROGRAM_CONTEXT.test(lead.slice(start + 1))) {
+			let level = 1;
+			let end = from + 2;
+			while (end < command.length && level > 0) {
+				const c = command[end];
+				if (c === "(") level++;
+				else if (c === ")") level--;
+				end++;
+			}
+			out.push(command.slice(from + 2, level === 0 ? end - 1 : end));
+			if (anywhere) from = end - 2;
+		}
+		from = command.indexOf("$(", from + 2);
+	}
+	return out;
+}
+
 function firstKind(
 	command: string,
 	kinds: Set<string>,
@@ -952,6 +986,14 @@ function firstKind(
 	depth: number,
 ): string | null {
 	if (depth > MAX_DEPTH) return kinds.values().next().value ?? null;
+	const bodies = programSubstitutions(command);
+	for (let n = 0; n < bodies.length && n < MAX_SUBSTITUTIONS; n++) {
+		const body = bodies[n] as string;
+		bodies.push(...programSubstitutions(body, true));
+		const sub = substitutionInput(`$(${body})`);
+		const found = sub === null ? null : inputKind(sub, kinds, opts, depth);
+		if (found !== null) return found;
+	}
 	const entries = toEntries(command);
 	for (const { seg } of entries) {
 		const kind = segmentKind(seg, kinds, opts, depth);
