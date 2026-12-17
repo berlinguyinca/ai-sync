@@ -151,6 +151,28 @@ describe("handlePull first-enable ordering", () => {
 		expect(result.errors?.["first-enable:codex"]).toBeDefined();
 	});
 
+	it("does not pull claude content when --env names a blocked env", async () => {
+		await fs.mkdir(path.join(fx.repoDir, "claude"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "claude", "CLAUDE.md"), "remote claude\n");
+		await exec("git", ["add", "claude/CLAUDE.md"], { cwd: fx.repoDir });
+		await exec("git", ["commit", "-m", "claude"], { cwd: fx.repoDir });
+		await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
+		const cfg = path.join(fx.home, ".codex", "config.toml");
+		await fs.writeFile(cfg, `token = "${TOKEN}"\n`);
+		const before = await remoteHead();
+		await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "codex" });
+		process.exitCode = undefined;
+		await expect(fs.access(path.join(fx.home, ".claude", "CLAUDE.md"))).rejects.toThrow();
+		expect(await remoteHead()).toBe(before);
+		expect(await fs.readFile(cfg, "utf-8")).toContain(TOKEN);
+	});
+
+	it("says the env is not enabled for an unknown --env", async () => {
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "pi" });
+		process.exitCode = undefined;
+		expect(result.message).toContain("not enabled");
+	});
+
 	it("never falls back to a legacy pull when every env is blocked", async () => {
 		await fs.rm(path.join(fx.home, ".claude"), { recursive: true });
 		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);

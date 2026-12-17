@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
-import { firstEnable } from "../../core/first-enable.js";
+import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { enforcePiGateway, type PiGatewayReport } from "../../core/pi-gateway-policy.js";
 import { loadSyncConfig, type SyncConfig } from "../../core/sync-config.js";
@@ -62,41 +62,6 @@ export async function pullPiGatewayReports(
 }
 
 /**
- * Migrates not-yet-recorded environments (scan, then push) before a pull can touch them.
- * An environment that is blocked by a secret finding or fails to migrate is left out of
- * this pull and reported in `errors`; findings list `path:line ruleId`, never values.
- */
-async function migrateFirstEnables(
-	environments: Environment[],
-	syncRepoDir: string,
-	filterEnv: string | undefined,
-): Promise<{ pullable: Environment[]; errors: Record<string, string> }> {
-	const errors: Record<string, string> = {};
-	const pullable: Environment[] = [];
-	for (const env of environments) {
-		if (filterEnv !== undefined && env.id !== filterEnv) {
-			pullable.push(env);
-			continue;
-		}
-		try {
-			const outcome = await firstEnable(env, { syncRepoDir });
-			if (outcome.kind === "blocked") {
-				const list = outcome.findings.map((f) => `${f.path}:${f.line} ${f.ruleId}`).join(", ");
-				errors[`first-enable:${env.id}`] =
-					`blocked by ${outcome.findings.length} secret finding(s): ${list}. Nothing was pushed and ${env.id} was not pulled.`;
-				continue;
-			}
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			errors[`first-enable:${env.id}`] = `${message}. ${env.id} was not pulled.`;
-			continue;
-		}
-		pullable.push(env);
-	}
-	return { pullable, errors };
-}
-
-/**
  * Core pull logic extracted for testability.
  * Delegates to syncPull from the sync engine.
  */
@@ -108,10 +73,20 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 			syncRepoDir,
 			async () => {
 				const first = options.dryRun
-					? { pullable: enabled, errors: {} as Record<string, string> }
-					: await migrateFirstEnables(enabled, syncRepoDir, options.env);
+					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
+					: await gateFirstEnables(enabled, syncRepoDir, options.env);
 				const blocked = Object.keys(first.errors).length > 0;
+				for (const note of first.notes) console.log(pc.yellow(note));
 				if (blocked) process.exitCode = 1;
+				if (options.env && !enabled.some((e) => e.id === options.env)) {
+					process.exitCode = 1;
+					return {
+						backupDir: "",
+						filesApplied: 0,
+						message: `Nothing pulled: environment "${options.env}" is not enabled.`,
+						fileChanges: [],
+					};
+				}
 				if (
 					first.pullable.length === 0 ||
 					(options.env && !first.pullable.some((e) => e.id === options.env))

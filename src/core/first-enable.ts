@@ -127,3 +127,57 @@ export async function firstEnable(
 		scanSkipped: result.secretScanSkipped ?? [],
 	};
 }
+
+/** Result of {@link gateFirstEnables}. */
+export interface FirstEnableGate {
+	/** Environments that may be pulled into or pushed this run. */
+	pullable: Environment[];
+	/** `first-enable:<id>` to message; messages never carry secret values. */
+	errors: Record<string, string>;
+	/** Findings of blocked environments (`path:line ruleId`, no values). */
+	findings: SecretFinding[];
+	/** Informational lines: first pushes made and files the scanner skipped. */
+	notes: string[];
+}
+
+/**
+ * Migrates not-yet-recorded environments (scan, then push) before a pull can touch them.
+ * An environment that is blocked by a secret finding or fails to migrate is left out of
+ * the run and reported in `errors`. Shared by `pull` and the daemon tick so neither can
+ * pull into, or push from, an unmigrated or blocked environment.
+ */
+export async function gateFirstEnables(
+	environments: Environment[],
+	syncRepoDir: string,
+	filterEnv?: string,
+): Promise<FirstEnableGate> {
+	const gate: FirstEnableGate = { pullable: [], errors: {}, findings: [], notes: [] };
+	for (const env of environments) {
+		if (filterEnv !== undefined && env.id !== filterEnv) {
+			gate.pullable.push(env);
+			continue;
+		}
+		try {
+			const outcome = await firstEnable(env, { syncRepoDir });
+			if (outcome.kind === "blocked") {
+				const list = outcome.findings.map((f) => `${f.path}:${f.line} ${f.ruleId}`).join(", ");
+				gate.errors[`first-enable:${env.id}`] =
+					`blocked by ${outcome.findings.length} secret finding(s): ${list}. Nothing was pushed and ${env.id} was not pulled.`;
+				gate.findings.push(...outcome.findings);
+				continue;
+			}
+			if (outcome.kind === "pushed") {
+				gate.notes.push(`first enable of ${env.id}: pushed ${outcome.pushed} file(s)`);
+				for (const f of outcome.scanSkipped) {
+					gate.notes.push(`first enable of ${env.id}: ${f} was not secret-scanned (skipped)`);
+				}
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			gate.errors[`first-enable:${env.id}`] = `${message}. ${env.id} was not pulled.`;
+			continue;
+		}
+		gate.pullable.push(env);
+	}
+	return gate;
+}
