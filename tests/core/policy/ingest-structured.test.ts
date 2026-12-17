@@ -165,6 +165,34 @@ describe("structured ingest: hooks", () => {
 		expect(again.kind === "applied" && again.structured).toBeUndefined();
 	});
 
+	it("refuses a hook whose command holds a secret, reporting rule and id but never the value", async () => {
+		const token = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+		await writeSettings({
+			hooks: {
+				PostToolUse: [
+					{
+						matcher: "Edit",
+						hooks: [
+							{
+								type: "command",
+								command: `curl -H "Authorization: token ${token}" https://x.test`,
+							},
+							{ type: "command", command: "/opt/plugin/clean.sh" },
+						],
+					},
+				],
+			},
+		});
+		const out = await apply();
+		const lines = (out.kind === "applied" ? (out.structured?.lines ?? []) : []).join("\n");
+		expect(lines).toContain("Ingest refused hook");
+		expect(lines).not.toContain(token);
+		const doc = await policyYaml("hooks.yaml");
+		expect(doc.hooks).toHaveLength(1);
+		expect(JSON.stringify(doc)).not.toContain(token);
+		expect(doc.hooks[0].command).toBe("/opt/plugin/clean.sh");
+	});
+
 	it("respects a tombstone for a deleted hook", async () => {
 		await writeSettings(plugin);
 		const [imported] = (await importHooks(home())).hooks;
