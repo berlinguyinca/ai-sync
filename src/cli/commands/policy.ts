@@ -31,8 +31,14 @@ import {
 	writeLedger,
 } from "../../core/policy/ingest.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
+import { importMcp } from "../../core/policy/mcp.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
 import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
+import {
+	type MigrateResult,
+	migrateInlineSecrets,
+	toSecretName,
+} from "../../core/secrets/migrate-inline.js";
 import {
 	getClaudeDir,
 	getCodexConfigDir,
@@ -192,10 +198,52 @@ async function importPermissionsInto(
 	return imported.report;
 }
 
-export type PolicyImportResult = ImportReport & { permissions: PermissionImport["report"] };
+export type PolicyImportResult = ImportReport & {
+	permissions: PermissionImport["report"];
+	secrets: MigrateResult;
+	/** Set when secrets were moved: directory holding the plaintext pre-rewrite file copies. */
+	secretBackupDir?: string;
+};
+
+const hasSecretItems = (r: MigrateResult): boolean =>
+	r.moved.length + r.failed.length + r.skipped.length > 0;
+
+const MOVE_HINT = "run `ai-sync policy import --move-secrets` to move it";
+
+/**
+ * Inline MCP secrets: by default only REPORTED by name. With `move`, they go into the encrypted
+ * store and the local file keeps a reference. The report carries names and reasons only.
+ */
+async function handleInlineSecrets(
+	repoDir: string,
+	move: boolean,
+): Promise<{ secrets: MigrateResult; backupDir?: string }> {
+	const home = getHomeDir();
+	const { inlineSecrets } = await importMcp(home);
+	if (inlineSecrets.length === 0) return { secrets: { moved: [], failed: [], skipped: [] } };
+	if (!move) {
+		const names = new Set(inlineSecrets.map((s) => toSecretName(s.server, s.key)));
+		const skipped = [...names].map((name) => ({
+			name,
+			reason: `inline secret found; ${MOVE_HINT}`,
+		}));
+		return { secrets: { moved: [], failed: [], skipped } };
+	}
+	const stateDir = getStateDir();
+	const stamp = new Date().toISOString().replaceAll(/[:.]/g, "-");
+	const backupDir = path.join(stateDir, "backups", "policy", `${stamp}-${process.pid}`);
+	const secrets = await migrateInlineSecrets(inlineSecrets, {
+		home,
+		ctx: { repoDir, home, stateDir },
+		backupRoot: backupDir,
+	});
+	return { secrets, ...(secrets.moved.length > 0 ? { backupDir } : {}) };
+}
 
 export interface PolicyImportOptions {
 	repoDir?: string;
+	/** Move inline MCP secrets into the encrypted store (default: only report them). */
+	moveSecrets?: boolean;
 	lockTimeoutMs?: number;
 }
 
@@ -225,10 +273,17 @@ export async function handlePolicyImport(
 				taken.add(name);
 				await writeInsidePolicy(repoDir, path.join(rulesDir, name), serializeFragment(f));
 			}
+			const { secrets, backupDir } = await handleInlineSecrets(repoDir, opts.moveSecrets === true);
 			const reportFile = path.join(repoDir, "policy", "import-report.json");
-			await writeInsidePolicy(repoDir, reportFile, `${JSON.stringify(report, null, 2)}\n`);
+			const saved = hasSecretItems(secrets) ? { ...report, secrets } : report;
+			await writeInsidePolicy(repoDir, reportFile, `${JSON.stringify(saved, null, 2)}\n`);
 			const permissions = await importPermissionsInto(repoDir, existing);
-			return { ...report, permissions };
+			return {
+				...report,
+				permissions,
+				secrets,
+				...(backupDir ? { secretBackupDir: backupDir } : {}),
+			};
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
 	);
@@ -397,8 +452,23 @@ function formatDiffTable(report: PolicyDiffReport): string[] {
 function formatImportSummary(report: PolicyImportResult): string[] {
 	const unparsed = report.permissions.denies.filter((d) => d.entry.startsWith("unparsed"));
 	const n = report.merged.length;
+	const { moved, failed, skipped } = report.secrets;
 	return [
 		pc.green(`Imported ${n} fragment${n === 1 ? "" : "s"} into policy/rules (not committed).`),
+		...moved.map((m) =>
+			pc.green(
+				`  secret moved to the encrypted store: ${m} (export ${m} before launching the harness; runtime injection from the store is not implemented yet)`,
+			),
+		),
+		...(report.secretBackupDir
+			? [
+					pc.yellow(
+						`  plaintext pre-rewrite copies (mode 600, contain the secrets) are in ${report.secretBackupDir}; delete them once verified`,
+					),
+				]
+			: []),
+		...failed.map((f) => pc.red(`  secret NOT moved: ${f.name} (${f.reason})`)),
+		...skipped.map((f) => pc.yellow(`  secret left in place: ${f.name} (${f.reason})`)),
 		`${report.duplicatesCollapsed.length} duplicate(s) collapsed, ${report.unmapped.length} unmapped.`,
 		...report.unmapped.map((u) => pc.yellow(`  unmapped: ${u}`)),
 		...unparsed.map((d) => pc.yellow(`  review ${d.harness}: ${d.entry}`)),
@@ -436,16 +506,24 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 
 	policy
 		.command("import")
-		.description("Build policy/rules from existing harness rule files and ~/.agent-rules")
+		.description(
+			"Build policy/rules from existing harness rule files and ~/.agent-rules. Inline MCP secrets are only reported by name unless --move-secrets is given.",
+		)
 		.addOption(repoOption())
-		.action(async (opts: { repo?: string }) => {
+		.option(
+			"--move-secrets",
+			"Move inline MCP env secrets into the encrypted store and leave a reference in the local config (Claude/Pi: ${NAME}, OpenCode: {env:NAME}). Nothing exports store values into the environment yet: export each referenced variable yourself or the MCP server loses its credential",
+			false,
+		)
+		.action(async (opts: { repo?: string; moveSecrets?: boolean }) => {
 			try {
 				const report = await handlePolicyImport({
 					repoDir: opts.repo,
+					moveSecrets: opts.moveSecrets === true,
 					lockTimeoutMs: io.lockTimeoutMs,
 				});
 				for (const line of formatImportSummary(report)) io.out(line);
-				process.exitCode = 0;
+				process.exitCode = report.secrets.failed.length > 0 ? EXIT_ERROR : 0;
 			} catch (error) {
 				fail(io, "Policy import", error);
 			}
