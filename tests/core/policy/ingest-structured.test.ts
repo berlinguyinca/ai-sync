@@ -460,3 +460,83 @@ describe("ingest scoped to --harness", () => {
 		expect(scoped.mcp.map((s) => s.id)).toEqual(["codexonly"]);
 	});
 });
+
+describe("policy YAML comments survive rewrites", () => {
+	const policyFile = (name: string) => path.join(fx.repoDir, "policy", name);
+	const PERMS =
+		"# permissions header\nposture: no-prompts\nallow:\n  - Bash(ls:*) # listing\ndenyFloor: []\n";
+	const HOOKS = `# hooks header
+hooks:
+  # about fmt-1
+  - id: fmt-1
+    event: post_tool
+    command: /opt/fmt.sh
+    harnesses: [ codex ]
+    status: pending # awaiting review
+    provenance:
+      source: ingest:claude:h
+      addedAt: 2026-01-01T00:00:00Z
+  - id: fmt-2 # second
+    event: post_tool
+    command: /opt/fmt2.sh
+    harnesses: [ codex ]
+    status: pending
+    provenance:
+      source: ingest:claude:h
+      addedAt: 2026-01-01T00:00:00Z
+`;
+
+	it("accept-hook keeps comments and changes only the target status", async () => {
+		await fs.writeFile(policyFile("hooks.yaml"), HOOKS);
+		expect(await handlePolicyAcceptHook({ repoDir: fx.repoDir, id: "fmt-1" })).toBe(true);
+		const text = await read(policyFile("hooks.yaml"));
+		for (const c of ["# hooks header", "# about fmt-1", "# awaiting review", "# second"])
+			expect(text).toContain(c);
+		expect(text.replace("status: active", "status: pending")).toBe(HOOKS);
+		const loaded = await loadPolicy(fx.repoDir);
+		expect(loaded.kind === "loaded" && loaded.policy.hooks.map((h) => h.status)).toEqual([
+			"active",
+			"pending",
+		]);
+	});
+
+	it("ingest appends to commented permissions.yaml and mcp.yaml, keeping the comments", async () => {
+		await fs.writeFile(policyFile("permissions.yaml"), PERMS);
+		await fs.writeFile(policyFile("mcp.yaml"), "# servers header\nservers: []\n");
+		await writeSettings({ permissions: { allow: ["Bash(ls:*)", "Bash(git status:*)"] } });
+		await claudeJson({ plain: { command: "node", args: ["plain.js"] } });
+		await apply();
+		const perms = await read(policyFile("permissions.yaml"));
+		expect(perms).toContain("# permissions header");
+		expect(perms).toContain("# listing");
+		expect(perms).toContain("Bash(git status:*)");
+		const mcp = await read(policyFile("mcp.yaml"));
+		expect(mcp).toContain("# servers header");
+		expect(mcp).toContain("id: plain");
+		const loaded = await loadPolicy(fx.repoDir);
+		expect(loaded.kind).toBe("loaded");
+	});
+
+	it("ingest appends a hook to a commented hooks.yaml, as pending", async () => {
+		await fs.writeFile(policyFile("hooks.yaml"), HOOKS);
+		await writeSettings({
+			hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo hi" }] }] },
+		});
+		await apply();
+		const text = await read(policyFile("hooks.yaml"));
+		expect(text.startsWith(HOOKS.trimEnd())).toBe(true);
+		const loaded = await loadPolicy(fx.repoDir);
+		expect(loaded.kind === "loaded" && loaded.policy.hooks).toHaveLength(3);
+	});
+
+	it("creates a missing policy file without comments", async () => {
+		await writeSettings({
+			hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo hi" }] }] },
+		});
+		await apply();
+		const text = await read(policyFile("hooks.yaml"));
+		expect(text).not.toContain("#");
+		const loaded = await loadPolicy(fx.repoDir);
+		expect(loaded.kind === "loaded" && loaded.policy.hooks).toHaveLength(1);
+	});
+});
