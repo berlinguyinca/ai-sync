@@ -68,6 +68,8 @@ afterEach(async () => {
 	await fs.rm(path.join(home(), ".codex"), { recursive: true, force: true });
 	await fs.rm(installDir, { recursive: true, force: true });
 	await fs.rm(path.join(getStateDir(), "policy-ledger.json"), { force: true });
+	await fs.rm(path.join(getStateDir(), "policy-reported.json"), { force: true });
+	await fs.rm(path.join(home(), ".claude", "settings.json"), { force: true });
 	await fx.cleanup();
 });
 
@@ -230,5 +232,50 @@ describe("policy accept-hook", () => {
 		expect(process.exitCode).toBe(1);
 		expect(errs.join("\n")).toContain("No pending hook");
 		await expect(fs.access(hooksFile())).rejects.toThrow();
+	});
+});
+
+describe("policy apply report de-duplication", () => {
+	const rejected = () => lines.filter((l) => l.includes("Ingest rejected allow entry"));
+	const seed = async (allow: string[]) => {
+		await writeRule("style", "Be terse.");
+		await fs.writeFile(
+			path.join(fx.repoDir, "policy", "permissions.yaml"),
+			"posture: no-prompts\nallow: []\ndenyFloor: []\n",
+		);
+		await fs.writeFile(
+			path.join(home(), ".claude", "settings.json"),
+			JSON.stringify({ permissions: { allow } }),
+		);
+	};
+
+	it("prints identical rejected lines once, then again after the set changes", async () => {
+		await seed(["Bash(rm -rf /)"]);
+		await runCli("apply", "--repo", fx.repoDir);
+		expect(rejected()).toHaveLength(1);
+		lines = [];
+		await runCli("apply", "--repo", fx.repoDir);
+		expect(rejected()).toHaveLength(0);
+		await seed(["Bash(rm -rf /)", "Bash(rm -rf ~)"]);
+		lines = [];
+		await runCli("apply", "--repo", fx.repoDir);
+		expect(rejected()).toHaveLength(2);
+		const state = await read(path.join(getStateDir(), "policy-reported.json"));
+		expect(state).not.toContain("rm -rf");
+	});
+
+	it("still prints every line and exits 0 when the state file cannot be used", async () => {
+		await seed(["Bash(rm -rf /)"]);
+		await fs.mkdir(path.join(getStateDir(), "policy-reported.json"), { recursive: true });
+		try {
+			await runCli("apply", "--repo", fx.repoDir);
+			expect(process.exitCode).toBe(0);
+			expect(rejected()).toHaveLength(1);
+		} finally {
+			await fs.rm(path.join(getStateDir(), "policy-reported.json"), {
+				recursive: true,
+				force: true,
+			});
+		}
 	});
 });
