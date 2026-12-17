@@ -4,7 +4,11 @@ import * as path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handlePush } from "../../src/cli/commands/push.js";
-import { handleStatus, registerStatusCommand } from "../../src/cli/commands/status.js";
+import {
+	handleStatus,
+	printPendingHooksSection,
+	registerStatusCommand,
+} from "../../src/cli/commands/status.js";
 import { gitClient } from "../../src/git/client.js";
 import { addFiles, addRemote, commitFiles, initRepo } from "../../src/git/repo.js";
 
@@ -384,5 +388,68 @@ describe("status CLI action (integration)", () => {
 		const errOutput = errorSpy.mock.calls.map((c) => c[0]).join("\n");
 		expect(errOutput).toContain("Status failed:");
 		expect(process.exitCode).toBe(1);
+	});
+});
+
+describe("printPendingHooksSection", () => {
+	let repo: string;
+	let lines: string[];
+	const io = { log: (l: string) => lines.push(l), error: (l: string) => lines.push(l) };
+
+	beforeEach(async () => {
+		repo = await fs.mkdtemp(path.join(os.tmpdir(), "status-pending-hooks-"));
+		lines = [];
+	});
+	afterEach(async () => {
+		await fs.rm(repo, { recursive: true, force: true });
+	});
+
+	const PROV = "    provenance: { source: 'import:claude', addedAt: '2026-11-30T00:00:00Z' }";
+
+	async function writeHooks(body: string): Promise<void> {
+		await fs.mkdir(path.join(repo, "policy"), { recursive: true });
+		await fs.writeFile(path.join(repo, "policy", "hooks.yaml"), body);
+	}
+
+	it("lists only pending hooks with the accept command and never the command text", async () => {
+		await writeHooks(
+			[
+				"hooks:",
+				"  - id: lint-on-stop",
+				PROV,
+				"    event: stop",
+				"    command: SECRET_CMD_ONE --flag",
+				"    status: pending",
+				"  - id: active-one",
+				PROV,
+				"    event: pre_tool",
+				"    command: SECRET_CMD_TWO",
+				"    status: active",
+				"",
+			].join("\n"),
+		);
+		await printPendingHooksSection(repo, io);
+		const out = lines.join("\n");
+		expect(out).toContain("Pending hooks:");
+		expect(out).toContain("lint-on-stop (stop): run `ai-sync policy accept-hook lint-on-stop`");
+		expect(out).not.toContain("active-one");
+		expect(out).not.toContain("SECRET_CMD");
+	});
+
+	it("prints nothing when no hook is pending", async () => {
+		await writeHooks(`hooks:\n  - id: a\n${PROV}\n    event: stop\n    command: x\n`);
+		await printPendingHooksSection(repo, io);
+		expect(lines).toEqual([]);
+	});
+
+	it("prints nothing and does not throw without a policy dir", async () => {
+		await expect(printPendingHooksSection(repo, io)).resolves.toBeUndefined();
+		expect(lines).toEqual([]);
+	});
+
+	it("prints nothing and does not throw for a corrupt hooks.yaml", async () => {
+		await writeHooks("hooks: [unclosed\n  : : :\n");
+		await expect(printPendingHooksSection(repo, io)).resolves.toBeUndefined();
+		expect(lines).toEqual([]);
 	});
 });
