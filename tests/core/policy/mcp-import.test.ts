@@ -42,7 +42,13 @@ const run = () => importMcp(fx.home, { now: NOW });
 
 describe("importMcp", () => {
 	it("returns nothing when no harness config exists", async () => {
-		expect(await run()).toEqual({ servers: [], inlineSecrets: [], conflicts: [], unmapped: [] });
+		expect(await run()).toEqual({
+			servers: [],
+			inlineSecrets: [],
+			conflicts: [],
+			unmapped: [],
+			harnessesOf: {},
+		});
 	});
 
 	it("lists a server defined in Claude and Codex once", async () => {
