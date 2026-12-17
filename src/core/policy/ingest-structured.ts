@@ -30,7 +30,7 @@ export interface StructuredPlan {
 	rejected: string[];
 	secrets: string[];
 	held: string[];
-	/** Hooks refused by the secret scan, as `<event> hook #<n>: <ruleId>`; never the command, a value or a command-derived id. */
+	/** Hooks refused by the secret scan, as `<event> refused hook <k>: <ruleId>` (k counts that event's refused hooks); never the command, a value or a command-derived id. */
 	refused: string[];
 	/** Allow entries refused by the secret scan, as `allow entry #<n>: <ruleId>`; never the entry text. */
 	refusedAllow: string[];
@@ -51,6 +51,8 @@ export interface StructuredReport {
 	added: { allow: number; mcp: number; hooks: number };
 	/** Human lines for the operator: rejected allows, held MCP ingest, and every ingested hook. */
 	lines: string[];
+	/** The lines that repeat unchanged on every apply (everything but pending-hook lines). */
+	repeatable: string[];
 }
 
 const ALL: HarnessId[] = ["claude", "codex", "opencode", "pi"];
@@ -203,9 +205,14 @@ async function planHooks(
 				machine: host,
 			},
 		}));
-	const refused = [...bad].map(
-		([i, rule]) => `${fresh[i]?.event ?? "hook"} hook #${i + 1}: ${rule}`,
-	);
+	// Numbered per event among that event's refused hooks, so an unrelated hook never shifts a label.
+	const perEvent = new Map<string, number>();
+	const refused = [...bad].map(([i, rule]) => {
+		const event = fresh[i]?.event ?? "hook";
+		const k = (perEvent.get(event) ?? 0) + 1;
+		perEvent.set(event, k);
+		return `${event} refused hook ${k}: ${rule}`;
+	});
 	return { hooks, refused };
 }
 
@@ -233,7 +240,7 @@ export const hasStructured = (p: StructuredPlan): boolean =>
 	p.allow.length + p.mcp.length + p.hooks.length > 0;
 
 export function structuredReport(p: StructuredPlan): StructuredReport | null {
-	const lines = [
+	const repeatable = [
 		...p.rejected.map((e) => `Ingest rejected allow entry (overlaps the deny floor): ${e}`),
 		...p.held.map((h) => `MCP ingest held: ${h}`),
 		...(p.heldMcp && p.retainedMcp.length > 0
@@ -247,6 +254,9 @@ export function structuredReport(p: StructuredPlan): StructuredReport | null {
 			(id) => `Ingest refused MCP server ${id} (args hold a secret; value not shown)`,
 		),
 		...p.refused.map((r) => `Ingest refused hook (command holds a secret; value not shown) ${r}`),
+	];
+	const lines = [
+		...repeatable,
 		...p.hooks.map(
 			(h) =>
 				`Ingested hook ${h.id} (${h.event}) is PENDING (renders nowhere); review, then run \`ai-sync policy accept-hook ${h.id}\`: ${h.command}`,
@@ -256,5 +266,6 @@ export function structuredReport(p: StructuredPlan): StructuredReport | null {
 	return {
 		added: { allow: p.allow.length, mcp: p.mcp.length, hooks: p.hooks.length },
 		lines,
+		repeatable,
 	};
 }
