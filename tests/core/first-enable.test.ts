@@ -77,10 +77,10 @@ describe("getEnabledEnvironments auto-enable", () => {
 	});
 });
 
-describe("firstEnable", () => {
-	const codex = () =>
-		getEnvironmentById("codex") as NonNullable<ReturnType<typeof getEnvironmentById>>;
+const codex = () =>
+	getEnvironmentById("codex") as NonNullable<ReturnType<typeof getEnvironmentById>>;
 
+describe("firstEnable", () => {
 	it("blocks on a planted token, leaves the remote unchanged and records nothing", async () => {
 		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);
 		const before = await remoteHead();
@@ -127,6 +127,31 @@ describe("firstEnable", () => {
 		expect(result.kind).toBe("deferred");
 		expect(await remoteHead()).toBe(before);
 		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual([]);
+	});
+});
+
+describe("first enable with existing remote content for the env", () => {
+	it("defers instead of pruning what other machines published", async () => {
+		await fs.mkdir(path.join(fx.repoDir, "codex"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "codex", "hooks.json"), '{"from":"machine A"}\n');
+		await exec("git", ["add", "codex/hooks.json"], { cwd: fx.repoDir });
+		await exec("git", ["commit", "-m", "codex from A"], { cwd: fx.repoDir });
+		await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+		const before = await remoteHead();
+		const result = await firstEnable(codex(), { syncRepoDir: fx.repoDir });
+		expect(result.kind).toBe("deferred");
+		expect(await remoteHead()).toBe(before);
+		const tree = (
+			await exec("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: fx.remoteDir })
+		).stdout;
+		expect(tree).toContain("codex/hooks.json");
+		await handlePull({ repoPath: fx.repoDir, noProvision: true });
+		process.exitCode = undefined;
+		expect(await fs.readFile(path.join(fx.home, ".codex", "hooks.json"), "utf-8")).toContain(
+			"machine A",
+		);
+		expect(await remoteHead()).toBe(before);
 	});
 });
 

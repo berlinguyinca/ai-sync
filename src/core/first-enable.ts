@@ -81,6 +81,18 @@ async function scanLocalMirror(
 	return (await scanForSecrets(files)).findings;
 }
 
+/** True when the sync repo already tracks syncable files for this env. */
+async function repoHoldsContent(env: Environment, ctx: FirstEnableContext): Promise<boolean> {
+	const dir = path.join(ctx.syncRepoDir, env.id);
+	const exists = await fs.access(dir).then(
+		() => true,
+		() => false,
+	);
+	if (!exists) return false;
+	const syncConfig = await loadSyncConfig(ctx.syncRepoDir);
+	return (await scanDirectory(dir, makeAllowlistFn(env, syncConfig))).length > 0;
+}
+
 /**
  * First enable of an environment on this machine: scan its mirrored local
  * files, then push them before any pull can touch them. A secret finding
@@ -108,6 +120,16 @@ export async function firstEnable(
 			kind: "deferred",
 			pushed: 0,
 			reason: `remote is ${behind} commit(s) ahead; ${env.id} is pushed on the next push after a pull`,
+		};
+	}
+
+	// Content other machines already published for this env must be pulled first: pushing a
+	// local mirror that lacks it would prune it from the repo (syncPush removes missing files).
+	if (await repoHoldsContent(env, ctx)) {
+		return {
+			kind: "deferred",
+			pushed: 0,
+			reason: `the sync repo already holds ${env.id} content; it is pulled first, not overwritten`,
 		};
 	}
 
