@@ -1,3 +1,4 @@
+import { scanForSecrets } from "../secret-scan.js";
 import { toSecretName } from "../secrets/migrate-inline.js";
 import { importHooks } from "./hooks.js";
 import { hashText, isTombstoned } from "./identity.js";
@@ -29,6 +30,8 @@ export interface StructuredPlan {
 	rejected: string[];
 	secrets: string[];
 	held: string[];
+	/** Hooks refused by the secret scan, as `<event> hook #<n>: <ruleId>`; never the command, a value or a command-derived id. */
+	refused: string[];
 }
 
 export interface StructuredReport {
@@ -108,13 +111,26 @@ export async function planMcp(
 	return { mcp, secrets, held };
 }
 
-async function planHooks(policy: Policy, home: string, host: string): Promise<HookDef[]> {
+async function planHooks(
+	policy: Policy,
+	home: string,
+	host: string,
+): Promise<Pick<StructuredPlan, "hooks" | "refused">> {
 	const known = new Set(policy.hooks.map((h) => h.id));
 	// importHooks reads Claude only and skips marked (rendered) hooks. The source harness already
 	// runs the original, so the ingested copy targets the others (no double run in Claude).
 	const others = ALL.filter((h) => h !== "claude");
-	return (await importHooks(home)).hooks
-		.filter((h) => !known.has(h.id) && alive(h, policy))
+	const fresh = (await importHooks(home)).hooks.filter((h) => !known.has(h.id) && alive(h, policy));
+	const scan = await scanForSecrets(
+		fresh.map((h, i) => ({ path: String(i), content: `${h.command}\n${h.matcher ?? ""}` })),
+	);
+	// Keyed by position: ids derive from the command, so a refused hook is never named by id.
+	const bad = new Map<number, string>();
+	for (const f of scan.findings) bad.set(Number(f.path), f.ruleId);
+	// Scanner-skipped (oversized) commands are refused too: never ingest what was not checked.
+	for (const i of scan.skipped) bad.set(Number(i), "unscanned");
+	const hooks = fresh
+		.filter((_, i) => !bad.has(i))
 		.map((h) => ({
 			...h,
 			harnesses: others,
@@ -125,6 +141,10 @@ async function planHooks(policy: Policy, home: string, host: string): Promise<Ho
 				machine: host,
 			},
 		}));
+	const refused = [...bad]
+		.sort(([a], [b]) => a - b)
+		.map(([i, rule]) => `${fresh[i]?.event ?? "hook"} hook #${i + 1}: ${rule}`);
+	return { hooks, refused };
 }
 
 export async function planStructuredIngest(
@@ -136,7 +156,7 @@ export async function planStructuredIngest(
 	return {
 		...planAllow(policy, perms.allow),
 		...(await planMcp(policy, home, host)),
-		hooks: await planHooks(policy, home, host),
+		...(await planHooks(policy, home, host)),
 	};
 }
 
@@ -148,6 +168,7 @@ export function structuredReport(p: StructuredPlan): StructuredReport | null {
 		...p.rejected.map((e) => `Ingest rejected allow entry (overlaps the deny floor): ${e}`),
 		...p.held.map((h) => `MCP ingest held: ${h}`),
 		...p.secrets.map((n) => `  inline secret (not read): ${n}`),
+		...p.refused.map((r) => `Ingest refused hook (command holds a secret; value not shown) ${r}`),
 		...p.hooks.map(
 			(h) =>
 				`Ingested hook ${h.id} (${h.event}) is PENDING (renders nowhere); review, then run \`ai-sync policy accept-hook ${h.id}\`: ${h.command}`,
