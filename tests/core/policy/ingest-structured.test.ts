@@ -112,6 +112,13 @@ describe("structured ingest: secret scan of allow entries and MCP args", () => {
 		]);
 	});
 
+	it("never echoes a secret in a floor-overlapping allow entry", async () => {
+		await writeSettings({ permissions: { allow: [`Bash(rm -rf / ${token})`] } });
+		const lines = linesOf(await apply());
+		expect(lines).not.toContain(token);
+		expect(lines).toContain("allow entry #1");
+	});
+
 	it("refuses an oversized (scanner-skipped) allow entry", async () => {
 		await writeSettings({
 			permissions: { allow: [`Bash(${"x".repeat(1_100_000)}:*)`, "Bash(git status:*)"] },

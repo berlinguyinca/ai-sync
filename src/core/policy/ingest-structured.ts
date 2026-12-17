@@ -73,18 +73,19 @@ async function planAllow(
 ): Promise<Pick<StructuredPlan, "allow" | "rejected" | "refusedAllow">> {
 	const known = new Set(policy.permissions.allow.map((e) => e.trim()));
 	const floor = floorFor(policy);
-	const fresh: string[] = [];
-	const rejected: string[] = [];
+	const cands: string[] = [];
 	for (const raw of entries) {
 		const entry = raw.trim();
 		if (entry === "" || known.has(entry)) continue;
 		known.add(entry);
-		(overlapsFloor(entry, floor) ? rejected : fresh).push(entry);
+		cands.push(entry);
 	}
-	const bad = await scanRefusals(fresh);
+	// Scan every candidate (floor-overlapping ones too) so a rejected entry never echoes a secret.
+	const bad = await scanRefusals(cands);
+	const ok = cands.filter((_, i) => !bad.has(i));
 	return {
-		allow: fresh.filter((_, i) => !bad.has(i)),
-		rejected,
+		allow: ok.filter((e) => !overlapsFloor(e, floor)),
+		rejected: ok.filter((e) => overlapsFloor(e, floor)),
 		refusedAllow: [...bad].map(([i, rule]) => `allow entry #${i + 1}: ${rule}`),
 	};
 }
