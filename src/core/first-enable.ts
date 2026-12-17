@@ -26,6 +26,8 @@ export interface FirstEnableContext {
 	syncRepoDir: string;
 	/** Overrides the state file location (defaults to the machine-local state dir). */
 	stateFile?: string;
+	/** Claude directory the first-enable pull writes into (defaults to `getClaudeDir()`). */
+	claudeDir?: string;
 }
 
 function stateFilePath(ctx: FirstEnableContext): string {
@@ -49,9 +51,16 @@ async function recordFirstEnabled(id: string, ctx: FirstEnableContext): Promise<
 	if (enabled.includes(id)) return;
 	const file = stateFilePath(ctx);
 	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, `${JSON.stringify({ enabled: [...enabled, id] }, null, 2)}\n`, {
-		mode: 0o600,
-	});
+	const tmp = `${file}.tmp-${process.pid}`;
+	try {
+		await fs.writeFile(tmp, `${JSON.stringify({ enabled: [...enabled, id] }, null, 2)}\n`, {
+			mode: 0o600,
+		});
+		await fs.rename(tmp, file);
+	} catch (err) {
+		await fs.rm(tmp, { force: true });
+		throw err;
+	}
 }
 
 /** Scans the env's mirrored local files; the config dir may not exist yet. */
@@ -129,7 +138,7 @@ export async function firstEnable(
 	// syncPush prunes repo files that are missing locally. Pull it now, then record the env.
 	if (await repoHoldsContent(env, ctx)) {
 		const pull = await syncPull({
-			claudeDir: getClaudeDir(),
+			claudeDir: ctx.claudeDir ?? getClaudeDir(),
 			syncRepoDir: ctx.syncRepoDir,
 			environments: [env],
 			filterEnv: env.id,
@@ -183,6 +192,7 @@ export async function gateFirstEnables(
 	environments: Environment[],
 	syncRepoDir: string,
 	filterEnv?: string,
+	claudeDir?: string,
 ): Promise<FirstEnableGate> {
 	const gate: FirstEnableGate = { pullable: [], errors: {}, findings: [], notes: [] };
 	for (const env of environments) {
@@ -191,7 +201,7 @@ export async function gateFirstEnables(
 			continue;
 		}
 		try {
-			const outcome = await firstEnable(env, { syncRepoDir });
+			const outcome = await firstEnable(env, { syncRepoDir, claudeDir });
 			if (outcome.kind === "blocked") {
 				const list = outcome.findings.map((f) => `${f.path}:${f.line} ${f.ruleId}`).join(", ");
 				gate.errors[`first-enable:${env.id}`] =

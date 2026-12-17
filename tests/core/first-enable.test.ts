@@ -164,6 +164,51 @@ describe("first enable with existing remote content for the env", () => {
 	});
 });
 
+describe("first enable with a custom claudeDir", () => {
+	const claude = () =>
+		getEnvironmentById("claude") as NonNullable<ReturnType<typeof getEnvironmentById>>;
+
+	async function publishClaude(): Promise<void> {
+		await fs.mkdir(path.join(fx.repoDir, "claude"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "claude", "CLAUDE.md"), "remote claude\n");
+		await exec("git", ["add", "claude/CLAUDE.md"], { cwd: fx.repoDir });
+		await exec("git", ["commit", "-m", "claude"], { cwd: fx.repoDir });
+		await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
+	}
+
+	// v2 pulls write to each environment's own config dir; claudeDir only reaches syncPull's
+	// legacy (v1) path, so the observable contract is that it is accepted and the pull completes.
+	it("accepts a custom claudeDir and pulls existing claude content", async () => {
+		await publishClaude();
+		const custom = path.join(fx.home, "custom-claude");
+		await fs.mkdir(custom, { recursive: true });
+		const result = await firstEnable(claude(), { syncRepoDir: fx.repoDir, claudeDir: custom });
+		expect(result.kind).toBe("pulled-first");
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("claude");
+	});
+
+	it("handlePull with --claude-dir completes the first-enable gate", async () => {
+		await publishClaude();
+		const custom = path.join(fx.home, "custom-claude");
+		await fs.mkdir(custom, { recursive: true });
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, claudeDir: custom });
+		process.exitCode = undefined;
+		expect(result.errors?.["first-enable:claude"]).toBeUndefined();
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("claude");
+	});
+});
+
+describe("first-enable.json writes", () => {
+	it("replaces the state file by rename: mode 600, no temp file left", async () => {
+		const stateFile = path.join(fx.home, "state", "first-enable.json");
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+		await firstEnable(codex(), { syncRepoDir: fx.repoDir, stateFile });
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir, stateFile })).toEqual(["codex"]);
+		expect((await fs.stat(stateFile)).mode & 0o777).toBe(0o600);
+		expect(await fs.readdir(path.dirname(stateFile))).toEqual(["first-enable.json"]);
+	});
+});
+
 describe("handlePull first-enable ordering", () => {
 	it("leaves a blocked env untouched and reports findings without values", async () => {
 		const cfg = path.join(fx.home, ".codex", "config.toml");

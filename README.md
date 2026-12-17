@@ -209,6 +209,12 @@ Fetches remote changes and applies them to local config directories. Always
 creates a timestamped backup first. On 3-way merge conflicts, ai-sync uses the
 [AI-assisted merge](#ai-assisted-merge) flow.
 
+Note: `ai-sync pull` can also push. The first time a newly installed harness
+(Codex, OpenCode, Pi) is enabled on a machine, its local files are secret-scanned
+and pushed to the sync repo before any pull touches them (unless the repo already
+holds that harness's content, which is pulled instead). A secret finding blocks
+that harness and nothing is pushed.
+
 ```bash
 ai-sync pull
 ai-sync pull -v               # show detailed file changes

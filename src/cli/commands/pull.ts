@@ -74,7 +74,7 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 			async () => {
 				const first = options.dryRun
 					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
-					: await gateFirstEnables(enabled, syncRepoDir, options.env);
+					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
 				const blocked = Object.keys(first.errors).length > 0;
 				for (const note of first.notes) console.log(pc.yellow(note));
 				if (blocked) process.exitCode = 1;
