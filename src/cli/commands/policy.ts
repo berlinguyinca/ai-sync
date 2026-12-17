@@ -43,6 +43,7 @@ import { importMcp } from "../../core/policy/mcp.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
 import { shouldReport } from "../../core/policy/reported-state.js";
 import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
+import { appendItems, setHookStatus } from "../../core/policy/yaml-edit.js";
 import {
 	type MigrateResult,
 	migrateInlineSecrets,
@@ -392,24 +393,26 @@ async function persistStructured(
 	plan: StructuredPlan,
 	backupRoot: string,
 ): Promise<void> {
-	const { allow, denyFloor } = policy.permissions;
-	const docs: [string, unknown, boolean][] = [
-		[
-			"permissions.yaml",
-			{ posture: "no-prompts", allow: [...allow, ...plan.allow], denyFloor },
-			plan.allow.length > 0,
-		],
-		["mcp.yaml", { servers: [...policy.mcp, ...plan.mcp] }, plan.mcp.length > 0],
-		["hooks.yaml", { hooks: [...policy.hooks, ...plan.hooks] }, plan.hooks.length > 0],
+	const docs: { name: string; key: string; items: unknown[]; seed?: Record<string, unknown> }[] = [
+		{
+			name: "permissions.yaml",
+			key: "allow",
+			items: plan.allow,
+			seed: { posture: "no-prompts", denyFloor: policy.permissions.denyFloor },
+		},
+		{ name: "mcp.yaml", key: "servers", items: plan.mcp },
+		{ name: "hooks.yaml", key: "hooks", items: plan.hooks },
 	];
-	for (const [name, doc, changed] of docs) {
-		if (!changed) continue;
+	for (const { name, key, items, seed } of docs) {
+		if (items.length === 0) continue;
 		const file = path.join(repoDir, "policy", name);
-		if ((await readTextOrNull(file)) !== null) {
+		const text = await readTextOrNull(file);
+		if (text !== null) {
 			await fs.mkdir(path.join(backupRoot, "policy"), { recursive: true });
 			await fs.copyFile(file, path.join(backupRoot, "policy", name));
 		}
-		await writeInsidePolicy(repoDir, file, stringifyYaml(doc));
+		// Edit in place so the operator's comments and layout survive; only new items are added.
+		await writeInsidePolicy(repoDir, file, appendItems(text, key, items, seed));
 	}
 }
 
@@ -429,12 +432,14 @@ export async function handlePolicyAcceptHook(opts: AcceptHookOptions): Promise<b
 			if (loaded.kind === "absent") return false;
 			const hook = loaded.policy.hooks.find((h) => h.id === opts.id && h.status === "pending");
 			if (!hook) return false;
-			const hooks = loaded.policy.hooks.map((h) => (h === hook ? { ...h, status: "active" } : h));
 			const file = path.join(repoDir, "policy", "hooks.yaml");
+			const text = await readTextOrNull(file);
+			const updated = text === null ? null : setHookStatus(text, hook.id, "active");
+			if (updated === null) return false;
 			const backupRoot = path.join(getStateDir(), "backups", "policy", `accept-${Date.now()}`);
 			await fs.mkdir(backupRoot, { recursive: true });
 			await fs.copyFile(file, path.join(backupRoot, "hooks.yaml"));
-			await writeInsidePolicy(repoDir, file, stringifyYaml({ hooks }));
+			await writeInsidePolicy(repoDir, file, updated);
 			return true;
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
