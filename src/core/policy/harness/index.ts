@@ -6,6 +6,7 @@ import { renderCodexPermissions } from "./codex.js";
 import { renderClaudeHooks } from "./hooks-claude.js";
 import { renderCodexHooks } from "./hooks-codex.js";
 import { renderOpenCodeHooks } from "./hooks-opencode.js";
+import { renderPiHooks } from "./hooks-pi.js";
 import { renderClaudeMcp, renderOpenCodeMcp } from "./mcp-json.js";
 import { renderCodexMcp, renderPiMcp } from "./mcp-toml.js";
 import { renderOpenCodePermissions } from "./opencode.js";
@@ -17,8 +18,8 @@ export type Renderer = (p: Policy, ctx: RenderCtx) => HarnessRender;
 export const HARNESS_RENDERERS: Record<HarnessId, Renderer[]> = {
 	claude: [renderClaudePermissions, renderClaudeMcp, renderClaudeHooks],
 	codex: [renderCodexPermissions, renderCodexMcp, renderCodexHooks],
+	pi: [(p) => renderPiDenyFloor(p), renderPiMcp, renderPiHooks],
 	opencode: [renderOpenCodePermissions, renderOpenCodeMcp, renderOpenCodeHooks],
-	pi: [(p) => renderPiDenyFloor(p), renderPiMcp],
 };
 
 /** Runs every renderer of `harness` and concatenates their files and unsupported items. */
