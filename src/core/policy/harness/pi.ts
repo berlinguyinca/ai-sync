@@ -82,10 +82,11 @@ const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.re
 else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); if (c !== " " && c !== "\t") skip = false; out.push(c); } else { word += c; inWord = true; } }
 endWord(); return out.join(""); }
 const base = (t) => t.replace(/\/+$/, "").split("/").pop() || t;
-function checkParam(src, i, inDq) { if (src[i - 1] === "$") return; let end = i + 2; while (end < src.length && (inDq ? src[end] !== '"' : !/[\s;&|()<>]/.test(src[end]))) end++;
+let paramChecks = 0; const MAX_PARAM_CHECKS = 128;
+function checkParam(src, i, inDq) { if (src[i - 1] === "$") return; if (++paramChecks > MAX_PARAM_CHECKS) throw new Error("too many parameter expansions"); let end = i + 2; while (end < src.length && (inDq ? src[end] !== '"' : !/[\s;&|()<>]/.test(src[end]))) end++;
 if (src[i + 2] === "}") throw new Error("Bad substitution"); let depth = 1; let v = i + 2;
 while (depth > 0 && v < end) { if (src[v] === "{" && src[v - 1] === "$") depth++; else if (src[v] === "}") depth--; v++; } if (depth !== 0) throw new Error("Bad substitution"); }
-function toEntries(command) { let open = false; const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, () => { open = !open; return open ? " ( " : " ) "; }); const segs = []; let cur = []; let tok = ""; let pending = "";
+function toEntries(command) { paramChecks = 0; let open = false; const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, () => { open = !open; return open ? " ( " : " ) "; }); const segs = []; let cur = []; let tok = ""; let pending = "";
 let has = false; const endTok = () => { if (has) cur.push(tok); tok = ""; has = false; };
 const endSeg = () => { endTok(); if (cur.length > 0) { segs.push({ seg: cur, op: pending }); pending = ""; } cur = []; }; for (let i = 0; i < src.length; i++) { const c = src[i];
 if (c === "'") { has = true; const j = src.indexOf("'", i + 1); const end = j < 0 ? src.length : j; tok += src.slice(i + 1, end); i = end;

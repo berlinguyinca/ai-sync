@@ -225,6 +225,21 @@ echo $(rm -rf ~)
 			expect(ours?.block ?? false).toBe(real !== null);
 		});
 
+		it("stays fast on runs of parameter expansions and refuses them (#519)", async () => {
+			const handler = await loadHandler(await writeExtension());
+			const open = ["$", "{a:-"].join("");
+			const adjacent = `${["$", "{a:-b}"].join("").repeat(20_000)}`;
+			for (const command of [
+				`echo ${open.repeat(20_000)}${"}".repeat(20_000)}`,
+				`echo ${adjacent}`,
+			]) {
+				const start = performance.now();
+				const result = await handler({ toolName: "bash", input: { command } });
+				expect(result?.block).toBe(true);
+				expect(performance.now() - start).toBeLessThan(2_000);
+			}
+		});
+
 		it("resolves a refspec-less force push from the cwd branch", async () => {
 			const repo = path.join(fx.home, "repo");
 			await fs.mkdir(repo);
