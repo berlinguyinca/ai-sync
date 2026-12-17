@@ -33,7 +33,7 @@ describe("setHookStatus", () => {
 	it("returns null for an unknown id, a missing hooks key, or a non-sequence", () => {
 		expect(setHookStatus(HOOKS, "zzz", "active")).toBeNull();
 		expect(setHookStatus("# nothing\n", "a", "active")).toBeNull();
-		expect(setHookStatus("hooks: nope\n", "a", "active")).toBeNull();
+		expect(() => setHookStatus("hooks: nope\n", "a", "active")).toThrow(YamlEditError);
 	});
 
 	it("throws YamlEditError on unparseable text", () => {
@@ -72,5 +72,40 @@ describe("appendItems", () => {
 	it("returns the text unchanged for no items, and throws on unparseable text", () => {
 		expect(appendItems(HOOKS, "hooks", [])).toBe(HOOKS);
 		expect(() => appendItems("a: [unclosed\n", "a", [1])).toThrow(YamlEditError);
+	});
+});
+
+describe("edge cases from review", () => {
+	it("accept-hook targets the pending hook when an active hook shares the id", () => {
+		const text = "hooks:\n  - id: a\n    status: active\n  - id: a\n    status: pending\n";
+		const out = setHookStatus(text, "a", "active");
+		expect(
+			(parse(out ?? "") as { hooks: { status: string }[] }).hooks.map((h) => h.status),
+		).toEqual(["active", "active"]);
+		expect(setHookStatus("hooks:\n  - id: a\n    status: active\n", "a", "active")).toBeNull();
+	});
+
+	it("refuses to overwrite an aliased key instead of dropping its content", () => {
+		const text = "x: &h\n  - id: a\nhooks: *h\n";
+		expect(() => appendItems(text, "hooks", [{ id: "n" }])).toThrow(YamlEditError);
+		expect(() => setHookStatus(text, "a", "active")).toThrow(YamlEditError);
+	});
+
+	it("keeps comments on an empty key", () => {
+		const out = appendItems("# top\nhooks: # why\n", "hooks", [{ id: "c" }]);
+		expect(out).toContain("# top");
+		expect(out).toContain("# why");
+		expect(parse(out)).toEqual({ hooks: [{ id: "c" }] });
+	});
+
+	it("keeps CRLF line endings", () => {
+		const out = appendItems("# c\r\nhooks:\r\n  - id: a\r\n", "hooks", [{ id: "b" }]);
+		expect(out.replaceAll("\r\n", "")).not.toContain("\n");
+		expect(out).toContain("# c");
+	});
+
+	it("appends block-style items to an empty flow sequence", () => {
+		const out = appendItems("hooks: []\n", "hooks", [{ id: "c" }]);
+		expect(out).toBe("hooks:\n  - id: c\n");
 	});
 });
