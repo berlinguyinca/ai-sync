@@ -327,3 +327,23 @@ describe("hooksFor", () => {
 		expect(hooksFor(p, machine({ hooks: { a: false, b: true } })).map((h) => h.id)).toEqual(["b"]);
 	});
 });
+
+describe("hook id slugs for quoted commands", () => {
+	it("never carries a NAME=value assignment hidden after an opening quote", async () => {
+		await writeSettings({
+			hooks: {
+				PostToolUse: [
+					{
+						hooks: [
+							cmd("sh -c 'API_MODE=fast /opt/x/run.sh'"),
+							cmd(`bash -c "DEBUG=1 /opt/x/other.sh"`),
+						],
+					},
+				],
+			},
+		});
+		const ids = (await importHooks(fx.home)).hooks.map((h) => h.id.replace(/-[0-9a-f]{8}$/, ""));
+		expect(ids.sort()).toEqual(["other.sh", "run.sh"]);
+		for (const id of ids) expect(id).not.toMatch(/api|mode|debug/i);
+	});
+});

@@ -32,6 +32,10 @@ export interface StructuredPlan {
 	held: string[];
 	/** Hooks refused by the secret scan, as `<event> hook #<n>: <ruleId>`; never the command, a value or a command-derived id. */
 	refused: string[];
+	/** Allow entries refused by the secret scan, as `allow entry #<n>: <ruleId>`; never the entry text. */
+	refusedAllow: string[];
+	/** MCP server ids whose `args` hold a secret or were not scanned; never the args. */
+	refusedMcp: string[];
 }
 
 export interface StructuredReport {
@@ -63,24 +67,47 @@ const ingestSource = (source: string, host: string): string =>
 const alive = (item: HookDef | McpServer, policy: Policy): boolean =>
 	!isTombstoned({ id: item.id, contentHash: itemHash(item), via: "marker" }, policy.tombstones);
 
-function planAllow(policy: Policy, entries: string[]): Pick<StructuredPlan, "allow" | "rejected"> {
+async function planAllow(
+	policy: Policy,
+	entries: string[],
+): Promise<Pick<StructuredPlan, "allow" | "rejected" | "refusedAllow">> {
 	const known = new Set(policy.permissions.allow.map((e) => e.trim()));
 	const floor = floorFor(policy);
-	const out: Pick<StructuredPlan, "allow" | "rejected"> = { allow: [], rejected: [] };
+	const cands: string[] = [];
 	for (const raw of entries) {
 		const entry = raw.trim();
 		if (entry === "" || known.has(entry)) continue;
 		known.add(entry);
-		(overlapsFloor(entry, floor) ? out.rejected : out.allow).push(entry);
+		cands.push(entry);
 	}
-	return out;
+	// Scan every candidate (floor-overlapping ones too) so a rejected entry never echoes a secret.
+	const bad = await scanRefusals(cands);
+	const ok = cands.filter((_, i) => !bad.has(i));
+	return {
+		allow: ok.filter((e) => !overlapsFloor(e, floor)),
+		rejected: ok.filter((e) => overlapsFloor(e, floor)),
+		refusedAllow: [...bad].map(([i, rule]) => `allow entry #${i + 1}: ${rule}`),
+	};
+}
+
+/**
+ * Scans each text as its own file keyed by position. Returns position -> ruleId for findings;
+ * scanner-skipped (oversized) texts are refused as `unscanned`: never ingest what was not checked.
+ */
+async function scanRefusals(texts: string[]): Promise<Map<number, string>> {
+	const bad = new Map<number, string>();
+	if (texts.length === 0) return bad;
+	const scan = await scanForSecrets(texts.map((content, i) => ({ path: String(i), content })));
+	for (const f of scan.findings) bad.set(Number(f.path), f.ruleId);
+	for (const i of scan.skipped) bad.set(Number(i), "unscanned");
+	return new Map([...bad].sort(([a], [b]) => a - b));
 }
 
 export async function planMcp(
 	policy: Policy,
 	home: string,
 	host: string,
-): Promise<Pick<StructuredPlan, "mcp" | "secrets" | "held">> {
+): Promise<Pick<StructuredPlan, "mcp" | "secrets" | "held" | "refusedMcp">> {
 	const imported = await importMcp(home);
 	const secrets = [
 		...new Set(imported.inlineSecrets.map((s) => toSecretName(s.server, s.key))),
@@ -96,10 +123,13 @@ export async function planMcp(
 			? [`${imported.unmapped.length} MCP entr(ies) not mappable`]
 			: []),
 	];
-	if (held.length > 0) return { mcp: [], secrets, held };
+	if (held.length > 0) return { mcp: [], secrets, held, refusedMcp: [] };
 	const known = new Set(policy.mcp.map((s) => s.id));
-	const mcp = imported.servers
-		.filter((s) => !known.has(s.id) && alive(s, policy))
+	const fresh = imported.servers.filter((s) => !known.has(s.id) && alive(s, policy));
+	// Keyed by position; the id is not derived from args, so a refused server is listed by id only.
+	const bad = await scanRefusals(fresh.map((s) => (s.args ?? []).join("\n")));
+	const mcp = fresh
+		.filter((_, i) => !bad.has(i))
 		.map((s) => ({
 			...s,
 			provenance: {
@@ -108,7 +138,7 @@ export async function planMcp(
 				machine: host,
 			},
 		}));
-	return { mcp, secrets, held };
+	return { mcp, secrets, held, refusedMcp: [...bad.keys()].map((i) => fresh[i]?.id ?? "") };
 }
 
 async function planHooks(
@@ -121,14 +151,8 @@ async function planHooks(
 	// runs the original, so the ingested copy targets the others (no double run in Claude).
 	const others = ALL.filter((h) => h !== "claude");
 	const fresh = (await importHooks(home)).hooks.filter((h) => !known.has(h.id) && alive(h, policy));
-	const scan = await scanForSecrets(
-		fresh.map((h, i) => ({ path: String(i), content: `${h.command}\n${h.matcher ?? ""}` })),
-	);
 	// Keyed by position: ids derive from the command, so a refused hook is never named by id.
-	const bad = new Map<number, string>();
-	for (const f of scan.findings) bad.set(Number(f.path), f.ruleId);
-	// Scanner-skipped (oversized) commands are refused too: never ingest what was not checked.
-	for (const i of scan.skipped) bad.set(Number(i), "unscanned");
+	const bad = await scanRefusals(fresh.map((h) => `${h.command}\n${h.matcher ?? ""}`));
 	const hooks = fresh
 		.filter((_, i) => !bad.has(i))
 		.map((h) => ({
@@ -141,9 +165,9 @@ async function planHooks(
 				machine: host,
 			},
 		}));
-	const refused = [...bad]
-		.sort(([a], [b]) => a - b)
-		.map(([i, rule]) => `${fresh[i]?.event ?? "hook"} hook #${i + 1}: ${rule}`);
+	const refused = [...bad].map(
+		([i, rule]) => `${fresh[i]?.event ?? "hook"} hook #${i + 1}: ${rule}`,
+	);
 	return { hooks, refused };
 }
 
@@ -154,11 +178,15 @@ export async function planStructuredIngest(
 ): Promise<StructuredPlan> {
 	const perms = await importPermissions(home);
 	return {
-		...planAllow(policy, perms.allow),
+		...(await planAllow(policy, perms.allow)),
 		...(await planMcp(policy, home, host)),
 		...(await planHooks(policy, home, host)),
 	};
 }
+
+/** Refused or held MCP servers exist only locally, so renderers must keep local servers. */
+export const keepsLocalMcp = (m: Pick<StructuredPlan, "held" | "refusedMcp">): boolean =>
+	m.held.length > 0 || m.refusedMcp.length > 0;
 
 export const hasStructured = (p: StructuredPlan): boolean =>
 	p.allow.length + p.mcp.length + p.hooks.length > 0;
@@ -168,6 +196,12 @@ export function structuredReport(p: StructuredPlan): StructuredReport | null {
 		...p.rejected.map((e) => `Ingest rejected allow entry (overlaps the deny floor): ${e}`),
 		...p.held.map((h) => `MCP ingest held: ${h}`),
 		...p.secrets.map((n) => `  inline secret (not read): ${n}`),
+		...p.refusedAllow.map(
+			(r) => `Ingest refused allow entry (entry holds a secret; value not shown) ${r}`,
+		),
+		...p.refusedMcp.map(
+			(id) => `Ingest refused MCP server ${id} (args hold a secret; value not shown)`,
+		),
 		...p.refused.map((r) => `Ingest refused hook (command holds a secret; value not shown) ${r}`),
 		...p.hooks.map(
 			(h) =>
