@@ -254,3 +254,146 @@ describe("issue #520: glued safe reference and '=' header lead", () => {
 		expect(cmd(`tool --api-key=${S}`)).not.toContain(S);
 	});
 });
+
+describe("issue #521: residual glued-tail leaks", () => {
+	const T = "TAILtext9";
+
+	it("treats a closer glued to more word text as part of the glued tail", () => {
+		for (const closer of ["]", ")", "}", ",", "),", ")]", "),}"]) {
+			const out = cmd(`curl -H "X-Api-Key: ${S}"${closer}${T} https://x`);
+			expect(out, closer).not.toContain(S);
+			expect(out, closer).not.toContain(T);
+			expect(out, closer).toContain("https://x");
+		}
+		const sq = cmd(`curl -H 'X-Api-Key: ${S}']${T} https://x`);
+		expect(sq).not.toContain(S);
+		expect(sq).not.toContain(T);
+	});
+
+	it("keeps later arguments after a real closing mark", () => {
+		for (const tail of ["", "]", ")", "}", ",", "));", ";", "&&", "|"]) {
+			const out = cmd(`curl -H "X-Api-Key: ${S}"${tail} next-arg https://x`);
+			expect(out, tail).not.toContain(S);
+			expect(out, tail).toContain("next-arg https://x");
+		}
+		const sep = cmd(`curl -H "X-Api-Key: ${S}");echo kept`);
+		expect(sep).not.toContain(S);
+		expect(sep).toContain("echo kept");
+	});
+
+	it("takes the whole word for a bare Bearer value with an escaped quote", () => {
+		for (const q of [`\\"`, `\\'`, `\\"\\"`, `\\'\\"`]) {
+			const out = cmd(`echo Bearer abc${q}${S} next`);
+			expect(out, q).not.toContain(S);
+			expect(out, q).toContain(" next");
+		}
+	});
+
+	it("still closes a bare Bearer value at an escaped closing quote", () => {
+		const out = cmd(`x {\\"msg\\":\\"Bearer ${S}\\",\\"keep\\":1}`);
+		expect(out).not.toContain(S);
+		expect(out).toContain(`\\"keep\\":1`);
+	});
+
+	it("redacts a JSON string value to its real closing quote", () => {
+		for (const wrap of ["'", ""]) {
+			const out = cmd(`tool ${wrap}{"Authorization":"Bearer x\\"${S}","other":"keep"}${wrap}`);
+			expect(out, wrap).not.toContain(S);
+		}
+		const out = cmd(`tool '{"Authorization":"Bearer x\\"${S}"}'`);
+		expect(out).not.toContain(S);
+		expect(out).toContain(`"}'`);
+		const two = cmd(`tool '{"token":"a\\"${S}","other":"keep"}'`);
+		expect(two).not.toContain(S);
+		expect(two).toContain(`"other":"keep"`);
+		const bs = cmd(`tool '{"token":"a\\\\b${S}"}'`);
+		expect(bs).not.toContain(S);
+	});
+
+	it("redacts an unterminated JSON string value", () => {
+		expect(cmd(`tool '{"token":"${S}`)).not.toContain(S);
+	});
+
+	it("skips ANSI-C words with escaped quotes inside a glued tail", () => {
+		const out = cmd(`curl -H 'X-Api-Key: a'$'t\\' ${S}' https://x`);
+		expect(out).not.toContain(S);
+		expect(out).toContain("https://x");
+		const dq = cmd(`curl -H "X-Api-Key: a"$'t\\' ${S}\\\\' https://x`);
+		expect(dq).not.toContain(S);
+		expect(dq).toContain("https://x");
+		const open = cmd(`curl -H 'X-Api-Key: a'$'t\\' ${S}`);
+		expect(open).not.toContain(S);
+	});
+
+	it("never leaks after the kept glued safe-reference idiom", () => {
+		const idiom = `curl -H 'Authorization: Bearer '"$TOKEN"`;
+		expect(cmd(`${idiom} "X-Api-Key: ${S}"`)).not.toContain(S);
+		expect(cmd(`${idiom} -H "X-Api-Key: ${S}"`)).not.toContain(S);
+		expect(cmd(`${idiom} 'Authorization: ${S}'`)).not.toContain(S);
+		expect(cmd(`${idiom} "--token" "${S}"`)).not.toContain(S);
+		expect(cmd(`${idiom} --token "${S}"`)).not.toContain(S);
+		expect(cmd(`${idiom} -H "Cookie: a=${S}"`)).not.toContain(S);
+		expect(cmd(`${idiom} https://x`)).toBe(`${idiom} https://x`);
+	});
+
+	it("finds a sensitive header after another header inside one header word", () => {
+		const cases = [
+			`curl --header=Accept:x,Authorization:${S}`,
+			`curl --header=Accept:x,Authorization:Bearer ${S}`,
+			`curl --headers=Accept:x,X-Api-Key:${S}`,
+			`curl --header=Accept:x;Authorization:${S}`,
+			`curl --header=Accept:x,Accept-Language:y,Cookie:${S}`,
+			`curl --header="Accept:x,Authorization:${S}"`,
+			`curl -H "Accept:x,Authorization:${S}"`,
+			`curl -H 'Accept:x,Authorization:${S}'`,
+			`curl -H "Accept: x,Authorization: ${S}"`,
+			`curl 'Accept:x,Authorization:${S}'`,
+			`Accept:x,Authorization:${S}`,
+			`curl HTTP_HEADERS=Accept:x,Authorization:${S}`,
+			`curl -H=Accept:x,Authorization:${S}`,
+		];
+		for (const c of cases) {
+			expect(cmd(c), c).not.toContain(S);
+		}
+	});
+
+	it("keeps comma-joined values that are not header words", () => {
+		for (const c of [
+			"tool --scope=auth:read,write",
+			"tool --sort=key:asc,name:desc",
+			"tool --set=a:b,c:d --other=x",
+		]) {
+			expect(cmd(c)).toBe(c);
+		}
+	});
+});
+
+describe("issue #521: reviewer findings", () => {
+	it("redacts a bare quoted word right after the kept glued idiom", () => {
+		const idiom = `curl -H 'Authorization: Bearer '"$TOKEN"`;
+		for (const w of [`"${S}"`, `'${S}'`]) {
+			const out = cmd(`${idiom} ${w} https://x`);
+			expect(out, w).not.toContain(S);
+			expect(out, w).toContain("https://x");
+			expect(out, w).toContain(idiom);
+		}
+		expect(cmd(`${idiom} "https://x/y"`)).toBe(`${idiom} "https://x/y"`);
+	});
+
+	it("redacts header words after an escaped-quote flag spelling", () => {
+		for (const c of [
+			`\\"--header\\"=Cookie: ${S}`,
+			`\\"-H\\"=Authorization: ${S}`,
+			`\\\\\\"-H\\\\\\"=Authorization:${S}`,
+			`\\"--header\\"=Accept:x,X-Auth-Token:${S}`,
+		]) {
+			expect(cmd(c), c).not.toContain(S);
+		}
+	});
+
+	it("redacts the value after a sensitive flag followed by a header name", () => {
+		for (const c of [`--cookie Cookie: ${S}`, `--cookie Authorization: ${S}`]) {
+			expect(cmd(c), c).not.toContain(S);
+		}
+	});
+});
