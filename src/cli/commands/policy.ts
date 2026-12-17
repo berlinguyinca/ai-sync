@@ -40,6 +40,7 @@ import {
 } from "../../core/policy/ingest-structured.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
 import { importMcp } from "../../core/policy/mcp.js";
+import { shouldReport } from "../../core/policy/reported-state.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
 import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
 import {
@@ -678,7 +679,13 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				}
 				const n = outcome.changed.length;
 				const ing = outcome.ingested;
-				for (const line of outcome.structured?.lines ?? []) io.out(pc.yellow(line));
+				const reported = outcome.structured;
+				const repeatable = new Set(reported?.repeatable ?? []);
+				const stateFile = path.join(getStateDir(), "policy-reported.json");
+				const printRepeatable = await shouldReport(stateFile, reported?.repeatable ?? []);
+				for (const line of reported?.lines ?? []) {
+					if (printRepeatable || !repeatable.has(line)) io.out(pc.yellow(line));
+				}
 				if (ing) {
 					const counts = `${ing.added.length} added, ${ing.updated.length} updated, ${ing.tombstoned.length} tombstoned`;
 					io.out(pc.cyan(`Ingested: ${counts} (policy/ not committed).`));
