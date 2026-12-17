@@ -277,4 +277,51 @@ describe("daemon tick", () => {
 		expect(result.kind).toBe("blocked");
 		expect(await remoteHead()).toBe(before);
 	});
+
+	describe("per-environment first-enable hold", () => {
+		const remoteFiles = () => git(fx.remoteDir, "ls-tree", "-r", "--name-only", "main");
+		const pushedClaudeFile = async (marker: string): Promise<boolean> => {
+			const files = (await remoteFiles()).split("\n");
+			return files.some((f) => f.includes(marker));
+		};
+
+		it("holds only the secret env: the clean env still syncs, result is blocked, next tick blocks again", async () => {
+			await fs.writeFile(path.join(a.home, ".codex", "config.toml"), `token = "${ghToken}"\n`);
+			await fs.writeFile(path.join(a.home, ".claude", "CLAUDE.md"), "healthy-env-marker\n");
+			const before = await remoteHead();
+			const result = await tickOn(a);
+			expect(result.kind).toBe("blocked");
+			expect(JSON.stringify(result)).not.toContain(ghToken);
+			// healthy claude env synced in the same tick
+			expect(await remoteHead()).not.toBe(before);
+			expect(await git(fx.remoteDir, "show", "main:CLAUDE.md").catch(() => "")).toContain(
+				"healthy-env-marker",
+			);
+			// nothing of the held env was pushed
+			const files = await remoteFiles();
+			expect(files).not.toMatch(/codex\/config\.toml/);
+			expect(await git(fx.remoteDir, "grep", "-c", ghToken, "main").catch(() => "none")).toBe(
+				"none",
+			);
+			expect(tickExitCode(result)).toBe(1);
+			// re-gated, reported again
+			expect((await tickOn(a)).kind).toBe("blocked");
+			expect(await pushedClaudeFile("codex/config.toml")).toBe(false);
+		});
+
+		it("a non-secret first-enable failure holds only that env and returns error", async () => {
+			await fs.writeFile(path.join(a.home, ".claude", "CLAUDE.md"), "healthy-env-marker\n");
+			// an unreadable mirrored file makes the codex first-enable scan throw (not a secret finding)
+			const cfg = path.join(a.home, ".codex", "config.toml");
+			await fs.writeFile(cfg, "model = 'x'\n");
+			await fs.chmod(cfg, 0o000);
+			const result = await tickOn(a).finally(() => fs.chmod(cfg, 0o600));
+			expect(result.kind).toBe("error");
+			if (result.kind === "error") expect(result.message).toContain("first-enable:");
+			expect(await git(fx.remoteDir, "show", "main:CLAUDE.md").catch(() => "")).toContain(
+				"healthy-env-marker",
+			);
+			expect(tickExitCode(result)).toBe(1);
+		});
+	});
 });
