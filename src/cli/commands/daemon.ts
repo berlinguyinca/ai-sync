@@ -2,23 +2,27 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { rotateLogs } from "../../core/daemon/launchd.js";
 import {
 	type BackendEnv,
 	consoleIo,
 	daemonBackend,
+	daemonHealthy,
 	daemonSummary,
 	formatDaemonSummary,
 	type Io,
 } from "../../core/daemon/summary.js";
 import { type TickResult, tick } from "../../core/daemon/tick.js";
 import { performUpdate } from "../../core/updater.js";
-import { getSyncRepoDir } from "../../platform/paths.js";
+import { getStateDir, getSyncRepoDir } from "../../platform/paths.js";
 
 export interface DaemonTickOptions {
 	repoPath?: string;
 	claudeDir?: string;
 	update?: boolean;
 	lockTimeoutMs?: number;
+	/** Log directory to rotate before the tick (default: state dir `logs`). */
+	logDir?: string;
 }
 
 /** Exit code per result: a busy tick is a normal skip (0); failures, conflicts and blocks are 1. */
@@ -39,7 +43,7 @@ export function describeTick(result: TickResult): string {
 		case "conflict":
 			return `conflict: ${result.files.join(", ") || "see conflict.json"}${result.recorded ? ` (recorded in ${result.recorded})` : ""}`;
 		case "blocked":
-			return `blocked: ${result.findings.length} secret finding(s); nothing was pushed\n${result.findings
+			return `blocked: ${result.findings.length} secret finding(s); nothing containing them was pushed (environments without findings keep syncing)\n${result.findings
 				.map((f) => `  ${f.path}:${f.line} ${f.ruleId}`)
 				.join("\n")}`;
 		case "error":
@@ -56,6 +60,14 @@ export async function handleDaemonTick(options: DaemonTickOptions): Promise<Tick
 			// An update problem must not stop sync: the updater records its own failure state.
 			console.warn(pc.yellow(`update skipped: ${error instanceof Error ? error.message : error}`));
 		}
+	}
+	try {
+		await rotateLogs(options.logDir ?? path.join(getStateDir(), "logs"));
+	} catch (error) {
+		// Rotation trouble must never stop sync.
+		console.warn(
+			pc.yellow(`log rotation skipped: ${error instanceof Error ? error.message : error}`),
+		);
 	}
 	const result = await tick({
 		repoDir: options.repoPath ?? getSyncRepoDir(),
@@ -127,12 +139,13 @@ export async function handleDaemonUninstall(options: BackendEnv = {}): Promise<v
 }
 
 export async function handleDaemonStatus(
-	options: BackendEnv & { json?: boolean; stateDir?: string } = {},
+	options: BackendEnv & { json?: boolean; stateDir?: string; check?: boolean } = {},
 ) {
 	const io = options.io ?? consoleIo;
 	const summary = await daemonSummary(options);
 	if (options.json) io.log(JSON.stringify(summary, null, 2));
 	else for (const l of formatDaemonSummary(summary)) io.log(l);
+	if (options.check && !daemonHealthy(summary)) process.exitCode = 1;
 	return summary;
 }
 
@@ -163,7 +176,8 @@ export function registerDaemonCommand(program: Command): void {
 		.command("status")
 		.description("Show whether the daemon is installed, the last tick and any recorded conflict")
 		.option("--json", "Machine-readable output", false)
-		.action(async (opts: { json: boolean }) => {
-			await handleDaemonStatus({ json: opts.json });
+		.option("--check", "Exit 1 when the daemon is not installed or the last tick failed", false)
+		.action(async (opts: { json: boolean; check: boolean }) => {
+			await handleDaemonStatus({ json: opts.json, check: opts.check });
 		});
 }

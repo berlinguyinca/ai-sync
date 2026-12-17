@@ -8,6 +8,7 @@ import {
 	consoleIo,
 	daemonSummary,
 	formatDaemonSummary,
+	type Io,
 } from "../../core/daemon/summary.js";
 import { classifyDrift, type DriftReport } from "../../core/drift.js";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
@@ -16,6 +17,7 @@ import { createAdapter } from "../../core/merge/adapters/index.js";
 import { loadMergeConfig } from "../../core/merge/config.js";
 import { buildSummaryPrompt, type SummaryDiffData } from "../../core/merge/prompts.js";
 import { summarizeWithResolver } from "../../core/merge/summarize.js";
+import { loadPolicy } from "../../core/policy/load.js";
 import { verifyTool } from "../../core/provisioner.js";
 import { loadSyncConfig } from "../../core/sync-config.js";
 import type { SyncStatusResult } from "../../core/sync-engine.js";
@@ -314,6 +316,27 @@ export async function printDaemonSection(
 }
 
 /**
+ * Lists ingested hooks still `pending` in the synced policy, so an operator on
+ * a machine that did not ingest them is told to accept them. Advisory and
+ * read-only: no policy, an unreadable policy or no pending hook prints nothing.
+ * The hook command text is never printed.
+ */
+export async function printPendingHooksSection(repoDir: string, io: Io = consoleIo): Promise<void> {
+	try {
+		const loaded = await loadPolicy(repoDir);
+		if (loaded.kind !== "loaded") return;
+		const pending = loaded.policy.hooks.filter((h) => h.status === "pending");
+		if (pending.length === 0) return;
+		io.log(pc.dim("\nPending hooks:"));
+		for (const h of pending) {
+			io.log(pc.yellow(`  ${h.id} (${h.event}): run \`ai-sync policy accept-hook ${h.id}\``));
+		}
+	} catch {
+		// Advisory; never fail status over an unreadable policy.
+	}
+}
+
+/**
  * Registers the "status" subcommand on the CLI program.
  */
 export function registerStatusCommand(program: Command): void {
@@ -417,6 +440,7 @@ export function registerStatusCommand(program: Command): void {
 				}
 
 				await printDaemonSection();
+				await printPendingHooksSection(syncRepoDir);
 
 				// Tool status from manifest
 				const manifestPath = path.join(syncRepoDir, "tools", "manifest.json");
