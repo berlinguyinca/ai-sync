@@ -236,6 +236,14 @@ describe("issue #520: glued safe reference and '=' header lead", () => {
 			`tool --custom-header=X-Token:${S}`,
 			`tool --header="Authorization: Bearer ${S}"`,
 			`tool 'Authorization:${S}'`,
+			`curl "--header"=Authorization:${S}`,
+			`curl '--header'=Authorization:${S}`,
+			`tool headers=Authorization:${S}`,
+			`tool HTTP_HEADERS=Authorization:${S}`,
+			`tool -Hx=Authorization:${S}`,
+			`tool --data=Authorization:${S}`,
+			`tool -d=Authorization:${S}`,
+			`tool -b=Cookie:${S}`,
 		]) {
 			expect(cmd(c), c).not.toContain(S);
 		}

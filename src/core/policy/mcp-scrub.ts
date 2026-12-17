@@ -409,11 +409,15 @@ function gluedTailIsSafeRef(tail: string): boolean {
 	return !/\s/.test(inner) && safeRef(inner);
 }
 
-/** `=` leads a header name only right after a header flag (`--header=`, `-H=`, `--x-headers=`). */
+/**
+ * `=` leads a header name only after a header-carrying word (`--header=`, `-H=`, `HTTP_HEADERS=`,
+ * quoted spellings, and body/cookie flags that carry whole header lines). Fail closed: any word
+ * naming a header, data, cookie or body keeps the redaction; plain `--scope=auth:read` does not.
+ */
 function eqLeadsHeader(text: string, eqAt: number): boolean {
 	const before = text.slice(Math.max(0, eqAt - 80), eqAt);
-	const word = /(?:^|[^A-Za-z0-9_.-])(--?[A-Za-z0-9_.-]+)$/.exec(before)?.[1] ?? "";
-	return HEADER_FLAGS.has(word) || /^--?[A-Za-z0-9_.-]*header[A-Za-z0-9_.-]*$/i.test(word);
+	const word = /(?:^|[^A-Za-z0-9_.-])['"]?([A-Za-z0-9_.-]+)['"]?$/.exec(before)?.[1] ?? "";
+	return HEADER_FLAGS.has(word) || /^-[Hbd]/.test(word) || /(header|data|cookie|body)/i.test(word);
 }
 
 /** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
