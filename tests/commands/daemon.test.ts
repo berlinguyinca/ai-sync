@@ -1,13 +1,14 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	handleDaemonInstall,
 	handleDaemonStatus,
 	handleDaemonUninstall,
 } from "../../src/cli/commands/daemon.js";
 import { printDaemonSection } from "../../src/cli/commands/status.js";
+import type { Io } from "../../src/core/daemon/summary.js";
 import {
 	daemonBackend,
 	daemonSummary,
@@ -21,6 +22,7 @@ let stateDir: string;
 let calls: string[];
 let out: string[];
 let err: string[];
+let io: Io;
 
 const runner: Runner = async (cmd, args) => {
 	calls.push([cmd, ...args].join(" "));
@@ -32,16 +34,15 @@ beforeEach(async () => {
 	tmp = await fs.mkdtemp(path.join(os.tmpdir(), "daemon-cmd-"));
 	stateDir = path.join(tmp, "state");
 	await fs.mkdir(stateDir, { recursive: true });
+	await fs.writeFile(path.join(tmp, "cli.js"), "");
 	calls = [];
 	out = [];
 	err = [];
+	io = { log: (l) => out.push(l), error: (l) => err.push(l) };
 	process.exitCode = undefined;
-	vi.spyOn(console, "log").mockImplementation((...a) => void out.push(a.join(" ")));
-	vi.spyOn(console, "error").mockImplementation((...a) => void err.push(a.join(" ")));
 });
 
 afterEach(async () => {
-	vi.restoreAllMocks();
 	process.exitCode = undefined;
 	await fs.rm(tmp, { recursive: true, force: true });
 });
@@ -65,10 +66,10 @@ const fixture = async (): Promise<void> => {
 
 describe("daemon install/uninstall", () => {
 	it("win32 prints unsupported and exits 0", async () => {
-		await handleDaemonInstall({ platform: "win32" });
+		await handleDaemonInstall({ io, platform: "win32" });
 		expect(out.join("\n")).toContain("unsupported");
 		expect(process.exitCode).toBe(0);
-		await handleDaemonUninstall({ platform: "win32" });
+		await handleDaemonUninstall({ io, platform: "win32" });
 		expect(process.exitCode).toBe(0);
 		expect(daemonBackend({ platform: "win32" })).toBeNull();
 	});
@@ -76,41 +77,74 @@ describe("daemon install/uninstall", () => {
 	it("linux writes the units and enables the timer through the runner", async () => {
 		const configHome = path.join(tmp, "cfg");
 		await handleDaemonInstall({
+			io,
 			platform: "linux",
 			configHome,
 			home: tmp,
 			run: runner,
 			interval: "120",
 			node: "/usr/bin/node",
-			cli: "/opt/ai-sync/dist/cli.js",
+			cli: path.join(tmp, "cli.js"),
 		});
 		expect(process.exitCode).toBeUndefined();
 		const timer = await fs.readFile(path.join(configHome, "systemd/user/ai-sync.timer"), "utf-8");
 		expect(timer).toContain("OnUnitActiveSec=2min");
 		expect(calls.some((c) => c.includes("enable --now ai-sync.timer"))).toBe(true);
-		await handleDaemonUninstall({ platform: "linux", configHome, home: tmp, run: runner });
+		await handleDaemonUninstall({ io, platform: "linux", configHome, home: tmp, run: runner });
 		await expect(fs.stat(path.join(configHome, "systemd/user/ai-sync.timer"))).rejects.toThrow();
 	});
 
 	it("rejects a bad interval with exit 1", async () => {
-		await handleDaemonInstall({ platform: "linux", run: runner, home: tmp, interval: "abc" });
+		await handleDaemonInstall({ io, platform: "linux", run: runner, home: tmp, interval: "abc" });
 		expect(process.exitCode).toBe(1);
 		expect(err.join("\n")).toContain("--interval");
 		expect(calls).toEqual([]);
 	});
 
+	it.each(["5abc", "1.5", "0", "-3", ""])("rejects interval %j", async (interval) => {
+		await handleDaemonInstall({ io, platform: "linux", run: runner, home: tmp, interval });
+		expect(process.exitCode).toBe(1);
+		expect(err.join("\n")).toContain("--interval");
+		expect(calls).toEqual([]);
+	});
+
+	it("follows symlinks and warns about an npx cache path", async () => {
+		const real = path.join(tmp, "_npx", "abc", "dist", "cli.js");
+		await fs.mkdir(path.dirname(real), { recursive: true });
+		await fs.writeFile(real, "");
+		const link = path.join(tmp, "link.js");
+		await fs.symlink(real, link);
+		const configHome = path.join(tmp, "cfg2");
+		await handleDaemonInstall({
+			io,
+			platform: "linux",
+			configHome,
+			home: tmp,
+			run: runner,
+			node: "/usr/bin/node",
+			cli: link,
+		});
+		expect(out.join("\n")).toContain("ephemeral npx cache path");
+		const service = await fs.readFile(
+			path.join(configHome, "systemd/user/ai-sync.service"),
+			"utf-8",
+		);
+		expect(service).toContain(await fs.realpath(real));
+	});
+
 	it("reports a failing scheduler with exit 1", async () => {
 		const failing: Runner = async () => ({ code: 1, stdout: "", stderr: "boom" });
 		await handleDaemonInstall({
+			io,
 			platform: "linux",
 			configHome: path.join(tmp, "c"),
 			home: tmp,
 			run: failing,
 			node: "/usr/bin/node",
-			cli: "/x/cli.js",
+			cli: path.join(tmp, "cli.js"),
 		});
 		expect(process.exitCode).toBe(1);
-		await handleDaemonUninstall({ platform: "linux", run: failing, home: tmp });
+		await handleDaemonUninstall({ io, platform: "linux", run: failing, home: tmp });
 		expect(process.exitCode).toBe(1);
 	});
 });
@@ -119,6 +153,7 @@ describe("daemon status", () => {
 	it("--json carries installed, lastTickAt and lastResult", async () => {
 		await fixture();
 		const s = await handleDaemonStatus({
+			io,
 			json: true,
 			stateDir,
 			platform: "linux",
@@ -172,7 +207,7 @@ describe("daemon status", () => {
 			path.join(stateDir, "daemon-state.json"),
 			JSON.stringify({ lastTickAt: "t", lastResult: "error", lastError: "push failed" }),
 		);
-		await handleDaemonStatus({ stateDir, platform: "linux", run: inactive, home: tmp });
+		await handleDaemonStatus({ io, stateDir, platform: "linux", run: inactive, home: tmp });
 		const text = out.join("\n");
 		expect(text).toContain("installed: no");
 		expect(text).toContain("last error: push failed");
@@ -182,7 +217,7 @@ describe("daemon status", () => {
 describe("ai-sync status Daemon section", () => {
 	it("lists the last tick and conflict files", async () => {
 		await fixture();
-		await printDaemonSection({ stateDir, platform: "linux", run: inactive, home: tmp });
+		await printDaemonSection({ io, stateDir, platform: "linux", run: inactive, home: tmp });
 		const text = out.join("\n");
 		expect(text).toContain("Daemon:");
 		expect(text).toContain("last tick: 2026-12-16T10:00:00.000Z (conflict)");

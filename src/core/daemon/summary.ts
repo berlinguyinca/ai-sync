@@ -36,7 +36,19 @@ export interface DaemonBackend {
 	status(): Promise<BackendStatus>;
 }
 
+/** Output sink; the CLI wires it to the console, tests collect the lines. */
+export interface Io {
+	log: (line: string) => void;
+	error: (line: string) => void;
+}
+
+export const consoleIo: Io = {
+	log: (l) => console.log(l),
+	error: (l) => console.error(l),
+};
+
 export interface BackendEnv {
+	io?: Io;
 	platform?: NodeJS.Platform;
 	/** Home for unit/plist paths (tests). */
 	home?: string;

@@ -1,11 +1,14 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
 import {
 	type BackendEnv,
+	consoleIo,
 	daemonBackend,
 	daemonSummary,
 	formatDaemonSummary,
+	type Io,
 } from "../../core/daemon/summary.js";
 import { type TickResult, tick } from "../../core/daemon/tick.js";
 import { performUpdate } from "../../core/updater.js";
@@ -74,48 +77,51 @@ export interface DaemonInstallOptions extends BackendEnv {
 	node?: string;
 }
 
-function platformUnsupported(platform: string): void {
-	console.log(pc.yellow(`unsupported: daemon scheduling is not available on ${platform}`));
+function platformUnsupported(platform: string, io: Io): void {
+	io.log(pc.yellow(`unsupported: daemon scheduling is not available on ${platform}`));
 	process.exitCode = 0;
 }
 
 /** Installs the platform scheduler. win32 and others print `unsupported` and exit 0. */
 export async function handleDaemonInstall(options: DaemonInstallOptions = {}): Promise<void> {
+	const io = options.io ?? consoleIo;
 	const backend = daemonBackend(options);
-	if (!backend) return platformUnsupported(options.platform ?? process.platform);
+	if (!backend) return platformUnsupported(options.platform ?? process.platform, io);
 	try {
-		const intervalSec =
-			options.interval === undefined ? undefined : Number.parseInt(String(options.interval), 10);
-		if (intervalSec !== undefined && (!Number.isInteger(intervalSec) || intervalSec < 1)) {
-			throw new Error(`--interval must be a positive number of seconds: ${options.interval}`);
+		let intervalSec: number | undefined;
+		if (options.interval !== undefined) {
+			const raw = String(options.interval);
+			intervalSec = /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : Number.NaN;
+			if (!Number.isSafeInteger(intervalSec) || intervalSec < 1) {
+				throw new Error(`--interval must be a positive whole number of seconds: ${raw}`);
+			}
 		}
-		const cli = options.cli ?? process.argv[1];
-		if (!cli) throw new Error("cannot determine the ai-sync CLI path");
-		await backend.install({
-			node: options.node ?? process.execPath,
-			cli: path.resolve(cli),
-			intervalSec,
-		});
-		console.log(pc.green(`daemon installed via ${backend.name}`));
-		for (const w of (await backend.status()).warnings) console.log(pc.yellow(`warning: ${w}`));
+		const entry = options.cli ?? process.argv[1];
+		if (!entry) throw new Error("cannot determine the ai-sync CLI path");
+		const cli = fs.realpathSync(path.resolve(entry));
+		if (cli.includes("/_npx/")) {
+			io.log(
+				pc.yellow(`warning: ${cli} is an ephemeral npx cache path; install ai-sync globally first`),
+			);
+		}
+		await backend.install({ node: options.node ?? process.execPath, cli, intervalSec });
+		io.log(pc.green(`daemon installed via ${backend.name}`));
+		for (const w of (await backend.status()).warnings) io.log(pc.yellow(`warning: ${w}`));
 	} catch (error) {
-		console.error(
-			pc.red(`daemon install failed: ${error instanceof Error ? error.message : error}`),
-		);
+		io.error(pc.red(`daemon install failed: ${error instanceof Error ? error.message : error}`));
 		process.exitCode = 1;
 	}
 }
 
 export async function handleDaemonUninstall(options: BackendEnv = {}): Promise<void> {
+	const io = options.io ?? consoleIo;
 	const backend = daemonBackend(options);
-	if (!backend) return platformUnsupported(options.platform ?? process.platform);
+	if (!backend) return platformUnsupported(options.platform ?? process.platform, io);
 	try {
 		await backend.uninstall();
-		console.log(pc.green(`daemon uninstalled via ${backend.name}`));
+		io.log(pc.green(`daemon uninstalled via ${backend.name}`));
 	} catch (error) {
-		console.error(
-			pc.red(`daemon uninstall failed: ${error instanceof Error ? error.message : error}`),
-		);
+		io.error(pc.red(`daemon uninstall failed: ${error instanceof Error ? error.message : error}`));
 		process.exitCode = 1;
 	}
 }
@@ -123,9 +129,10 @@ export async function handleDaemonUninstall(options: BackendEnv = {}): Promise<v
 export async function handleDaemonStatus(
 	options: BackendEnv & { json?: boolean; stateDir?: string } = {},
 ) {
+	const io = options.io ?? consoleIo;
 	const summary = await daemonSummary(options);
-	if (options.json) console.log(JSON.stringify(summary, null, 2));
-	else for (const l of formatDaemonSummary(summary)) console.log(l);
+	if (options.json) io.log(JSON.stringify(summary, null, 2));
+	else for (const l of formatDaemonSummary(summary)) io.log(l);
 	return summary;
 }
 

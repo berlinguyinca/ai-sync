@@ -3,7 +3,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { type BackendEnv, daemonSummary, formatDaemonSummary } from "../../core/daemon/summary.js";
+import {
+	type BackendEnv,
+	consoleIo,
+	daemonSummary,
+	formatDaemonSummary,
+} from "../../core/daemon/summary.js";
 import { classifyDrift, type DriftReport } from "../../core/drift.js";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
@@ -297,10 +302,11 @@ export async function printDaemonSection(
 	env: BackendEnv & { stateDir?: string } = {},
 ): Promise<void> {
 	try {
+		const io = env.io ?? consoleIo;
 		const summary = await daemonSummary(env);
-		console.log(pc.dim("\nDaemon:"));
+		io.log(pc.dim("\nDaemon:"));
 		for (const l of formatDaemonSummary(summary)) {
-			console.log(summary.conflict && l.startsWith("conflict") ? pc.yellow(`  ${l}`) : `  ${l}`);
+			io.log(summary.conflict && l.startsWith("conflict") ? pc.yellow(`  ${l}`) : `  ${l}`);
 		}
 	} catch {
 		// Daemon state is advisory; never fail status over it.
