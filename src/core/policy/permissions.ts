@@ -383,7 +383,29 @@ const GIT_GLOBAL_WITH_ARG = new Set([
 	"--namespace",
 	"--exec-path",
 ]);
-const PUSH_WITH_ARG = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
+const PUSH_LONG_WITH_ARG = ["push-option", "repo", "receive-pack", "exec"];
+const PUSH_LONG_FORCING = ["force", "force-with-lease", "force-if-includes", "delete", "mirror"];
+
+/** Long option name when `a` is an unambiguous-or-not abbreviation of one of `names` (git accepts prefixes). */
+function abbrevOf(a: string, names: string[]): boolean {
+	const name = a.slice(2).split("=")[0] as string;
+	return name.length > 0 && names.some((n) => n.startsWith(name));
+}
+
+/** Can the destination of `ref` (a glob counts) be a protected branch? */
+function destProtected(ref: string): boolean {
+	const dst = refDestination(ref);
+	if (PROTECTED_BRANCHES.has(dst)) return true;
+	if (!/[*?[]/.test(dst)) return false;
+	const pattern = dst
+		.split(/(\[[^\]]*\]?|\*|\?)/)
+		.map((t) =>
+			t === "*" ? ".*" : t[0] === "?" || t[0] === "[" ? "." : t.replace(/[.+^(){}|\\$]/g, "\\$&"),
+		)
+		.join("");
+	const re = new RegExp("^" + pattern + "$");
+	return [...PROTECTED_BRANCHES].some((b) => re.test(b) || re.test("refs/heads/" + b));
+}
 
 function refDestination(ref: string): string {
 	const stripped = ref.replace(/^\+/, "");
@@ -413,28 +435,26 @@ function matchForcePush(args: string[], opts: MatchOptions): boolean {
 	if (args[i] !== "push") return false;
 	let force = false;
 	let allRefs = false;
+	let repoOpt = false;
 	const positional: string[] = [];
 	let endOpts = false;
 	for (let j = i + 1; j < args.length; j++) {
 		const a = args[j] as string;
 		if (!endOpts && a === "--") endOpts = true;
-		else if (!endOpts && PUSH_WITH_ARG.has(a)) j++;
+		else if (!endOpts && a === "-o") j++;
 		else if (!endOpts && a.startsWith("--")) {
-			if (a === "--force" || a.startsWith("--force-with-lease") || a === "--force-if-includes") {
-				force = true;
-			}
-			if (a === "--all" || a === "--mirror") allRefs = true;
-			if (a === "--delete") force = true;
+			if (abbrevOf(a, PUSH_LONG_FORCING)) force = true;
+			if (abbrevOf(a, ["all", "mirror"])) allRefs = true;
+			if (abbrevOf(a, ["repo"])) repoOpt = true;
+			if (!a.includes("=") && abbrevOf(a, PUSH_LONG_WITH_ARG)) j++;
 		} else if (!endOpts && a.startsWith("-") && a.length > 1) {
-			if (/f/.test(a)) force = true;
+			if (/[fd]/.test(a)) force = true;
 		} else positional.push(a);
 	}
-	const refspecs = positional.slice(1);
-	if (refspecs.some((r) => r.startsWith("+") && PROTECTED_BRANCHES.has(refDestination(r)))) {
-		return true;
-	}
+	const refspecs = repoOpt ? positional : positional.slice(1);
+	if (refspecs.some((r) => (r.startsWith("+") || /^:/.test(r)) && destProtected(r))) return true;
 	if (!force) return false;
-	if (refspecs.some((r) => PROTECTED_BRANCHES.has(refDestination(r)))) return true;
+	if (refspecs.some(destProtected)) return true;
 	if (refspecs.some((r) => /[$()]/.test(r) || r.startsWith(OVERFLOW))) return true;
 	const dsts = refspecs.map(refDestination);
 	if (dsts.some((d) => d === "HEAD" || d === "@")) {
