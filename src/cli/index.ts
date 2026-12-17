@@ -18,6 +18,7 @@ import { registerPolicyCommand } from "./commands/policy.js";
 import { registerPullCommand } from "./commands/pull.js";
 import { registerPushCommand } from "./commands/push.js";
 import { registerResolveCommand } from "./commands/resolve.js";
+import { registerSecretsCommand } from "./commands/secrets.js";
 import { registerStatusCommand } from "./commands/status.js";
 import { registerUpdateCommand } from "./commands/update.js";
 import { registerVerifyCommand } from "./commands/verify.js";
@@ -86,6 +87,7 @@ registerVerifyCommand(program);
 registerPolicyCommand(program);
 registerHookCommand(program);
 registerDaemonCommand(program);
+registerSecretsCommand(program);
 
 export { program };
 
