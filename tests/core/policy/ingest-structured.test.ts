@@ -6,7 +6,8 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { handlePolicyAcceptHook, handlePolicyApply } from "../../../src/cli/commands/policy.js";
 import { importHooks } from "../../../src/core/policy/hooks.js";
 import { tombstone } from "../../../src/core/policy/identity.js";
-import { itemHash } from "../../../src/core/policy/ingest-structured.js";
+import { itemHash, planStructuredIngest } from "../../../src/core/policy/ingest-structured.js";
+import { loadPolicy } from "../../../src/core/policy/load.js";
 import { createSyncFixture, type SyncFixture } from "../../helpers/git-fixture.js";
 
 const home = () => os.homedir();
@@ -366,5 +367,96 @@ describe("held MCP ingest preserves local servers", () => {
 		await apply();
 		const servers = (await readJson(path.join(home(), ".claude.json"))).mcpServers;
 		expect(Object.keys(servers).sort()).toEqual(["shared", "stale"]);
+	});
+});
+
+describe("held MCP ingest report", () => {
+	const secret = "sk-live-0123456789abcdefghij";
+	const retained = "MCP servers kept as local-only on";
+	const linesOf = (out: Awaited<ReturnType<typeof apply>>) =>
+		out.kind === "applied" ? (out.structured?.lines ?? []) : [];
+
+	it("names the harnesses whose local servers were kept, once, never args or env", async () => {
+		await claudeJson({ demo: { command: "node", args: ["demo.js"], env: { API_TOKEN: secret } } });
+		await fs.writeFile(
+			path.join(home(), ".codex", "config.toml"),
+			'[mcp_servers.localonly]\ncommand = "keep-me"\nargs = ["--flag"]\n',
+		);
+		const lines = linesOf(await apply());
+		const kept = lines.filter((l) => l.includes(retained));
+		expect(kept).toEqual([`${retained} claude, codex while ingest is held`]);
+		expect(lines.join("\n")).not.toContain(secret);
+		expect(lines.join("\n")).not.toContain("--flag");
+	});
+
+	it("says nothing about retained servers when ingest is not held", async () => {
+		await claudeJson({ plain: { command: "node", args: ["plain.js"] } });
+		expect(linesOf(await apply()).some((l) => l.includes(retained))).toBe(false);
+	});
+
+	it("also reports servers kept because one was refused", async () => {
+		const sendgrid = `SG.${"a1B2c3D4e5f6g7h8i9j0k1"}.${"a1B2c3D4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v"}`;
+		await claudeJson({ leaky: { command: "node", args: ["srv.js", sendgrid] } });
+		const lines = linesOf(await apply());
+		expect(lines.filter((l) => l.includes(retained))).toEqual([
+			`${retained} claude while ingest is held`,
+		]);
+		const servers = (await readJson(path.join(home(), ".claude.json"))).mcpServers;
+		expect(Object.keys(servers)).toContain("leaky");
+	});
+});
+
+describe("ingest scoped to --harness", () => {
+	const codexToml = '[mcp_servers.codexonly]\ncommand = "cx"\n';
+
+	it("apply --harness claude ingests nothing from the codex config", async () => {
+		await claudeJson({ claudeonly: { command: "node", args: ["c.js"] } });
+		await fs.writeFile(path.join(home(), ".codex", "config.toml"), codexToml);
+		await handlePolicyApply({ repoDir: fx.repoDir, harness: "claude" });
+		const ids = (
+			(await read(path.join(fx.repoDir, "policy", "mcp.yaml"))).match(/id: (\S+)/g) ?? []
+		)
+			.map((m) => m.slice(4))
+			.sort();
+		expect(ids).toEqual(["claudeonly"]);
+	});
+
+	it("apply --harness codex does not ingest claude servers, allows or hooks", async () => {
+		await claudeJson({ claudeonly: { command: "node", args: ["c.js"] } });
+		await writeSettings({
+			permissions: { allow: ["Bash(git status:*)"] },
+			hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo hi" }] }] },
+		});
+		await fs.writeFile(path.join(home(), ".codex", "config.toml"), codexToml);
+		await handlePolicyApply({ repoDir: fx.repoDir, harness: "codex" });
+		const mcp = await read(path.join(fx.repoDir, "policy", "mcp.yaml"));
+		expect(mcp).toContain("codexonly");
+		expect(mcp).not.toContain("claudeonly");
+		expect((await policyYaml("permissions.yaml")).allow).toEqual(["Bash(ls:*)"]);
+		await expect(read(path.join(fx.repoDir, "policy", "hooks.yaml"))).rejects.toThrow();
+	});
+
+	it("keeps denies cross-harness: a codex deny still blocks a claude allow under --harness claude", async () => {
+		await writeSettings({ permissions: { allow: ["Bash(git status:*)", "Bash(ls -la:*)"] } });
+		await fs.mkdir(path.join(home(), ".codex", "rules"), { recursive: true });
+		await fs.writeFile(
+			path.join(home(), ".codex", "rules", "x.rules"),
+			'prefix_rule(pattern=["git", "status"], decision="forbidden")\n',
+		);
+		const loaded = await loadPolicy(fx.repoDir);
+		if (loaded.kind !== "loaded") throw new Error("policy not loaded");
+		const plan = await planStructuredIngest(loaded.policy, home(), "h", { harness: "claude" });
+		expect(plan.allow).toEqual(["Bash(ls -la:*)"]);
+	});
+
+	it("planStructuredIngest unscoped still reads every harness", async () => {
+		await claudeJson({ claudeonly: { command: "node", args: ["c.js"] } });
+		await fs.writeFile(path.join(home(), ".codex", "config.toml"), codexToml);
+		const loaded = await loadPolicy(fx.repoDir);
+		if (loaded.kind !== "loaded") throw new Error("policy not loaded");
+		const plan = await planStructuredIngest(loaded.policy, home(), "h");
+		expect(plan.mcp.map((s) => s.id).sort()).toEqual(["claudeonly", "codexonly"]);
+		const scoped = await planStructuredIngest(loaded.policy, home(), "h", { harness: "codex" });
+		expect(scoped.mcp.map((s) => s.id)).toEqual(["codexonly"]);
 	});
 });

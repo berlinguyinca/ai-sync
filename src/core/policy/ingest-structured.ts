@@ -36,6 +36,15 @@ export interface StructuredPlan {
 	refusedAllow: string[];
 	/** MCP server ids whose `args` hold a secret or were not scanned; never the args. */
 	refusedMcp: string[];
+	/** Harnesses whose local-only MCP servers render keeps because ingest is held or refused them. */
+	retainedMcp: HarnessId[];
+	/** True when ingest is held or refused a server: renderers keep every local MCP server. */
+	heldMcp: boolean;
+}
+
+/** `harness` limits ingest to that harness's files. */
+export interface IngestOptions {
+	harness?: HarnessId;
 }
 
 export interface StructuredReport {
@@ -107,8 +116,19 @@ export async function planMcp(
 	policy: Policy,
 	home: string,
 	host: string,
-): Promise<Pick<StructuredPlan, "mcp" | "secrets" | "held" | "refusedMcp">> {
-	const imported = await importMcp(home);
+	opts: IngestOptions = {},
+): Promise<Pick<StructuredPlan, "mcp" | "secrets" | "held" | "refusedMcp" | "retainedMcp">> {
+	const imported = await importMcp(home, opts);
+	const policyIds = new Set(policy.mcp.map((s) => s.id));
+	const retainedOn = (ids: string[]): HarnessId[] =>
+		ALL.filter((h) =>
+			ids.some(
+				(id) =>
+					!policyIds.has(id) &&
+					Object.hasOwn(imported.harnessesOf, id) &&
+					imported.harnessesOf[id]?.includes(h),
+			),
+		);
 	const secrets = [
 		...new Set(imported.inlineSecrets.map((s) => toSecretName(s.server, s.key))),
 	].sort();
@@ -123,7 +143,15 @@ export async function planMcp(
 			? [`${imported.unmapped.length} MCP entr(ies) not mappable`]
 			: []),
 	];
-	if (held.length > 0) return { mcp: [], secrets, held, refusedMcp: [] };
+	if (held.length > 0) {
+		return {
+			mcp: [],
+			secrets,
+			held,
+			refusedMcp: [],
+			retainedMcp: retainedOn(Object.keys(imported.harnessesOf)),
+		};
+	}
 	const known = new Set(policy.mcp.map((s) => s.id));
 	const fresh = imported.servers.filter((s) => !known.has(s.id) && alive(s, policy));
 	// Keyed by position; the id is not derived from args, so a refused server is listed by id only.
@@ -138,14 +166,24 @@ export async function planMcp(
 				machine: host,
 			},
 		}));
-	return { mcp, secrets, held, refusedMcp: [...bad.keys()].map((i) => fresh[i]?.id ?? "") };
+	const refusedIds = [...bad.keys()].map((i) => fresh[i]?.id ?? "");
+	return {
+		mcp,
+		secrets,
+		held,
+		refusedMcp: refusedIds,
+		retainedMcp: retainedOn(refusedIds),
+	};
 }
 
 async function planHooks(
 	policy: Policy,
 	home: string,
 	host: string,
+	opts: IngestOptions = {},
 ): Promise<Pick<StructuredPlan, "hooks" | "refused">> {
+	// Hook import reads Claude only; a scope on another harness reads nothing.
+	if (opts.harness !== undefined && opts.harness !== "claude") return { hooks: [], refused: [] };
 	const known = new Set(policy.hooks.map((h) => h.id));
 	// importHooks reads Claude only and skips marked (rendered) hooks. The source harness already
 	// runs the original, so the ingested copy targets the others (no double run in Claude).
@@ -175,12 +213,15 @@ export async function planStructuredIngest(
 	policy: Policy,
 	home: string,
 	host: string,
+	opts: IngestOptions = {},
 ): Promise<StructuredPlan> {
-	const perms = await importPermissions(home);
+	const perms = await importPermissions(home, opts);
+	const mcp = await planMcp(policy, home, host, opts);
 	return {
 		...(await planAllow(policy, perms.allow)),
-		...(await planMcp(policy, home, host)),
-		...(await planHooks(policy, home, host)),
+		...mcp,
+		...(await planHooks(policy, home, host, opts)),
+		heldMcp: keepsLocalMcp(mcp),
 	};
 }
 
@@ -195,6 +236,9 @@ export function structuredReport(p: StructuredPlan): StructuredReport | null {
 	const lines = [
 		...p.rejected.map((e) => `Ingest rejected allow entry (overlaps the deny floor): ${e}`),
 		...p.held.map((h) => `MCP ingest held: ${h}`),
+		...(p.heldMcp && p.retainedMcp.length > 0
+			? [`MCP servers kept as local-only on ${p.retainedMcp.join(", ")} while ingest is held`]
+			: []),
 		...p.secrets.map((n) => `  inline secret (not read): ${n}`),
 		...p.refusedAllow.map(
 			(r) => `Ingest refused allow entry (entry holds a secret; value not shown) ${r}`,
