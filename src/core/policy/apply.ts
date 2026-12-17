@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { IngestResult } from "./ingest.js";
+import type { StructuredReport } from "./ingest-structured.js";
 import { mergeMarkdown, scanMarkdown, verifyMarkdown } from "./merge-markdown.js";
 import type { RenderedFile } from "./render-rules.js";
 import type { HarnessId, Policy } from "./schema.js";
@@ -13,7 +14,13 @@ export interface ForeignFile {
 }
 
 export type ApplyOutcome =
-	| { kind: "applied"; changed: string[]; skipped?: HarnessId[]; ingested?: IngestResult }
+	| {
+			kind: "applied";
+			changed: string[];
+			skipped?: HarnessId[];
+			ingested?: IngestResult;
+			structured?: StructuredReport;
+	  }
 	| { kind: "foreign"; files: ForeignFile[] };
 
 export interface ApplyOptions {

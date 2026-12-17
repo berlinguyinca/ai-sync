@@ -386,7 +386,7 @@ function allowCommand(entry: string): string {
 const WILDCARD_PROBES = [" /", " ~", " origin main"];
 
 /** An entry overlaps the floor if it names a floor command or is a prefix wildcard covering one. */
-function overlapsFloor(entry: string, floor: FloorRule[]): boolean {
+export function overlapsFloor(entry: string, floor: FloorRule[]): boolean {
 	const cmd = allowCommand(entry);
 	if (matchDenyFloor(cmd, floor) !== null) return true;
 	const wildcard = /(:\*|\s\*)$/.test(entry.replace(/^Bash\((.*)\)$/s, "$1"));
