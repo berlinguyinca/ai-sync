@@ -364,6 +364,11 @@ export const GAP_BLOCKED: string[] = [
 	"git push --force-if origin main",
 	"git push --exe=x --force origin main",
 	"git push --push-opt x --force origin main",
+	"git push origin :heads/main",
+	"git push -f origin x:heads/main",
+	"git push -f origin 'x:heads/*'",
+	"git push origin +a:*****************n",
+	"git push -odeploy -f origin main",
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -514,4 +519,6 @@ export const GAP_ALLOWED: string[] = [
 	"git push --follow-tags origin main",
 	"git push --dry-run origin main",
 	"git push --force --repo=origin feature",
+	"git push -odeploy origin feature",
+	"git push origin +a:*****************z",
 ];

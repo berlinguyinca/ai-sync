@@ -130,7 +130,7 @@ const GIT_GLOBAL_WITH_ARG = ["-C", "-c", "--git-dir", "--work-tree", "--namespac
 const PUSH_LONG_WITH_ARG = ["push-option", "repo", "receive-pack", "exec"];
 const PUSH_LONG_FORCING = ["force", "force-with-lease", "force-if-includes", "delete", "mirror"];
 function abbrevOf(a, names) { const name = a.slice(2).split("=")[0]; return name.length > 0 && names.some((n) => n.startsWith(name)); }
-function destProtected(ref) { const dst = refDestination(ref); if (PROTECTED.has(dst)) return true; if (!/[*?[]/.test(dst)) return false;
+function destProtected(ref) { const dst = refDestination(ref).replace(/^(refs\/)?heads\//, "").replace(/[*?]*\*[*?]*/g, "*"); if (PROTECTED.has(dst)) return true; if (!/[*?[]/.test(dst)) return false;
 const pattern = dst.split(/(\[[^\]]*\]?|\*|\?)/).map((t) => (t === "*" ? ".*" : t[0] === "?" || t[0] === "[" ? "." : t.replace(/[.+^(){}|\\$]/g, "\\$&"))).join("");
 const re = new RegExp("^" + pattern + "$"); return [...PROTECTED].some((b) => re.test(b) || re.test("refs/heads/" + b)); }
 function refDestination(ref) { const stripped = ref.replace(/^\+/, ""); const dst = stripped.includes(":") ? stripped.split(":").pop() : stripped;
@@ -143,7 +143,7 @@ for (let j = i + 1; j < args.length; j++) { const a = args[j]; if (!endOpts && a
 else if (!endOpts && a === "-o") j++; else if (!endOpts && a.startsWith("--")) {
 if (abbrevOf(a, PUSH_LONG_FORCING)) force = true; if (abbrevOf(a, ["all", "mirror"])) allRefs = true;
 if (abbrevOf(a, ["repo"])) repoOpt = true; if (!a.includes("=") && abbrevOf(a, PUSH_LONG_WITH_ARG)) j++;
-} else if (!endOpts && a.startsWith("-") && a.length > 1) { if (/[fd]/.test(a)) force = true; } else positional.push(a); }
+} else if (!endOpts && a.startsWith("-") && a.length > 1) { if (/^-[^o]*[fd]/.test(a)) force = true; } else positional.push(a); }
 const refspecs = repoOpt ? positional : positional.slice(1); if (refspecs.some((r) => (r.startsWith("+") || /^:/.test(r)) && destProtected(r))) return true;
 if (!force) return false; if (refspecs.some(destProtected)) return true;
 if (refspecs.some((r) => (/[$()]/.test(r) || r.startsWith(OVERFLOW)))) return true; if (refspecs.map(refDestination).some((d) => d === "HEAD" || d === "@")) {

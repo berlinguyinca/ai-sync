@@ -394,7 +394,9 @@ function abbrevOf(a: string, names: string[]): boolean {
 
 /** Can the destination of `ref` (a glob counts) be a protected branch? */
 function destProtected(ref: string): boolean {
-	const dst = refDestination(ref);
+	const dst = refDestination(ref)
+		.replace(/^(refs\/)?heads\//, "")
+		.replace(/[*?]*\*[*?]*/g, "*");
 	if (PROTECTED_BRANCHES.has(dst)) return true;
 	if (!/[*?[]/.test(dst)) return false;
 	const pattern = dst
@@ -448,7 +450,7 @@ function matchForcePush(args: string[], opts: MatchOptions): boolean {
 			if (abbrevOf(a, ["repo"])) repoOpt = true;
 			if (!a.includes("=") && abbrevOf(a, PUSH_LONG_WITH_ARG)) j++;
 		} else if (!endOpts && a.startsWith("-") && a.length > 1) {
-			if (/[fd]/.test(a)) force = true;
+			if (/^-[^o]*[fd]/.test(a)) force = true;
 		} else positional.push(a);
 	}
 	const refspecs = repoOpt ? positional : positional.slice(1);
