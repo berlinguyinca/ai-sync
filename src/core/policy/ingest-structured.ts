@@ -122,7 +122,12 @@ export async function planMcp(
 	const policyIds = new Set(policy.mcp.map((s) => s.id));
 	const retainedOn = (ids: string[]): HarnessId[] =>
 		ALL.filter((h) =>
-			ids.some((id) => !policyIds.has(id) && imported.harnessesOf[id]?.includes(h)),
+			ids.some(
+				(id) =>
+					!policyIds.has(id) &&
+					Object.hasOwn(imported.harnessesOf, id) &&
+					imported.harnessesOf[id]?.includes(h),
+			),
 		);
 	const secrets = [
 		...new Set(imported.inlineSecrets.map((s) => toSecretName(s.server, s.key))),

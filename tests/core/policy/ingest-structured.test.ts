@@ -398,7 +398,9 @@ describe("held MCP ingest report", () => {
 		const sendgrid = `SG.${"a1B2c3D4e5f6g7h8i9j0k1"}.${"a1B2c3D4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v"}`;
 		await claudeJson({ leaky: { command: "node", args: ["srv.js", sendgrid] } });
 		const lines = linesOf(await apply());
-		expect(lines.filter((l) => l.includes(retained))).toHaveLength(1);
+		expect(lines.filter((l) => l.includes(retained))).toEqual([
+			`${retained} claude while ingest is held`,
+		]);
 		const servers = (await readJson(path.join(home(), ".claude.json"))).mcpServers;
 		expect(Object.keys(servers)).toContain("leaky");
 	});
@@ -432,6 +434,19 @@ describe("ingest scoped to --harness", () => {
 		expect(mcp).not.toContain("claudeonly");
 		expect((await policyYaml("permissions.yaml")).allow).toEqual(["Bash(ls:*)"]);
 		await expect(read(path.join(fx.repoDir, "policy", "hooks.yaml"))).rejects.toThrow();
+	});
+
+	it("keeps denies cross-harness: a codex deny still blocks a claude allow under --harness claude", async () => {
+		await writeSettings({ permissions: { allow: ["Bash(git status:*)", "Bash(ls -la:*)"] } });
+		await fs.mkdir(path.join(home(), ".codex", "rules"), { recursive: true });
+		await fs.writeFile(
+			path.join(home(), ".codex", "rules", "x.rules"),
+			'prefix_rule(pattern=["git", "status"], decision="forbidden")\n',
+		);
+		const loaded = await loadPolicy(fx.repoDir);
+		if (loaded.kind !== "loaded") throw new Error("policy not loaded");
+		const plan = await planStructuredIngest(loaded.policy, home(), "h", { harness: "claude" });
+		expect(plan.allow).toEqual(["Bash(ls -la:*)"]);
 	});
 
 	it("planStructuredIngest unscoped still reads every harness", async () => {
