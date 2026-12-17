@@ -57,7 +57,9 @@ export const defaultRunner: Runner = (cmd, args) =>
 
 function requireAbsolute(what: string, p: string): void {
 	if (!path.isAbsolute(p)) throw new Error(`systemd: ${what} must be an absolute path: ${p}`);
-	if (/[\x00-\x1f]/.test(p)) throw new Error(`systemd: ${what} contains a control character`);
+	if ([...p].some((c) => c.charCodeAt(0) < 0x20)) {
+		throw new Error(`systemd: ${what} contains a control character`);
+	}
 }
 
 function validate(o: SystemdOptions): { unit: string; intervalSec: number } {
