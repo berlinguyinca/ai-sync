@@ -538,6 +538,8 @@ hooks:
 		expect(text).not.toContain("#");
 		const loaded = await loadPolicy(fx.repoDir);
 		expect(loaded.kind === "loaded" && loaded.policy.hooks).toHaveLength(1);
+	});
+});
 
 describe("refused hook labels", () => {
 	const tok = (n: string) => `ghp_${n.repeat(40).slice(0, 36)}`;
