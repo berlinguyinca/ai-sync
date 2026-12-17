@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { parse as parseToml } from "smol-toml";
 import type { Policy } from "../schema.js";
 import type { RenderCtx } from "../write.js";
+import { WriteError } from "../write-errors.js";
 
 type Json = Record<string, unknown>;
 
@@ -11,17 +12,19 @@ function readTable(file: string, key: string, format: "json" | "toml"): Json {
 		text = fs.readFileSync(file, "utf8");
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
-		throw err;
+		throw new WriteError(`cannot read ${file} (${(err as NodeJS.ErrnoException).code ?? "error"})`);
 	}
+	let doc: Json;
 	try {
-		const doc = (format === "json" ? JSON.parse(text) : parseToml(text)) as Json;
-		const table = doc[key];
-		return table !== null && typeof table === "object" && !Array.isArray(table)
-			? (table as Json)
-			: {};
+		doc = (format === "json" ? JSON.parse(text) : parseToml(text)) as Json;
 	} catch {
-		return {};
+		// Never read an unparseable config as "no local servers": the write would drop them.
+		throw new WriteError(`cannot parse ${file} to keep its local MCP servers`);
 	}
+	const table = doc[key];
+	return table !== null && typeof table === "object" && !Array.isArray(table)
+		? (table as Json)
+		: {};
 }
 
 /**
