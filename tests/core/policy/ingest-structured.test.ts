@@ -291,7 +291,7 @@ describe("structured ingest: hooks", () => {
 		const out = await apply();
 		const lines = (out.kind === "applied" ? (out.structured?.lines ?? []) : []).join("\n");
 		expect(lines).toContain("Ingest refused hook");
-		expect(lines).toMatch(/post_tool hook #\d+: /);
+		expect(lines).toMatch(/post_tool refused hook 1: /);
 		expect(lines).not.toContain(token);
 		expect(lines).not.toContain("github_token");
 		const text = await read(path.join(fx.repoDir, "policy", "hooks.yaml"));
@@ -458,5 +458,44 @@ describe("ingest scoped to --harness", () => {
 		expect(plan.mcp.map((s) => s.id).sort()).toEqual(["claudeonly", "codexonly"]);
 		const scoped = await planStructuredIngest(loaded.policy, home(), "h", { harness: "codex" });
 		expect(scoped.mcp.map((s) => s.id)).toEqual(["codexonly"]);
+	});
+});
+
+describe("refused hook labels", () => {
+	const tok = (n: string) => `ghp_${n.repeat(40).slice(0, 36)}`;
+	const bad = (event: string, n: string) => ({
+		hooks: [{ type: "command", command: `GITHUB_TOKEN=${tok(n)} /opt/x/${n}.sh` }],
+		event,
+	});
+	const settings = (clean: boolean) => ({
+		hooks: {
+			PreToolUse: [
+				...(clean ? [{ hooks: [{ type: "command", command: "/opt/x/clean-pre.sh" }] }] : []),
+				{ hooks: bad("PreToolUse", "a").hooks },
+				{ hooks: bad("PreToolUse", "b").hooks },
+			],
+			PostToolUse: [
+				...(clean ? [{ hooks: [{ type: "command", command: "/opt/x/clean-post.sh" }] }] : []),
+				{ hooks: bad("PostToolUse", "c").hooks },
+			],
+		},
+	});
+	const labels = async (): Promise<string[]> => {
+		const loaded = await loadPolicy(fx.repoDir);
+		if (loaded.kind !== "loaded") throw new Error("policy not loaded");
+		return (await planStructuredIngest(loaded.policy, home(), "h")).refused;
+	};
+
+	it("numbers refused hooks per event and keeps labels when a clean hook is inserted before them", async () => {
+		await writeSettings(settings(false));
+		const before = await labels();
+		expect(before.map((l) => l.replace(/: .*/, ""))).toEqual([
+			"pre_tool refused hook 1",
+			"pre_tool refused hook 2",
+			"post_tool refused hook 1",
+		]);
+		await writeSettings(settings(true));
+		expect(await labels()).toEqual(before);
+		expect(before.join("\n")).not.toContain("ghp_");
 	});
 });
