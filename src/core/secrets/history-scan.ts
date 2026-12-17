@@ -143,7 +143,7 @@ export async function scanHistory(repoDir: string): Promise<HistoryScanResult> {
 export function writeHistoryReport(result: HistoryScanResult, repoDir: string): string {
 	const dir = ensureStateDir("reports");
 	const rel = path.relative(fs.realpathSync(repoDir), fs.realpathSync(dir));
-	if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+	if (rel === "" || !(rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))) {
 		throw new Error(`Refusing to write the report inside the sync repo: ${dir}`);
 	}
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
