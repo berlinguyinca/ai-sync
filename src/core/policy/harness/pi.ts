@@ -69,20 +69,36 @@ if (src[i] === "\\" && i + 1 < src.length && '"\\$'.includes(src[i + 1])) i++; t
 } else if (c === "\\") { has = true; if (i + 1 < src.length) tok += src[++i]; }
 else if (c === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); has = true; tok += "$" + src.slice(i + 2, e); i = e; } else if (/\s/.test(c)) endTok(); else if (";&|()<>".includes(c)) endSeg();
 else { has = true; tok += c; } } endSeg(); return segs; }
-const WRAPPER_ARGS = { sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U"],
-doas: ["-u", "-C"], env: ["-u", "-C", "-S"], nice: ["-n"], timeout: ["-s", "-k", "--signal", "--kill-after"],
-xargs: ["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"], stdbuf: ["-i", "-o", "-e"], ionice: ["-c", "-n", "-p"], };
-const WRAPPER_POSITIONALS = { timeout: 1 }; const WRAPPERS = new Set(["sudo", "doas", "env", "command", "nohup", "nice", "time", "exec",
-"builtin", "timeout", "xargs", "busybox", "setsid", "stdbuf", "ionice"]);
+const WRAPPER_ARGS = { sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--chroot", "--role", "--type", "--other-user", "--command-timeout"],
+doas: ["-u", "-C"], exec: ["-a"], env: ["-u", "-C", "-S", "-a", "-P", "--unset", "--chdir", "--argv0"], nice: ["-n", "--adjustment"], timeout: ["-s", "-k", "--signal", "--kill-after"],
+xargs: ["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-chars", "--delimiter", "--arg-file", "--process-slot-var"],
+stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"], ionice: ["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"],
+watch: ["-n", "--interval"], flock: ["-w", "-E", "--timeout", "--wait", "--conflict-exit-code"],
+strace: ["-o", "-e", "-p", "-s", "-u", "-E", "-a", "-b", "-I", "-P", "-S", "-O", "-X", "-U", "--output", "--trace", "--abbrev", "--env", "--user", "--string-limit", "--signal", "--status", "--inject", "--fault", "--trace-path", "--summary-sort-by", "--columns", "--attach", "--raw", "--verbose", "--read", "--write", ],
+pkexec: ["-u", "--user"], runuser: ["-u", "-g", "-G", "-s", "-w", "--user", "--group", "--supp-group", "--shell", "--whitelist-environment"], };
+const WRAPPER_POSITIONALS = { timeout: 1 }; const COMMAND_STRING_WRAPPERS = new Set(["flock", "runuser"]);
+const WRAPPERS = new Set(["sudo", "doas", "env", "command", "nohup", "nice", "time", "exec",
+"builtin", "timeout", "xargs", "busybox", "setsid", "stdbuf", "ionice", "watch", "flock", "strace", "pkexec", "runuser"]);
+function clusterTakesNext(opt, withArg) { if (!/^-[A-Za-z]{2,}$/.test(opt)) return false;
+for (let k = 1; k < opt.length; k++) { if (withArg.includes("-" + opt[k])) return k === opt.length - 1; } return false; }
+function commandString(tok, following) { if (tok === "-c" || tok === "--command" || /^-[A-Za-z]+c$/.test(tok)) return following === undefined ? null : { value: following, used: 2 };
+if (tok.startsWith("--command=")) return { value: tok.slice(10), used: 1 }; const attached = /^-c([\s\S]+)$/.exec(tok); return attached === null ? null : { value: attached[1], used: 1 }; }
 function envSplitString(tok, following) { if (tok === "--split-string") return following === undefined ? null : { value: following, used: 2 };
 if (tok.startsWith("--split-string=")) return { value: tok.slice(15), used: 1 };
 if (/^-[A-Za-z]*S$/.test(tok)) return following === undefined ? null : { value: following, used: 2 };
 const attached = /^-[A-Za-z]*S([\s\S]+)$/.exec(tok); return attached === null ? null : { value: attached[1], used: 1 }; }
 function stripPrefix(seg) { let i = 0; while (i < seg.length) { const tok = seg[i]; if (KEYWORDS.has(tok) || ASSIGN.test(tok)) { i++; continue; }
-const name = base(tok); if (!WRAPPERS.has(name)) break; i++; const withArg = WRAPPER_ARGS[name] || []; while (i < seg.length) { const next = seg[i]; const split = name === "env" ? envSplitString(next, seg[i + 1]) : null;
+const name = base(tok); if (!WRAPPERS.has(name)) break; i++; const withArg = WRAPPER_ARGS[name] || []; let lead = name === "runuser" || name === "flock" ? 1 : 0; let userGiven = false; let execForm = false;
+while (i < seg.length) { const next = seg[i]; const split = name === "env" ? envSplitString(next, seg[i + 1]) : null;
 if (split !== null) { const words = toSegments(split.value.replace(/\\_/g, " ")).flat(); return stripPrefix([...words, ...seg.slice(i + split.used)]); }
-if (next === "--") { i++; break; } if (next.startsWith("-") && next.length > 1) i += withArg.includes(next) ? 2 : 1;
-else if (name === "env" && ASSIGN.test(next)) i++; else break; } i += Math.min(WRAPPER_POSITIONALS[name] || 0, Math.max(0, seg.length - i)); }
+const cmdStr = COMMAND_STRING_WRAPPERS.has(name) ? commandString(next, seg[i + 1]) : null;
+if (cmdStr !== null) return stripPrefix(["sh", "-c", cmdStr.value, ...seg.slice(i + cmdStr.used)]);
+if (next === "--") { i++; if (lead > 0 && !userGiven) { lead--; i++; continue; } break; }
+if (name === "runuser" && next === "-") i++; else if (next.startsWith("-") && next.length > 1) { if (name === "runuser" && (/^--user(=|$)/.test(next) || /^-[A-Za-z]*u/.test(next))) userGiven = true;
+if (name === "watch" && (next === "-x" || next === "--exec")) execForm = true; i += withArg.includes(next) || clusterTakesNext(next, withArg) ? 2 : 1; }
+else if (name === "env" && ASSIGN.test(next)) i++; else if (lead > 0 && !userGiven) { lead--; i++; } else break; }
+if (name === "watch" && !execForm && i < seg.length) return stripPrefix(["sh", "-c", seg.slice(i).join(" ")]);
+i += Math.min(WRAPPER_POSITIONALS[name] || 0, Math.max(0, seg.length - i)); }
 return seg.slice(i); }
 function normalizeTarget(arg) { let t = arg.replace(/\/+/g, "/"); for (;;) { const next = t.replace(/\/(\.|\*)?$/, ""); if (next === t) break;
 t = next; } return t; }
@@ -133,10 +149,15 @@ function matchKinds(seg, kinds, cwd) { const cmd = stripPrefix(seg); if (cmd.len
 const args = cmd.slice(1); if (kinds.has("rm-root") && name === "rm" && matchRmRoot(args)) return "rm-root";
 if (kinds.has("force-push-main") && name === "git" && matchForcePush(args, cwd)) return "force-push-main";
 if (kinds.has("ssh-destructive") && name === "ssh" && matchSsh(args)) return "ssh-destructive"; return null; }
+const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+function findExecCommands(args) { const out = []; for (let i = 0; i < args.length; i++) { if (!FIND_EXEC.has(args[i])) continue; let end = i + 1;
+while (end < args.length && args[end] !== ";" && args[end] !== "+") end++; out.push(args.slice(i + 1, end)); i = end; } return out; }
+function segmentKind(seg, kinds, cwd, depth) { if (depth > MAX_DEPTH) return kinds.values().next().value || null;
+const kind = matchKinds(seg, kinds, cwd); if (kind !== null) return kind; const cmd = stripPrefix(seg); if (cmd.length === 0) return null;
+const name = base(cmd[0]); const inner = innerCommand(name, cmd.slice(1)); if (inner !== null) { const nested = firstKind(inner, kinds, cwd, depth + 1); if (nested !== null) return nested; }
+if (name === "find") { for (const exec of findExecCommands(cmd.slice(1))) { const nested = segmentKind(exec, kinds, cwd, depth + 1); if (nested !== null) return nested; } } return null; }
 function firstKind(command, kinds, cwd, depth) { if (depth > MAX_DEPTH) return kinds.values().next().value || null; for (const seg of toSegments(command)) {
-const kind = matchKinds(seg, kinds, cwd); if (kind !== null) return kind; const cmd = stripPrefix(seg); if (cmd.length === 0) continue;
-const inner = innerCommand(base(cmd[0]), cmd.slice(1)); if (inner !== null) { const nested = firstKind(inner, kinds, cwd, depth + 1);
-if (nested !== null) return nested; } } return null; }
+const kind = segmentKind(seg, kinds, cwd, depth); if (kind !== null) return kind; } return null; }
 export function matchFloor(command, cwd) { if (FLOOR.length === 0 || command.trim() === "") return null; const byKind = new Map();
 for (const rule of FLOOR) if (!byKind.has(rule.kind)) byKind.set(rule.kind, rule); const kind = firstKind(command, new Set(byKind.keys()), cwd, 0);
 if (kind === null) return null; const rule = byKind.get(kind); return { ruleId: rule.id,

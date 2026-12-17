@@ -53,19 +53,120 @@ function toSegments(command: string): Segment[] {
 
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-/** Wrapper options that consume the following token. */
+/** Wrapper options that consume the following token (`--opt=value` is one token and needs no entry). */
 const WRAPPER_ARG_OPTS: Record<string, Set<string>> = {
-	sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U"]),
+	sudo: new Set([
+		"-u",
+		"-g",
+		"-h",
+		"-p",
+		"-C",
+		"-D",
+		"-R",
+		"-T",
+		"-r",
+		"-t",
+		"-U",
+		"--user",
+		"--group",
+		"--host",
+		"--prompt",
+		"--close-from",
+		"--chdir",
+		"--chroot",
+		"--role",
+		"--type",
+		"--other-user",
+		"--command-timeout",
+	]),
 	doas: new Set(["-u", "-C"]),
-	env: new Set(["-u", "-C", "-S"]),
-	nice: new Set(["-n"]),
+	exec: new Set(["-a"]),
+	env: new Set(["-u", "-C", "-S", "-a", "-P", "--unset", "--chdir", "--argv0"]),
+	nice: new Set(["-n", "--adjustment"]),
 	timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
-	xargs: new Set(["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"]),
-	stdbuf: new Set(["-i", "-o", "-e"]),
-	ionice: new Set(["-c", "-n", "-p"]),
+	xargs: new Set([
+		"-n",
+		"-I",
+		"-P",
+		"-L",
+		"-s",
+		"-d",
+		"-E",
+		"-a",
+		"--max-args",
+		"--max-procs",
+		"--max-chars",
+		"--delimiter",
+		"--arg-file",
+		"--process-slot-var",
+	]),
+	stdbuf: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]),
+	ionice: new Set([
+		"-c",
+		"-n",
+		"-p",
+		"-P",
+		"-u",
+		"--class",
+		"--classdata",
+		"--pid",
+		"--pgid",
+		"--uid",
+	]),
+	watch: new Set(["-n", "--interval"]),
+	flock: new Set(["-w", "-E", "--timeout", "--wait", "--conflict-exit-code"]),
+	strace: new Set([
+		"-o",
+		"-e",
+		"-p",
+		"-s",
+		"-u",
+		"-E",
+		"-a",
+		"-b",
+		"-I",
+		"-P",
+		"-S",
+		"-O",
+		"-X",
+		"-U",
+		"--output",
+		"--trace",
+		"--abbrev",
+		"--env",
+		"--user",
+		"--string-limit",
+		"--signal",
+		"--status",
+		"--inject",
+		"--fault",
+		"--trace-path",
+		"--summary-sort-by",
+		"--columns",
+		"--attach",
+		"--raw",
+		"--verbose",
+		"--read",
+		"--write",
+	]),
+	pkexec: new Set(["-u", "--user"]),
+	runuser: new Set([
+		"-u",
+		"-g",
+		"-G",
+		"-s",
+		"-w",
+		"--user",
+		"--group",
+		"--supp-group",
+		"--shell",
+		"--whitelist-environment",
+	]),
 };
 /** Wrappers whose first positional argument is not the wrapped command. */
 const WRAPPER_POSITIONALS: Record<string, number> = { timeout: 1 };
+/** Wrappers that can run a `-c` / `--command` string through a shell. */
+const COMMAND_STRING_WRAPPERS = new Set(["flock", "runuser"]);
 const WRAPPERS = new Set([
 	"sudo",
 	"doas",
@@ -82,7 +183,34 @@ const WRAPPERS = new Set([
 	"setsid",
 	"stdbuf",
 	"ionice",
+	"watch",
+	"flock",
+	"strace",
+	"pkexec",
+	"runuser",
 ]);
+
+/** A short-option cluster whose last letter takes the next token (`-nu root`, `-fo out`). */
+function clusterTakesNext(opt: string, withArg: Set<string>): boolean {
+	if (!/^-[A-Za-z]{2,}$/.test(opt)) return false;
+	for (let k = 1; k < opt.length; k++) {
+		if (withArg.has(`-${opt[k]}`)) return k === opt.length - 1;
+	}
+	return false;
+}
+
+/** The shell string a `-c` / `--command[=]` option carries, with the tokens it consumed. */
+function commandString(
+	tok: string,
+	following: string | undefined,
+): { value: string; used: number } | null {
+	if (tok === "-c" || tok === "--command" || /^-[A-Za-z]+c$/.test(tok)) {
+		return following === undefined ? null : { value: following, used: 2 };
+	}
+	if (tok.startsWith("--command=")) return { value: tok.slice(10), used: 1 };
+	const attached = /^-c([\s\S]+)$/.exec(tok);
+	return attached === null ? null : { value: attached[1] as string, used: 1 };
+}
 
 /** `env -S` / `--split-string`: the string is re-split into a command, so the wrapped command hides in it. */
 function envSplitString(
@@ -111,6 +239,9 @@ function stripPrefix(seg: Segment): Segment {
 		if (!WRAPPERS.has(name)) break;
 		i++;
 		const withArg = WRAPPER_ARG_OPTS[name] ?? new Set<string>();
+		let lead = name === "runuser" || name === "flock" ? 1 : 0;
+		let userGiven = false;
+		let execForm = false;
 		while (i < seg.length) {
 			const next = seg[i] as string;
 			const split = name === "env" ? envSplitString(next, seg[i + 1]) : null;
@@ -118,14 +249,34 @@ function stripPrefix(seg: Segment): Segment {
 				const words = toSegments(split.value.replace(/\\_/g, " ")).flat();
 				return stripPrefix([...words, ...seg.slice(i + split.used)]);
 			}
+			const cmdStr = COMMAND_STRING_WRAPPERS.has(name) ? commandString(next, seg[i + 1]) : null;
+			if (cmdStr !== null) {
+				return stripPrefix(["sh", "-c", cmdStr.value, ...seg.slice(i + cmdStr.used)]);
+			}
 			if (next === "--") {
 				i++;
+				if (lead > 0 && !userGiven) {
+					lead--;
+					i++;
+					continue;
+				}
 				break;
 			}
-			if (next.startsWith("-") && next.length > 1) {
-				i += withArg.has(next) ? 2 : 1;
+			if (name === "runuser" && next === "-") i++;
+			else if (next.startsWith("-") && next.length > 1) {
+				if (name === "runuser" && (/^--user(=|$)/.test(next) || /^-[A-Za-z]*u/.test(next))) {
+					userGiven = true;
+				}
+				if (name === "watch" && (next === "-x" || next === "--exec")) execForm = true;
+				i += withArg.has(next) || clusterTakesNext(next, withArg) ? 2 : 1;
 			} else if (name === "env" && ASSIGNMENT_RE.test(next)) i++;
-			else break;
+			else if (lead > 0 && !userGiven) {
+				lead--;
+				i++;
+			} else break;
+		}
+		if (name === "watch" && !execForm && i < seg.length) {
+			return stripPrefix(["sh", "-c", seg.slice(i).join(" ")]);
 		}
 		i += Math.min(WRAPPER_POSITIONALS[name] ?? 0, Math.max(0, seg.length - i));
 	}
@@ -334,6 +485,47 @@ function matchKinds(seg: Segment, kinds: Set<string>, opts: MatchOptions): strin
 	return null;
 }
 
+const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
+/** Commands run by `find -exec` / `-execdir` / `-ok` / `-okdir`, up to the `;` or `+` terminator. */
+function findExecCommands(args: string[]): Segment[] {
+	const out: Segment[] = [];
+	for (let i = 0; i < args.length; i++) {
+		if (!FIND_EXEC.has(args[i] as string)) continue;
+		let end = i + 1;
+		while (end < args.length && args[end] !== ";" && args[end] !== "+") end++;
+		out.push(args.slice(i + 1, end));
+		i = end;
+	}
+	return out;
+}
+
+function segmentKind(
+	seg: Segment,
+	kinds: Set<string>,
+	opts: MatchOptions,
+	depth: number,
+): string | null {
+	if (depth > MAX_DEPTH) return kinds.values().next().value ?? null;
+	const kind = matchKinds(seg, kinds, opts);
+	if (kind !== null) return kind;
+	const cmd = stripPrefix(seg);
+	if (cmd.length === 0) return null;
+	const name = base(cmd[0] as string);
+	const inner = innerCommand(name, cmd.slice(1));
+	if (inner !== null) {
+		const nested = firstKind(inner, kinds, opts, depth + 1);
+		if (nested !== null) return nested;
+	}
+	if (name === "find") {
+		for (const exec of findExecCommands(cmd.slice(1))) {
+			const nested = segmentKind(exec, kinds, opts, depth + 1);
+			if (nested !== null) return nested;
+		}
+	}
+	return null;
+}
+
 function firstKind(
 	command: string,
 	kinds: Set<string>,
@@ -342,15 +534,8 @@ function firstKind(
 ): string | null {
 	if (depth > MAX_DEPTH) return kinds.values().next().value ?? null;
 	for (const seg of toSegments(command)) {
-		const kind = matchKinds(seg, kinds, opts);
+		const kind = segmentKind(seg, kinds, opts, depth);
 		if (kind !== null) return kind;
-		const cmd = stripPrefix(seg);
-		if (cmd.length === 0) continue;
-		const inner = innerCommand(base(cmd[0] as string), cmd.slice(1));
-		if (inner !== null) {
-			const nested = firstKind(inner, kinds, opts, depth + 1);
-			if (nested !== null) return nested;
-		}
 	}
 	return null;
 }
