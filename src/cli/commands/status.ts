@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { type BackendEnv, daemonSummary, formatDaemonSummary } from "../../core/daemon/summary.js";
 import { classifyDrift, type DriftReport } from "../../core/drift.js";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
@@ -291,6 +292,21 @@ export function printSummarizeResults(results: SummarizeResult[], resolverName: 
 	}
 }
 
+/** Daemon health: installed, last tick, recorded conflict paths. Advisory; never throws. */
+export async function printDaemonSection(
+	env: BackendEnv & { stateDir?: string } = {},
+): Promise<void> {
+	try {
+		const summary = await daemonSummary(env);
+		console.log(pc.dim("\nDaemon:"));
+		for (const l of formatDaemonSummary(summary)) {
+			console.log(summary.conflict && l.startsWith("conflict") ? pc.yellow(`  ${l}`) : `  ${l}`);
+		}
+	} catch {
+		// Daemon state is advisory; never fail status over it.
+	}
+}
+
 /**
  * Registers the "status" subcommand on the CLI program.
  */
@@ -393,6 +409,8 @@ export function registerStatusCommand(program: Command): void {
 				if (!(await loadSyncConfig(syncRepoDir)).plugins) {
 					console.log(pc.dim("plugins: not synced (tools/sync-config.json)"));
 				}
+
+				await printDaemonSection();
 
 				// Tool status from manifest
 				const manifestPath = path.join(syncRepoDir, "tools", "manifest.json");
