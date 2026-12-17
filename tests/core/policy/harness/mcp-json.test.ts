@@ -207,7 +207,7 @@ describe("apply into real files", () => {
 		);
 		const p = policy([STDIO, HTTP]);
 		const render = renderHarness("opencode", p, ctx(fx.home));
-		expect(render.files).toHaveLength(2);
+		expect(render.files.filter((f) => f.path === file)).toHaveLength(2);
 		for (const { path: target, ...rest } of render.files) {
 			await writeOwned({ ...rest, file: target, backupRoot: backupRoot() });
 		}
