@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
+import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { enforcePiGateway, type PiGatewayReport } from "../../core/pi-gateway-policy.js";
 import { loadSyncConfig, type SyncConfig } from "../../core/sync-config.js";
@@ -65,22 +66,52 @@ export async function pullPiGatewayReports(
  * Delegates to syncPull from the sync engine.
  */
 export async function handlePull(options: PullOptions): Promise<SyncPullResult> {
-	const environments = getEnabledEnvironmentInstances();
+	const enabled = getEnabledEnvironmentInstances();
 	const syncRepoDir = options.repoPath ?? getSyncRepoDir();
 	try {
 		return await withSyncLock(
 			syncRepoDir,
-			() =>
-				syncPull({
+			async () => {
+				const first = options.dryRun
+					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
+					: await gateFirstEnables(enabled, syncRepoDir, options.env);
+				const blocked = Object.keys(first.errors).length > 0;
+				for (const note of first.notes) console.log(pc.yellow(note));
+				if (blocked) process.exitCode = 1;
+				if (options.env && !enabled.some((e) => e.id === options.env)) {
+					process.exitCode = 1;
+					return {
+						backupDir: "",
+						filesApplied: 0,
+						message: `Nothing pulled: environment "${options.env}" is not enabled.`,
+						fileChanges: [],
+					};
+				}
+				if (
+					first.pullable.length === 0 ||
+					(options.env && !first.pullable.some((e) => e.id === options.env))
+				) {
+					// Never hand syncPull an empty list: it would fall back to the legacy claude path.
+					return {
+						backupDir: "",
+						filesApplied: 0,
+						message: "Nothing pulled: every environment is blocked by first-enable migration.",
+						fileChanges: [],
+						errors: first.errors,
+					};
+				}
+				const result = await syncPull({
 					claudeDir: options.claudeDir ?? getClaudeDir(),
 					syncRepoDir,
-					environments,
+					environments: first.pullable,
 					dryRun: options.dryRun,
 					filterEnv: options.env,
 					verbose: options.verbose,
 					force: options.force,
 					noProvision: options.noProvision,
-				}),
+				});
+				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
+			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
 		);
 	} catch (error) {
