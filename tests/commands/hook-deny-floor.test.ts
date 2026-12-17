@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { handleDenyFloor } from "../../src/cli/commands/hook.js";
-import { GAP_BLOCKED } from "../core/policy/deny-floor-gaps.js";
+import { GAP_BLOCKED, OVERSIZE_BLOCKED } from "../core/policy/deny-floor-gaps.js";
 
 const CLI = path.resolve(__dirname, "../../dist/cli.js");
 
@@ -64,6 +64,14 @@ describe("ai-sync hook deny-floor (built CLI)", () => {
 			expect(runHook(bash(command)).status, command).toBe(0);
 		}
 	}, 120_000);
+
+	it("blocks input over the matcher limits and names the limit (#519)", () => {
+		for (const { command } of OVERSIZE_BLOCKED) {
+			const r = runHook(bash(command));
+			expect(r.status).toBe(2);
+			expect(r.stderr).toMatch(/more than \d+ (characters|words)/);
+		}
+	});
 
 	it("allows a harmless listing", () => {
 		expect(runHook(bash("ls -la")).status).toBe(0);

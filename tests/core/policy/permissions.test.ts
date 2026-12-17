@@ -9,7 +9,7 @@ import {
 	resolveAllow,
 } from "../../../src/core/policy/permissions.js";
 import type { FloorRule, Permissions } from "../../../src/core/policy/schema.js";
-import { GAP_ALLOWED, GAP_BLOCKED } from "./deny-floor-gaps.js";
+import { AT_LIMIT_ALLOWED, GAP_ALLOWED, GAP_BLOCKED, OVERSIZE_BLOCKED } from "./deny-floor-gaps.js";
 
 const prov = { source: "import:test", addedAt: "2026-11-30T00:00:00Z" };
 const FLOOR: FloorRule[] = [
@@ -152,6 +152,23 @@ describe("matchDenyFloor shell-syntax gaps (#478)", () => {
 
 	it.each(GAP_ALLOWED)("allows %j", (cmd) => {
 		expect(matchDenyFloor(cmd, FLOOR)).toBeNull();
+	});
+});
+
+describe("matchDenyFloor input bounds (#519)", () => {
+	it.each(OVERSIZE_BLOCKED)("blocks input $name, naming the limit", ({ command }) => {
+		const hit = matchDenyFloor(command, FLOOR);
+		expect(hit?.ruleId).toBe("rm-root");
+		expect(hit?.message).toMatch(/more than \d+ (characters|words)/);
+	});
+
+	it.each(AT_LIMIT_ALLOWED)("allows input $name", ({ command }) => {
+		expect(matchDenyFloor(command, FLOOR)).toBeNull();
+	});
+
+	it("reports an unparsable command as blocked instead of throwing", () => {
+		const hit = matchDenyFloor(["echo $", "{a"].join(""), FLOOR);
+		expect(hit?.message).toContain("could not be parsed");
 	});
 });
 

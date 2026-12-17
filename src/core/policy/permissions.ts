@@ -911,9 +911,22 @@ function firstKind(
 	return fedKind(entries, kinds, opts, depth);
 }
 
+/** Commands longer than this (UTF-16 units) are not parsed: blocked (fail closed). */
+export const MAX_COMMAND_LENGTH = 262_144;
+/** Commands with more words than this are not parsed: blocked (fail closed). */
+export const MAX_WORDS = 50_000;
+
+/** Why the matcher refuses to parse a command, or null when it is within bounds. */
+function overLimit(command: string): string | null {
+	if (command.length > MAX_COMMAND_LENGTH) return `more than ${MAX_COMMAND_LENGTH} characters`;
+	const words = command.match(/[^\s;&|()]+/g)?.length ?? 0;
+	return words > MAX_WORDS ? `more than ${MAX_WORDS} words` : null;
+}
+
 /**
  * Return the first floor rule a command violates, or `null`. Matching is driven by each
- * rule's `kind`; the hit carries the rule's own `id`.
+ * rule's `kind`; the hit carries the rule's own `id`. Fail closed: a command over the input
+ * limits, or one the parser cannot handle, is a hit on the first rule.
  */
 export function matchDenyFloor(
 	command: string,
@@ -923,7 +936,18 @@ export function matchDenyFloor(
 	if (floor.length === 0 || command.trim() === "") return null;
 	const byKind = new Map<string, FloorRule>();
 	for (const rule of floor) if (!byKind.has(rule.kind)) byKind.set(rule.kind, rule);
-	const kind = firstKind(command, new Set(byKind.keys()), opts, 0);
+	const refuse = (why: string): FloorHit => ({
+		ruleId: (floor[0] as FloorRule).id,
+		message: `Blocked by the deny floor (${(floor[0] as FloorRule).id}): the command ${why}, so it cannot be checked. Split it into smaller commands.`,
+	});
+	const limit = overLimit(command);
+	if (limit !== null) return refuse(`has ${limit}`);
+	let kind: string | null;
+	try {
+		kind = firstKind(command, new Set(byKind.keys()), opts, 0);
+	} catch {
+		return refuse("could not be parsed");
+	}
 	if (kind === null) return null;
 	const rule = byKind.get(kind) as FloorRule;
 	return {
