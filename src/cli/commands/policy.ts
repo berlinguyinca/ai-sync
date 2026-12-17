@@ -40,8 +40,8 @@ import {
 } from "../../core/policy/ingest-structured.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
 import { importMcp } from "../../core/policy/mcp.js";
-import { shouldReport } from "../../core/policy/reported-state.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
+import { shouldReport } from "../../core/policy/reported-state.js";
 import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
 import {
 	type MigrateResult,
