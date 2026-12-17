@@ -6,6 +6,7 @@ import {
 	renderClaudeMcp,
 	renderOpenCodeMcp,
 } from "../../../../src/core/policy/harness/mcp-json.js";
+import { renderPiMcp } from "../../../../src/core/policy/harness/mcp-toml.js";
 import type { McpServer, Policy } from "../../../../src/core/policy/schema.js";
 import { planOwned, writeOwned } from "../../../../src/core/policy/write.js";
 import { getStateDir } from "../../../../src/platform/paths.js";
@@ -58,6 +59,54 @@ afterEach(async () => {
 	if (prevCfg === undefined) delete process.env.XDG_CONFIG_HOME;
 	else process.env.XDG_CONFIG_HOME = prevCfg;
 	await fx.cleanup();
+});
+
+describe("keepLocalMcp", () => {
+	const keep = { ...ctx("/unused"), keepLocalMcp: true };
+
+	it("OpenCode keeps a local server next to policy servers", async () => {
+		const dir = path.join(fx.home, ".config", "opencode");
+		await fs.mkdir(dir, { recursive: true });
+		await fs.writeFile(
+			path.join(dir, "opencode.json"),
+			JSON.stringify({ mcp: { localonly: { type: "local", command: ["x"] } } }),
+		);
+		const f = renderOpenCodeMcp(policy([STDIO]), { ...keep, home: fx.home }).files[0];
+		expect(Object.keys((f?.next as { mcp: object }).mcp)).toEqual(["localonly", "files"]);
+	});
+
+	it("Pi keeps a local server in mcp.json", async () => {
+		const prev = process.env.PI_CODING_AGENT_DIR;
+		const piDir = path.join(fx.home, ".pi", "agent");
+		process.env.PI_CODING_AGENT_DIR = piDir;
+		try {
+			await fs.mkdir(piDir, { recursive: true });
+			await fs.writeFile(
+				path.join(piDir, "mcp.json"),
+				JSON.stringify({ mcpServers: { localonly: { command: "x" } } }),
+			);
+			const f = renderPiMcp(policy([STDIO]), keep).files[0];
+			expect(Object.keys((f?.next as { mcpServers: object }).mcpServers)).toEqual([
+				"localonly",
+				"files",
+			]);
+		} finally {
+			if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = prev;
+		}
+	});
+
+	it("throws on an unparseable config instead of dropping its servers", async () => {
+		await fs.writeFile(path.join(fx.home, ".claude.json"), "{ not json");
+		expect(() => renderClaudeMcp(policy([STDIO]), { ...keep, home: fx.home })).toThrow(
+			/cannot parse/,
+		);
+	});
+
+	it("treats a missing config as no local servers", () => {
+		const f = renderClaudeMcp(policy([STDIO]), { ...keep, home: fx.home }).files[0];
+		expect(Object.keys((f?.next as { mcpServers: object }).mcpServers)).toEqual(["files"]);
+	});
 });
 
 describe("renderClaudeMcp", () => {
