@@ -93,8 +93,8 @@ Index: [`docs/memory/MEMORY.md`](docs/memory/MEMORY.md).
 
 Memory types (mempalace wings):
 - **semantic** — codebase facts, architecture, conventions
-- **episodic** — session diary (`docs/memory/diary/`), in-flight project status
-- **procedural** — playbooks, runbooks, recipes (also see SKILL.md files)
+- **episodic** — session diary (`docs/memory/diary/`, created with the first entry), in-flight project status
+- **procedural** — playbooks, runbooks, recipes (also see `skills/sync.claude.md` and `skills/sync.opencode.md`)
 - **synthesis** — lessons learned (feedback patterns, anti-patterns, gotchas)
 
-Read memories relevant to your task at session start. Write new memories by adding/editing files in `docs/memory/` and updating the index. Mempalace MCP layer (`mempalace search`, `mempalace traverse`, `mempalace kg_query`) is auto-installed on first run via pipx/uv/pip (opt out: `AUTOSPEC_SKIP_MEMPALACE_INSTALL=1`).
+Read memories relevant to your task at session start. Write new memories by adding/editing files in `docs/memory/` and updating the index. Mempalace MCP layer (`mempalace search`, `mempalace traverse`, `mempalace kg_query`) is installed by the external autospec tooling on its first run, via pipx/uv/pip (opt out: `AUTOSPEC_SKIP_MEMPALACE_INSTALL=1`).
