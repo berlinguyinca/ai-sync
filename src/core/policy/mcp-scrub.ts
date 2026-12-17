@@ -275,10 +275,31 @@ function redactInline(text: string, ctx: SecretCtx, fb: string): string {
 	});
 	out = out.replace(
 		FLAGVAL_RE,
-		(m, lead: string, flag: string, cq: string, ws: string, val: string) => {
+		(
+			m,
+			lead: string,
+			flag: string,
+			cq: string,
+			ws: string,
+			val: string,
+			at: number,
+			whole: string,
+		) => {
 			const { quote, bare } = unquote(val);
 			const key = flag.replace(/^-+/, "");
 			const head = `${lead}${flag}${cq}${ws}`;
+			if (quote === "'" || quote === '"') {
+				// Glued curl idiom `-H 'Name: Scheme '"$REF"`: the quoted part holds no value and the
+				// glued tail is one safe reference; redactHeaders makes the final call.
+				const rest = whole.slice(at + m.length);
+				if (
+					rest !== "" &&
+					!/^\s/.test(rest) &&
+					/^[A-Za-z0-9_-]+:\s*(?:(?:Bearer|Basic)\s+)?$/i.test(bare) &&
+					gluedTailIsSafeRef(rest.slice(0, skipWord(rest, 0)))
+				)
+					return m;
+			}
 			if (!SENSITIVE.test(key)) {
 				// Fail closed: a quoted payload after any flag may itself be a command line.
 				return quote === "" ? m : `${head}${quote}${scrubValue(bare, ctx, fb)}${quote}`;
@@ -350,7 +371,11 @@ function skipWord(text: string, from: number): number {
  * quote glued to more text (`"…"tail"`, `'…'\\''tail'`, `'…'"$TOKEN"`) is not the real end: fail
  * closed and take the rest of that shell word, so the tail cannot leak but later arguments stay.
  */
-function headerValue(text: string, start: number, lead: string): { val: string; glued: boolean } {
+function headerValue(
+	text: string,
+	start: number,
+	lead: string,
+): { val: string; glued: boolean; head: string; tail: string } {
 	const re =
 		lead === '"'
 			? HEADER_VALUE_DQ_RE
@@ -367,8 +392,32 @@ function headerValue(text: string, start: number, lead: string): { val: string; 
 		text[end] === lead &&
 		next !== undefined &&
 		!/[\s,;)\]}&|]/.test(next);
+	const closeAt = end;
 	if (glued) end = skipWord(text, end + 1);
-	return { val: text.slice(start, end), glued };
+	return {
+		val: text.slice(start, end),
+		glued,
+		head: text.slice(start, closeAt),
+		tail: glued ? text.slice(closeAt + 1, end) : "",
+	};
+}
+
+/** True when the glued tail is exactly one safe reference, bare or in double quotes. */
+function gluedTailIsSafeRef(tail: string): boolean {
+	const inner =
+		tail.length >= 2 && tail.startsWith('"') && tail.endsWith('"') ? tail.slice(1, -1) : tail;
+	return !/\s/.test(inner) && safeRef(inner);
+}
+
+/**
+ * `=` leads a header name only after a header-carrying word (`--header=`, `-H=`, `HTTP_HEADERS=`,
+ * quoted spellings, and body/cookie flags that carry whole header lines). Fail closed: any word
+ * naming a header, data, cookie or body keeps the redaction; plain `--scope=auth:read` does not.
+ */
+function eqLeadsHeader(text: string, eqAt: number): boolean {
+	const before = text.slice(Math.max(0, eqAt - 80), eqAt);
+	const word = /(?:^|[^A-Za-z0-9_.-])['"]?([A-Za-z0-9_.-]+)['"]?$/.exec(before)?.[1] ?? "";
+	return HEADER_FLAGS.has(word) || /^-[Hbd]/.test(word) || /(header|data|cookie|body)/i.test(word);
 }
 
 /** Sensitive `Name: value` pairs in free text: the whole value (to the closing quote) goes. */
@@ -379,13 +428,19 @@ function redactHeaders(text: string, ctx: SecretCtx, fb: string): string {
 		const [whole = "", lead = "", name = "", ws = ""] = m;
 		const start = (m.index ?? 0) + whole.length;
 		if (start < last || !SENSITIVE.test(name)) continue;
-		const { val, glued } = headerValue(text, start, lead);
+		if (lead === "=" && !eqLeadsHeader(text, m.index ?? 0)) continue;
+		const { val, glued, head, tail } = headerValue(text, start, lead);
 		if (val.trim() === "") continue;
 		const scheme = /^(?:Bearer|Basic)\s+/i.exec(val)?.[0] ?? "";
 		const body = val.slice(scheme.length);
 		const lone = refName(body.trim()) !== null;
-		if (!glued && (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)))
+		if (glued) {
+			// Keep only the exact idiom `'Name: Scheme '"$REF"`: nothing but the scheme before the
+			// closing quote and one safe reference after it. Any other glued tail stays redacted.
+			if (head === scheme && gluedTailIsSafeRef(tail)) continue;
+		} else if (lone ? safeRef(body) : refsAllUpper(body) && !refsHideSecret(body, true)) {
 			continue;
+		}
 		out += `${text.slice(last, m.index)}${lead}${name}:${ws}${scheme}${placeholder(ctx, name, fb)}${glued ? lead : ""}`;
 		last = start + val.length;
 	}
