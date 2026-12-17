@@ -118,6 +118,15 @@ describe("daemon tick", () => {
 		expect(agents).toContain("Be terse.");
 	});
 
+	it("reports blocked and neither pulls nor pushes when an env holds a secret", async () => {
+		await fs.writeFile(path.join(a.home, ".codex", "config.toml"), `token = "${ghToken}"\n`);
+		const before = await remoteHead();
+		const result = await tickOn(a);
+		expect(result.kind).toBe("blocked");
+		expect(JSON.stringify(result)).not.toContain(ghToken);
+		expect(await remoteHead()).toBe(before);
+	});
+
 	it("returns idle and makes no commits when nothing changed", async () => {
 		await writeRule(a.repoDir, "style", "Be terse.");
 		await tickOn(a);

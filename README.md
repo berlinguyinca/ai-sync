@@ -291,9 +291,14 @@ Manage which tool environments are synced.
 ai-sync env list              # show all environments and their status
 ai-sync env enable codex      # enable Codex syncing
 ai-sync env enable opencode   # enable OpenCode syncing
-ai-sync env disable codex     # disable Codex syncing
-ai-sync env disable opencode  # disable OpenCode syncing
+ai-sync env disable codex     # only works while ~/.codex is absent (see below)
 ```
+
+Installed harnesses (claude, codex, opencode, pi) are enabled automatically while their
+config directory exists, so `env disable` cannot turn them off. On first enable, `pull`
+secret-scans the local files and pushes them. A finding blocks that harness (nothing is
+pushed or pulled for it) until fixed. If the repo already holds that harness's files from
+another machine, they are pulled first and nothing is pushed. Antigravity stays opt-in.
 
 ### `ai-sync migrate`
 
