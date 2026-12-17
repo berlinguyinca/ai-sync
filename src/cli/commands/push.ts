@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import pc from "picocolors";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
+import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import type { SecretFinding } from "../../core/secret-scan.js";
 import type { SyncPushResult } from "../../core/sync-engine.js";
@@ -28,21 +29,42 @@ export interface PushOptions {
  * Delegates to syncPush from the sync engine.
  */
 export async function handlePush(options: PushOptions): Promise<SyncPushResult> {
-	const environments = getEnabledEnvironmentInstances();
+	const enabled = getEnabledEnvironmentInstances();
 	const syncRepoDir = options.repoPath ?? getSyncRepoDir();
 	try {
 		const result = await withSyncLock(
 			syncRepoDir,
-			() =>
-				syncPush({
+			async (): Promise<SyncPushResult> => {
+				// Same first-enable gate as pull: never push an env that was not migrated or is blocked.
+				const first = options.dryRun
+					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
+					: await gateFirstEnables(enabled, syncRepoDir, options.env);
+				for (const note of first.notes) console.log(pc.yellow(note));
+				const blocked = Object.keys(first.errors).length > 0;
+				if (
+					blocked &&
+					(first.pullable.length === 0 ||
+						(options.env && !first.pullable.some((e) => e.id === options.env)))
+				) {
+					return {
+						filesUpdated: 0,
+						pushed: false,
+						message: "Nothing pushed: blocked by first-enable migration.",
+						fileChanges: [],
+						errors: first.errors,
+					};
+				}
+				const pushed = await syncPush({
 					claudeDir: options.claudeDir ?? getClaudeDir(),
 					syncRepoDir,
-					environments,
+					environments: first.pullable,
 					dryRun: options.dryRun,
 					filterEnv: options.env,
 					verbose: options.verbose,
 					skipDiscovery: options.skipDiscovery,
-				}),
+				});
+				return blocked ? { ...pushed, errors: { ...first.errors, ...pushed.errors } } : pushed;
+			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
 		);
 		if (result.errors) process.exitCode = 1;

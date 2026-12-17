@@ -1,14 +1,14 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { fetchRemote, getStatus } from "../git/repo.js";
-import { ensureStateDir } from "../platform/paths.js";
+import { ensureStateDir, getClaudeDir } from "../platform/paths.js";
 import { makeAllowlistFn } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
 import { detectRepoVersion } from "./migration.js";
 import { scanDirectory } from "./scanner.js";
 import { type SecretFinding, scanForSecrets } from "./secret-scan.js";
 import { loadSyncConfig } from "./sync-config.js";
-import { readLocalFile, syncPush } from "./sync-engine.js";
+import { readLocalFile, syncPull, syncPush } from "./sync-engine.js";
 
 const FIRST_ENABLE_FILE = "first-enable.json";
 
@@ -16,6 +16,8 @@ const FIRST_ENABLE_FILE = "first-enable.json";
 export type FirstEnableResult =
 	| { kind: "already-enabled"; pushed: 0 }
 	| { kind: "pushed"; pushed: number; scanSkipped: string[] }
+	/** The repo already held this env's content: it was pulled, nothing was pushed. */
+	| { kind: "pulled-first"; pushed: 0 }
 	/** Scan is clean but the remote is ahead, so nothing was pushed; retried on the next run. */
 	| { kind: "deferred"; pushed: 0; reason: string }
 	| { kind: "blocked"; findings: SecretFinding[] };
@@ -123,14 +125,23 @@ export async function firstEnable(
 		};
 	}
 
-	// Content other machines already published for this env must be pulled first: pushing a
-	// local mirror that lacks it would prune it from the repo (syncPush removes missing files).
+	// Content other machines already published must be pulled before anything is pushed:
+	// syncPush prunes repo files that are missing locally. Pull it now, then record the env.
 	if (await repoHoldsContent(env, ctx)) {
-		return {
-			kind: "deferred",
-			pushed: 0,
-			reason: `the sync repo already holds ${env.id} content; it is pulled first, not overwritten`,
-		};
+		const pull = await syncPull({
+			claudeDir: getClaudeDir(),
+			syncRepoDir: ctx.syncRepoDir,
+			environments: [env],
+			filterEnv: env.id,
+			noProvision: true,
+		});
+		if (pull.conflict || pull.conflicts?.length || pull.errors) {
+			throw new Error(
+				`first enable of ${env.id}: pulling existing content did not complete cleanly`,
+			);
+		}
+		await recordFirstEnabled(env.id, ctx);
+		return { kind: "pulled-first", pushed: 0 };
 	}
 
 	const result = await syncPush({
@@ -187,6 +198,9 @@ export async function gateFirstEnables(
 					`blocked by ${outcome.findings.length} secret finding(s): ${list}. Nothing was pushed and ${env.id} was not pulled.`;
 				gate.findings.push(...outcome.findings);
 				continue;
+			}
+			if (outcome.kind === "pulled-first") {
+				gate.notes.push(`first enable of ${env.id}: pulled existing repo content (nothing pushed)`);
 			}
 			if (outcome.kind === "pushed") {
 				gate.notes.push(`first enable of ${env.id}: pushed ${outcome.pushed} file(s)`);

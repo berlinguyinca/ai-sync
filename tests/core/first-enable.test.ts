@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handlePull } from "../../src/cli/commands/pull.js";
+import { handlePush } from "../../src/cli/commands/push.js";
 import { getEnabledEnvironments } from "../../src/core/env-config.js";
 import { getEnvironmentById } from "../../src/core/environment.js";
 import { firstEnable, readFirstEnabled } from "../../src/core/first-enable.js";
@@ -131,27 +132,35 @@ describe("firstEnable", () => {
 });
 
 describe("first enable with existing remote content for the env", () => {
-	it("defers instead of pruning what other machines published", async () => {
+	async function publishCodexFromOtherMachine(): Promise<void> {
 		await fs.mkdir(path.join(fx.repoDir, "codex"), { recursive: true });
 		await fs.writeFile(path.join(fx.repoDir, "codex", "hooks.json"), '{"from":"machine A"}\n');
 		await exec("git", ["add", "codex/hooks.json"], { cwd: fx.repoDir });
 		await exec("git", ["commit", "-m", "codex from A"], { cwd: fx.repoDir });
 		await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
 		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+	}
+	const remoteTree = async (): Promise<string> =>
+		(await exec("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: fx.remoteDir })).stdout;
+
+	it("pulls the content first, pushes nothing and records the env", async () => {
+		await publishCodexFromOtherMachine();
 		const before = await remoteHead();
 		const result = await firstEnable(codex(), { syncRepoDir: fx.repoDir });
-		expect(result.kind).toBe("deferred");
+		expect(result.kind).toBe("pulled-first");
 		expect(await remoteHead()).toBe(before);
-		const tree = (
-			await exec("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: fx.remoteDir })
-		).stdout;
-		expect(tree).toContain("codex/hooks.json");
-		await handlePull({ repoPath: fx.repoDir, noProvision: true });
-		process.exitCode = undefined;
+		expect(await remoteTree()).toContain("codex/hooks.json");
 		expect(await fs.readFile(path.join(fx.home, ".codex", "hooks.json"), "utf-8")).toContain(
 			"machine A",
 		);
-		expect(await remoteHead()).toBe(before);
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("codex");
+	});
+
+	it("push never prunes another machine's content for a newly enabled env", async () => {
+		await publishCodexFromOtherMachine();
+		await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+		process.exitCode = undefined;
+		expect(await remoteTree()).toContain("codex/hooks.json");
 	});
 });
 
