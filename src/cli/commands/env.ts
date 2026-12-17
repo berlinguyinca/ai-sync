@@ -77,6 +77,15 @@ export function registerEnvCommand(program: Command): void {
 				return;
 			}
 			setEnabledEnvironments(updated);
+			if (getEnabledEnvironments().includes(id)) {
+				console.error(
+					pc.yellow(
+						`${env.displayName} stays enabled while its config directory exists (installed harnesses are enabled automatically)`,
+					),
+				);
+				process.exitCode = 1;
+				return;
+			}
 			console.log(pc.green(`Disabled ${env.displayName}`));
 		});
 

@@ -1,0 +1,218 @@
+import { execFile } from "node:child_process";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { handlePull } from "../../src/cli/commands/pull.js";
+import { handlePush } from "../../src/cli/commands/push.js";
+import { getEnabledEnvironments } from "../../src/core/env-config.js";
+import { getEnvironmentById } from "../../src/core/environment.js";
+import { firstEnable, readFirstEnabled } from "../../src/core/first-enable.js";
+import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
+
+const exec = promisify(execFile);
+// Split so this test file itself never trips a scanner.
+const TOKEN = `ghp_${"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"}`;
+
+let fx: SyncFixture;
+let saved: Record<string, string | undefined>;
+
+async function remoteHead(): Promise<string> {
+	return (await exec("git", ["rev-parse", "main"], { cwd: fx.remoteDir })).stdout.trim();
+}
+
+beforeEach(async () => {
+	fx = await createSyncFixture({ envs: ["claude", "codex"] });
+	saved = {
+		HOME: process.env.HOME,
+		CODEX_HOME: process.env.CODEX_HOME,
+		XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+		XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+		PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+		AI_SYNC_INSTALL_DIR: process.env.AI_SYNC_INSTALL_DIR,
+	};
+	process.env.HOME = fx.home;
+	process.env.CODEX_HOME = path.join(fx.home, ".codex");
+	process.env.XDG_STATE_HOME = path.join(fx.home, ".state");
+	process.env.XDG_CONFIG_HOME = path.join(fx.home, ".config");
+	process.env.PI_CODING_AGENT_DIR = path.join(fx.home, ".pi", "agent");
+	process.env.AI_SYNC_INSTALL_DIR = path.join(fx.home, "install");
+	await fs.mkdir(process.env.AI_SYNC_INSTALL_DIR, { recursive: true });
+	// A v2 multi-environment repo, pushed to the remote.
+	await fs.writeFile(path.join(fx.repoDir, ".sync-version"), "2\n");
+	await exec("git", ["add", ".sync-version"], { cwd: fx.repoDir });
+	await exec("git", ["commit", "-m", "v2"], { cwd: fx.repoDir });
+	await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
+});
+
+afterEach(async () => {
+	for (const [k, v] of Object.entries(saved)) {
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+	await fx.cleanup();
+});
+
+describe("getEnabledEnvironments auto-enable", () => {
+	it("adds codex when ~/.codex exists although .environments.json lists only claude", async () => {
+		await fs.writeFile(
+			path.join(process.env.AI_SYNC_INSTALL_DIR as string, ".environments.json"),
+			JSON.stringify(["claude"]),
+		);
+		expect(getEnabledEnvironments()).toEqual(["claude", "codex"]);
+	});
+
+	it("enables antigravity only when listed explicitly", async () => {
+		const antigravity = getEnvironmentById("antigravity");
+		await fs.mkdir(antigravity?.getConfigDir() as string, { recursive: true });
+		expect(getEnabledEnvironments()).not.toContain("antigravity");
+		await fs.writeFile(
+			path.join(process.env.AI_SYNC_INSTALL_DIR as string, ".environments.json"),
+			JSON.stringify(["claude", "antigravity"]),
+		);
+		expect(getEnabledEnvironments()).toContain("antigravity");
+	});
+
+	it("does not enable harnesses whose config dir is absent", () => {
+		expect(getEnabledEnvironments()).toEqual(["claude", "codex"]);
+	});
+});
+
+const codex = () =>
+	getEnvironmentById("codex") as NonNullable<ReturnType<typeof getEnvironmentById>>;
+
+describe("firstEnable", () => {
+	it("blocks on a planted token, leaves the remote unchanged and records nothing", async () => {
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);
+		const before = await remoteHead();
+		const result = await firstEnable(codex(), { syncRepoDir: fx.repoDir });
+		expect(result.kind).toBe("blocked");
+		if (result.kind !== "blocked") return;
+		expect(result.findings[0]?.path).toBe("codex/config.toml");
+		expect(JSON.stringify(result)).not.toContain(TOKEN);
+		expect(await remoteHead()).toBe(before);
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual([]);
+	});
+
+	it("pushes mirrored files, records the env and is a no-op afterwards", async () => {
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+		const before = await remoteHead();
+		const result = await firstEnable(codex(), { syncRepoDir: fx.repoDir });
+		expect(result.kind).toBe("pushed");
+		expect(await remoteHead()).not.toBe(before);
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual(["codex"]);
+		expect(await firstEnable(codex(), { syncRepoDir: fx.repoDir })).toEqual({
+			kind: "already-enabled",
+			pushed: 0,
+		});
+	});
+
+	it("defers on a v1 repo, where syncPush would mirror claude only", async () => {
+		await exec("git", ["rm", "-q", ".sync-version"], { cwd: fx.repoDir });
+		await exec("git", ["commit", "-m", "v1"], { cwd: fx.repoDir });
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+		const result = await firstEnable(codex(), { syncRepoDir: fx.repoDir });
+		expect(result.kind).toBe("deferred");
+	});
+
+	it("defers (no push) when the remote is ahead, so a pull can run first", async () => {
+		const other = path.join(fx.home, "..", "other");
+		await exec("git", ["clone", fx.remoteDir, other]);
+		await fs.writeFile(path.join(other, "x.txt"), "x\n");
+		await exec("git", ["add", "x.txt"], { cwd: other });
+		await exec("git", ["commit", "-m", "x"], { cwd: other });
+		await exec("git", ["push", "origin", "main"], { cwd: other });
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+		const before = await remoteHead();
+		const result = await firstEnable(codex(), { syncRepoDir: fx.repoDir });
+		expect(result.kind).toBe("deferred");
+		expect(await remoteHead()).toBe(before);
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual([]);
+	});
+});
+
+describe("first enable with existing remote content for the env", () => {
+	async function publishCodexFromOtherMachine(): Promise<void> {
+		await fs.mkdir(path.join(fx.repoDir, "codex"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "codex", "hooks.json"), '{"from":"machine A"}\n');
+		await exec("git", ["add", "codex/hooks.json"], { cwd: fx.repoDir });
+		await exec("git", ["commit", "-m", "codex from A"], { cwd: fx.repoDir });
+		await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+	}
+	const remoteTree = async (): Promise<string> =>
+		(await exec("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: fx.remoteDir })).stdout;
+
+	it("pulls the content first, pushes nothing and records the env", async () => {
+		await publishCodexFromOtherMachine();
+		const before = await remoteHead();
+		const result = await firstEnable(codex(), { syncRepoDir: fx.repoDir });
+		expect(result.kind).toBe("pulled-first");
+		expect(await remoteHead()).toBe(before);
+		expect(await remoteTree()).toContain("codex/hooks.json");
+		expect(await fs.readFile(path.join(fx.home, ".codex", "hooks.json"), "utf-8")).toContain(
+			"machine A",
+		);
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("codex");
+	});
+
+	it("push never prunes another machine's content for a newly enabled env", async () => {
+		await publishCodexFromOtherMachine();
+		await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+		process.exitCode = undefined;
+		expect(await remoteTree()).toContain("codex/hooks.json");
+	});
+});
+
+describe("handlePull first-enable ordering", () => {
+	it("leaves a blocked env untouched and reports findings without values", async () => {
+		const cfg = path.join(fx.home, ".codex", "config.toml");
+		await fs.writeFile(cfg, `token = "${TOKEN}"\n`);
+		const before = await remoteHead();
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true });
+		process.exitCode = undefined;
+		expect(result.errors?.["first-enable:codex"]).toContain("config.toml");
+		expect(JSON.stringify(result)).not.toContain(TOKEN);
+		expect(await fs.readFile(cfg, "utf-8")).toContain(TOKEN);
+		expect(await remoteHead()).toBe(before);
+	});
+
+	it("does not fall back to the legacy pull when --env names a blocked env", async () => {
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "codex" });
+		process.exitCode = undefined;
+		expect(result.filesApplied).toBe(0);
+		expect(result.errors?.["first-enable:codex"]).toBeDefined();
+	});
+
+	it("does not pull claude content when --env names a blocked env", async () => {
+		await fs.mkdir(path.join(fx.repoDir, "claude"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "claude", "CLAUDE.md"), "remote claude\n");
+		await exec("git", ["add", "claude/CLAUDE.md"], { cwd: fx.repoDir });
+		await exec("git", ["commit", "-m", "claude"], { cwd: fx.repoDir });
+		await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
+		const cfg = path.join(fx.home, ".codex", "config.toml");
+		await fs.writeFile(cfg, `token = "${TOKEN}"\n`);
+		const before = await remoteHead();
+		await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "codex" });
+		process.exitCode = undefined;
+		await expect(fs.access(path.join(fx.home, ".claude", "CLAUDE.md"))).rejects.toThrow();
+		expect(await remoteHead()).toBe(before);
+		expect(await fs.readFile(cfg, "utf-8")).toContain(TOKEN);
+	});
+
+	it("says the env is not enabled for an unknown --env", async () => {
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "pi" });
+		process.exitCode = undefined;
+		expect(result.message).toContain("not enabled");
+	});
+
+	it("never falls back to a legacy pull when every env is blocked", async () => {
+		await fs.rm(path.join(fx.home, ".claude"), { recursive: true });
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true });
+		process.exitCode = undefined;
+		expect(result.filesApplied).toBe(0);
+		expect(result.errors?.["first-enable:codex"]).toBeDefined();
+	});
+});

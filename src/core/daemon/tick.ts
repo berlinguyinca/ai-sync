@@ -5,6 +5,7 @@ import { gitClient } from "../../git/client.js";
 import { getClaudeDir, getStateDir } from "../../platform/paths.js";
 import { getEnabledEnvironmentInstances } from "../env-config.js";
 import type { Environment } from "../environment.js";
+import { gateFirstEnables } from "../first-enable.js";
 import { LockBusyError, withSyncLock } from "../lock.js";
 import { createAdapter } from "../merge/adapters/index.js";
 import { loadMergeConfig } from "../merge/config.js";
@@ -130,8 +131,15 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 	const remote = ctx.remote ?? "origin";
 	const branch = ctx.branch ?? "main";
 	const lockTimeoutMs = ctx.lockTimeoutMs ?? 1000;
-	const environments = ctx.environments ?? getEnabledEnvironmentInstances();
+	const enabled = ctx.environments ?? getEnabledEnvironmentInstances();
 	const claudeDir = ctx.claudeDir ?? getClaudeDir();
+	const first = await gateFirstEnables(enabled, ctx.repoDir);
+	if (first.findings.length > 0) return { kind: "blocked", findings: first.findings };
+	if (Object.keys(first.errors).length > 0) {
+		const detail = Object.entries(first.errors).map(([k, v]) => `${k}: ${v}`);
+		return { kind: "error", message: `first enable failed (${detail.join("; ")})` };
+	}
+	const environments = first.pullable;
 	const seen = await remoteHead(ctx.repoDir, remote, branch);
 	let pulledHead: string | undefined;
 
