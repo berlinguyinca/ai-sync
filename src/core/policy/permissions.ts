@@ -946,36 +946,67 @@ function segmentKind(
 }
 
 /** Substitutions inspected per command (bounds the raw scan). */
-const MAX_SUBSTITUTIONS = 64;
+const MAX_SUBSTITUTIONS = 32;
+/** Characters the raw substitution scan may read in one match; more is refused (fail closed). */
+const MAX_SCAN_WORK = 2_000_000;
+let scanWork = 0;
 
-/** Where a `$(` may start the program text: after `eval` or a shell's `-c`, optionally quoted. */
-const PROGRAM_CONTEXT =
-	/(?:^|[\s/])eval\s(?:[^"';&|]*\s)?["']?$|(?:^|[\s/])(?:ba|z|da|k|a)?sh\s(?:[^"';&|]*\s)?-[A-Za-z]*c\s+["']?$/;
+/** Where program text can start: after `eval` or a shell's `-c`. */
+const PROGRAM_START = /(?:^|[\s/])(?:eval|(?:ba|z|da|k|a)?sh\s(?:[^"';&|]*\s)?-[A-Za-z]*c)\s/;
+
+/** Index just past the `)` that closes a `$(` whose body starts at `from` (quoted `)` skipped). */
+function closeParen(text: string, from: number): number {
+	let level = 1;
+	let quote = "";
+	let end = from;
+	while (end < text.length && level > 0) {
+		const c = text[end] as string;
+		if (c === "\\") end++;
+		else if (quote !== "") {
+			if (c === quote) quote = "";
+		} else if (c === "'" || c === '"') quote = c;
+		else if (c === "(") level++;
+		else if (c === ")") level--;
+		end++;
+	}
+	scanWork += end - from;
+	if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
+	return level === 0 ? end - 1 : end;
+}
 
 /**
- * Bodies of `$(...)` found in the raw text where they supply the program (`bash -c "$(...)"`).
- * The tokenizer ends a double quote at the first inner `"`, so nested quotes are read here.
+ * Bodies of `$(...)` and backtick substitutions found in the raw text after `eval` / `sh -c`
+ * (`bash -c "$(...)"`), or anywhere when `anywhere`. The tokenizer ends a double quote at the
+ * first inner `"`, so nested quotes are read here.
  */
 function programSubstitutions(command: string, anywhere = false): string[] {
 	const out: string[] = [];
-	let from = command.indexOf("$(");
-	for (let seen = 0; from >= 0 && seen < MAX_SUBSTITUTIONS; seen++) {
-		const lead = command.slice(0, from);
-		const start = Math.max(lead.lastIndexOf(";"), lead.lastIndexOf("|"), lead.lastIndexOf("&"));
-		if (anywhere || PROGRAM_CONTEXT.test(lead.slice(start + 1))) {
-			let level = 1;
-			let end = from + 2;
-			while (end < command.length && level > 0) {
-				const c = command[end];
-				if (c === "(") level++;
-				else if (c === ")") level--;
-				end++;
-			}
-			out.push(command.slice(from + 2, level === 0 ? end - 1 : end));
-			if (anywhere) from = end - 2;
+	const ctx = anywhere ? { index: 0 } : PROGRAM_START.exec(command);
+	if (ctx === null) return out;
+	scanWork += command.length - ctx.index;
+	if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
+	const found = (text: string, token: string): number => {
+		const at = text.indexOf(token, ctx.index);
+		return at;
+	};
+	let dollar = found(command, "$(");
+	let tick = found(command, "`");
+	for (let seen = 0; seen < MAX_SUBSTITUTIONS && (dollar >= 0 || tick >= 0); seen++) {
+		if (dollar >= 0 && (tick < 0 || dollar < tick)) {
+			const end = closeParen(command, dollar + 2);
+			out.push(command.slice(dollar + 2, end));
+			const next = end + 1;
+			dollar = command.indexOf("$(", next);
+			if (tick >= 0 && tick < next) tick = command.indexOf("`", next);
+		} else {
+			const end = command.indexOf("`", tick + 1);
+			out.push(command.slice(tick + 1, end < 0 ? command.length : end));
+			const next = end < 0 ? command.length : end + 1;
+			tick = command.indexOf("`", next);
+			if (dollar >= 0 && dollar < next) dollar = command.indexOf("$(", next);
 		}
-		from = command.indexOf("$(", from + 2);
 	}
+	if (dollar >= 0 || tick >= 0) throw new Error("too many substitutions");
 	return out;
 }
 
@@ -987,7 +1018,8 @@ function firstKind(
 ): string | null {
 	if (depth > MAX_DEPTH) return kinds.values().next().value ?? null;
 	const bodies = programSubstitutions(command);
-	for (let n = 0; n < bodies.length && n < MAX_SUBSTITUTIONS; n++) {
+	for (let n = 0; n < bodies.length; n++) {
+		if (n >= MAX_SUBSTITUTIONS) throw new Error("too many substitutions");
 		const body = bodies[n] as string;
 		bodies.push(...programSubstitutions(body, true));
 		const sub = substitutionInput(`$(${body})`);
@@ -1034,6 +1066,7 @@ export function matchDenyFloor(
 	const limit = overLimit(command);
 	if (limit !== null) return refuse(`has ${limit}`);
 	let kind: string | null;
+	scanWork = 0;
 	try {
 		kind = firstKind(command, new Set(byKind.keys()), opts, 0);
 	} catch {

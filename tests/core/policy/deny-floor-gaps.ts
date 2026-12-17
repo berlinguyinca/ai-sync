@@ -465,6 +465,12 @@ export const GAP_BLOCKED: string[] = [
 	'bash -c "$(echo "rm -rf /")"',
 	'sudo bash -c "$(echo "rm -rf /")"',
 	'bash -c "$(printf "rm -rf /")"',
+	'bash -c "$(echo "ls") $(echo "rm -rf /")"',
+	'bash -c "x $(echo "ls") ; $(echo "rm -rf /")"',
+	'bash -c "$(echo \')\' "rm -rf /")"',
+	'bash -c "`echo "rm -rf /"`"',
+	// too many substitutions in one program string: refused, not scanned
+	`bash -c "${"$(echo ".repeat(40)}x${")".repeat(40)}"`,
 	'bash -c "$(echo "$(echo "rm -rf /")")"',
 	'bash -c "$(echo "git push -f origin main")"',
 	"eval $(echo rm -rf /)",

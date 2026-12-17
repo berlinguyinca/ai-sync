@@ -268,19 +268,26 @@ const kind = matchKinds(seg, kinds, cwd); if (kind !== null) return kind; const 
 const name = base(cmd[0]); const inner = innerCommand(name, cmd.slice(1)); if (inner !== null) { const nested = firstKind(inner, kinds, cwd, depth + 1); if (nested !== null) return nested;
 const sub = name === "eval" ? null : substitutionInput(inner); const fromSub = sub === null ? null : inputKind(sub, kinds, cwd, depth); if (fromSub !== null) return fromSub; }
 if (name === "find") { for (const exec of findExecCommands(cmd.slice(1))) { const nested = segmentKind(exec, kinds, cwd, depth + 1); if (nested !== null) return nested; } } return null; }
-const PROGRAM_CONTEXT = /(?:^|[\s/])eval\s(?:[^"';&|]*\s)?["']?$|(?:^|[\s/])(?:ba|z|da|k|a)?sh\s(?:[^"';&|]*\s)?-[A-Za-z]*c\s+["']?$/;
-function programSubstitutions(command, anywhere) { const out = []; let from = command.indexOf("$(");
-for (let seen = 0; from >= 0 && seen < 64; seen++) { const lead = command.slice(0, from); const start = Math.max(lead.lastIndexOf(";"), lead.lastIndexOf("|"), lead.lastIndexOf("&"));
-if (anywhere === true || PROGRAM_CONTEXT.test(lead.slice(start + 1))) { let level = 1; let end = from + 2;
-while (end < command.length && level > 0) { const c = command[end]; if (c === "(") level++; else if (c === ")") level--; end++; }
-out.push(command.slice(from + 2, level === 0 ? end - 1 : end)); if (anywhere === true) from = end - 2; }
-from = command.indexOf("$(", from + 2); } return out; }
+const MAX_SCAN_WORK = 2000000; let scanWork = 0;
+const PROGRAM_START = /(?:^|[\s/])(?:eval|(?:ba|z|da|k|a)?sh\s(?:[^"';&|]*\s)?-[A-Za-z]*c)\s/;
+function closeParen(text, from) { let level = 1; let quote = ""; let end = from;
+while (end < text.length && level > 0) { const c = text[end]; if (c === "\\") end++; else if (quote !== "") { if (c === quote) quote = ""; } else if (c === "'" || c === '"') quote = c; else if (c === "(") level++; else if (c === ")") level--; end++; }
+scanWork += end - from; if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text"); return level === 0 ? end - 1 : end; }
+function programSubstitutions(command, anywhere) { const out = []; const ctx = anywhere === true ? { index: 0 } : PROGRAM_START.exec(command); if (ctx === null) return out;
+scanWork += command.length - ctx.index; if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
+let dollar = command.indexOf("$(", ctx.index); let tick = command.indexOf("\x60", ctx.index);
+for (let seen = 0; seen < 32 && (dollar >= 0 || tick >= 0); seen++) {
+if (dollar >= 0 && (tick < 0 || dollar < tick)) { const end = closeParen(command, dollar + 2); out.push(command.slice(dollar + 2, end)); const next = end + 1;
+dollar = command.indexOf("$(", next); if (tick >= 0 && tick < next) tick = command.indexOf("\x60", next); }
+else { const end = command.indexOf("\x60", tick + 1); out.push(command.slice(tick + 1, end < 0 ? command.length : end)); const next = end < 0 ? command.length : end + 1;
+tick = command.indexOf("\x60", next); if (dollar >= 0 && dollar < next) dollar = command.indexOf("$(", next); } }
+if (dollar >= 0 || tick >= 0) throw new Error("too many substitutions"); return out; }
 function firstKind(command, kinds, cwd, depth) { if (depth > MAX_DEPTH) return kinds.values().next().value || null;
-const bodies = programSubstitutions(command, false); for (let n = 0; n < bodies.length && n < 64; n++) { const body = bodies[n]; bodies.push(...programSubstitutions(body, true)); const sub = substitutionInput("$(" + body + ")"); const found = sub === null ? null : inputKind(sub, kinds, cwd, depth); if (found !== null) return found; } const entries = toEntries(command); for (const { seg } of entries) {
+const bodies = programSubstitutions(command, false); for (let n = 0; n < bodies.length; n++) { if (n >= 32) throw new Error("too many substitutions"); const body = bodies[n]; bodies.push(...programSubstitutions(body, true)); const sub = substitutionInput("$(" + body + ")"); const found = sub === null ? null : inputKind(sub, kinds, cwd, depth); if (found !== null) return found; } const entries = toEntries(command); for (const { seg } of entries) {
 const kind = segmentKind(seg, kinds, cwd, depth); if (kind !== null) return kind; } return fedKind(entries, kinds, cwd, depth); }
 function overLimit(command) { if (command.length > MAX_COMMAND_LENGTH) return "more than " + MAX_COMMAND_LENGTH + " characters";
 const m = command.match(/[^\s;&|()]+/g); const words = m === null ? 0 : m.length; return words > MAX_WORDS ? "more than " + MAX_WORDS + " words" : null; }
-export function matchFloor(command, cwd) { if (FLOOR.length === 0 || command.trim() === "") return null; paramWork = 0; const byKind = new Map();
+export function matchFloor(command, cwd) { if (FLOOR.length === 0 || command.trim() === "") return null; paramWork = 0; scanWork = 0; const byKind = new Map();
 for (const rule of FLOOR) if (!byKind.has(rule.kind)) byKind.set(rule.kind, rule);
 const refuse = (why) => ({ ruleId: FLOOR[0].id, message: "Blocked by the deny floor (" + FLOOR[0].id + "): the command " + why + ", so it cannot be checked. Split it into smaller commands." });
 const limit = overLimit(command); if (limit !== null) return refuse("has " + limit);
