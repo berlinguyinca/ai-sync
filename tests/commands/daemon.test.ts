@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	handleDaemonInstall,
 	handleDaemonStatus,
+	handleDaemonTick,
 	handleDaemonUninstall,
 } from "../../src/cli/commands/daemon.js";
 import { printDaemonSection } from "../../src/cli/commands/status.js";
@@ -223,5 +224,61 @@ describe("ai-sync status Daemon section", () => {
 		expect(text).toContain("last tick: 2026-12-16T10:00:00.000Z (conflict)");
 		expect(text).toContain("policy/rules/10-a.md");
 		expect(text).not.toContain("SECRET-BODY-TEXT");
+	});
+});
+
+describe("daemon status --check", () => {
+	it("exits 0 by default even when unhealthy", async () => {
+		await fixture();
+		await handleDaemonStatus({ io, stateDir, platform: "linux", run: inactive, home: tmp });
+		expect(process.exitCode).toBeUndefined();
+	});
+
+	it("--check exits 1 when unhealthy", async () => {
+		await fixture();
+		await handleDaemonStatus({
+			io,
+			stateDir,
+			platform: "linux",
+			run: inactive,
+			home: tmp,
+			check: true,
+		});
+		expect(process.exitCode).toBe(1);
+	});
+
+	it("--check leaves the exit code alone when installed and clean", async () => {
+		await fs.writeFile(
+			path.join(stateDir, "daemon-state.json"),
+			JSON.stringify({ lastTickAt: "t", lastResult: "idle" }),
+		);
+		await handleDaemonStatus({
+			io,
+			stateDir,
+			platform: "linux",
+			run: runner,
+			home: tmp,
+			check: true,
+		});
+		expect(process.exitCode).toBeUndefined();
+	});
+});
+
+describe("daemon tick log rotation", () => {
+	it("rotates an oversized log and leaves a small one alone", async () => {
+		const logDir = path.join(tmp, "logs");
+		await fs.mkdir(logDir, { recursive: true });
+		await fs.writeFile(path.join(logDir, "daemon.out.log"), Buffer.alloc(1024 * 1024 + 1, 97));
+		await fs.writeFile(path.join(logDir, "daemon.err.log"), "small");
+		await handleDaemonTick({ repoPath: path.join(tmp, "no-repo"), logDir });
+		const names = (await fs.readdir(logDir)).sort();
+		expect(names).toEqual(["daemon.err.log", "daemon.out.log.1"]);
+	});
+
+	it("a rotation failure does not stop the tick", async () => {
+		const notADir = path.join(tmp, "logs-file");
+		await fs.writeFile(notADir, "x");
+		const result = await handleDaemonTick({ repoPath: path.join(tmp, "no-repo"), logDir: notADir });
+		expect(result.kind).toBeDefined();
 	});
 });
