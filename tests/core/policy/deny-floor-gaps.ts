@@ -4,6 +4,8 @@
  */
 const HOME_VAR = ["$", "HOME"].join("");
 const HOME_BRACED = ["$", "{HOME}"].join("");
+/** A parameter expansion `${body}`, built so the source holds no template-looking literal. */
+const pe = (body: string): string => ["$", "{", body, "}"].join("");
 
 export const GAP_BLOCKED: string[] = [
 	// `#` inside a word is not a comment
@@ -390,6 +392,31 @@ export const GAP_BLOCKED: string[] = [
 	"git push -f origin 'x:heads/*'",
 	"git push origin +a:*****************n",
 	"git push -odeploy -f origin main",
+	// #518: parameter-expansion spellings of HOME, locale quoting, /proc root, braces in ${...}
+	`rm -rf ${pe("HOME:-x")}`,
+	`rm -rf ${pe("HOME:-/tmp")}`,
+	`rm -rf ${pe("HOME:0")}`,
+	`rm -rf ${pe("HOME#x")}`,
+	`rm -rf ${pe("HOME%x")}`,
+	`rm -rf ${pe("HOME/x/y")}`,
+	`rm -rf "${pe("HOME:-x")}"`,
+	`rm -rf ${pe("HOME:-{a,b}")}`,
+	`rm -rf ${pe("HOME:-x")}/..`,
+	`rm -rf {${HOME_BRACED},x}`,
+	`rm -rf {x,${pe("HOME:-x")}}`,
+	`rm -rf {${pe("A:-a,b")},/}`,
+	'rm -rf $"/"',
+	'rm -rf $"/tmp/.."',
+	`rm -rf $"${HOME_BRACED}"`,
+	"rm -rf /proc/self/root",
+	"rm -rf /proc/self/root/",
+	"rm -rf /proc/self/root/.",
+	"rm -rf /proc/self/root/tmp/..",
+	"rm -rf /proc/1/root",
+	"rm -rf /proc/thread-self/root/",
+	"rm -rf /proc/self/root/proc/self/root",
+	"rm -rf /tmp/../proc/self/root",
+	"sudo rm -rf /proc/self/root",
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -553,4 +580,19 @@ export const GAP_ALLOWED: string[] = [
 	"git push --force --repo=origin feature",
 	"git push -odeploy origin feature",
 	"git push origin +a:*****************z",
+	// #518: benign counterparts
+	`rm -rf ${HOME_BRACED}/build`,
+	`rm -rf ${pe("HOME")}/build/${pe("NAME:-x")}`,
+	`rm -rf ${pe("HOME_DIR:-x")}`,
+	`rm -rf ${pe("BUILD:-/tmp/build")}`,
+	`rm -rf ${pe("OUT:-dist")}`,
+	`rm -rf '${pe("HOME:-x")}'`,
+	`echo ${pe("HOME:-x")}`,
+	`rm -rf {a,${pe("B:-b,c")}}`,
+	'rm -rf $"build"',
+	'echo $"hello"',
+	"rm -rf /proc/self/root/tmp/build",
+	"rm -rf /proc/self/rootfs",
+	"rm -rf /proc/self/cwd/build",
+	"ls /proc/self/root",
 ];
