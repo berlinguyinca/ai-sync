@@ -133,7 +133,7 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 	const lockTimeoutMs = ctx.lockTimeoutMs ?? 1000;
 	const enabled = ctx.environments ?? getEnabledEnvironmentInstances();
 	const claudeDir = ctx.claudeDir ?? getClaudeDir();
-	const first = await gateFirstEnables(enabled, ctx.repoDir);
+	const first = await gateFirstEnables(enabled, ctx.repoDir, undefined, claudeDir);
 	if (first.findings.length > 0) return { kind: "blocked", findings: first.findings };
 	if (Object.keys(first.errors).length > 0) {
 		const detail = Object.entries(first.errors).map(([k, v]) => `${k}: ${v}`);

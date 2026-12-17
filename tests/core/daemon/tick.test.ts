@@ -265,4 +265,16 @@ describe("daemon tick", () => {
 		expect(await remoteHead()).toBe(before);
 		expect(tickExitCode(result)).toBe(1);
 	});
+
+	it("still gates first-enable when ctx.claudeDir is set: a secret blocks the tick", async () => {
+		const custom = path.join(a.home, "custom-claude");
+		await fs.mkdir(custom, { recursive: true });
+		await fs.writeFile(path.join(a.home, ".codex", "config.toml"), `token = "${ghToken}"\n`);
+		const before = await remoteHead();
+		const result = await as(a, () =>
+			tick({ repoDir: a.repoDir, lockTimeoutMs: 100, claudeDir: custom }),
+		);
+		expect(result.kind).toBe("blocked");
+		expect(await remoteHead()).toBe(before);
+	});
 });
