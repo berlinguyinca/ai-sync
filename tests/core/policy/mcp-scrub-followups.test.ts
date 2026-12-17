@@ -178,3 +178,79 @@ describe("issue #455: free-text Bearer keeps only upper-case env refs", () => {
 		expect(cmd("x Bearer ${API_TOKEN}")).toContain("${API_TOKEN}");
 	});
 });
+
+describe("issue #520: glued safe reference and '=' header lead", () => {
+	const glued = (tail: string): string => `curl -H 'Authorization: Bearer '${tail} https://x`;
+
+	it("keeps a lone safe reference in the glued curl idiom", () => {
+		for (const tail of [`"$TOKEN"`, `"${ref("TOKEN")}"`, "$TOKEN", ref("TOKEN")]) {
+			expect(cmd(glued(tail))).toBe(glued(tail));
+		}
+		expect(cmd(`curl -H 'Authorization: '"$TOKEN"`)).toBe(`curl -H 'Authorization: '"$TOKEN"`);
+	});
+
+	it("still redacts every other glued tail", () => {
+		const tails = [
+			`"$(cat f)"`,
+			`"$TOKEN"x`,
+			`"$TOKEN$OTHER"`,
+			`"${S}"`,
+			`${S}`,
+			`'${S}'`,
+			`"$HOME_${S}"`,
+			`"$token"`,
+			`"\`cat f\`"`,
+			`"\${TOKEN:-${S}}"`,
+			`"$TOKEN""${S}"`,
+		];
+		for (const tail of tails) {
+			const out = cmd(glued(tail));
+			expect(out, tail).not.toContain(S);
+			expect(out, tail).not.toContain("cat f");
+			expect(out, tail).not.toContain("$OTHER");
+			expect(out, tail).not.toContain("$TOKEN");
+		}
+	});
+
+	it("redacts a literal before the closing quote even with a safe tail", () => {
+		const out = cmd(`curl -H 'Authorization: Bearer ${S}'"$TOKEN"`);
+		expect(out).not.toContain(S);
+	});
+
+	it("leaves non-header '=' values alone in command text", () => {
+		for (const c of [
+			"tool --scope=auth:read",
+			"tool --sort=key:asc",
+			"tool -v=secrets:/data",
+			"tool x=Authorization:abc",
+		]) {
+			expect(cmd(c)).toBe(c);
+		}
+	});
+
+	it("still redacts '=' header leads after header flags", () => {
+		for (const c of [
+			`tool --header=Authorization: Bearer ${S}`,
+			`tool -H=Authorization:${S}`,
+			`tool --headers=X-Api-Key:${S}`,
+			`tool --custom-header=X-Token:${S}`,
+			`tool --header="Authorization: Bearer ${S}"`,
+			`tool 'Authorization:${S}'`,
+			`curl "--header"=Authorization:${S}`,
+			`curl '--header'=Authorization:${S}`,
+			`tool headers=Authorization:${S}`,
+			`tool HTTP_HEADERS=Authorization:${S}`,
+			`tool -Hx=Authorization:${S}`,
+			`tool --data=Authorization:${S}`,
+			`tool -d=Authorization:${S}`,
+			`tool -b=Cookie:${S}`,
+		]) {
+			expect(cmd(c), c).not.toContain(S);
+		}
+	});
+
+	it("keeps redacting sensitive-named assignments (fail closed)", () => {
+		expect(cmd(`KEY=${S}`)).not.toContain(S);
+		expect(cmd(`tool --api-key=${S}`)).not.toContain(S);
+	});
+});

@@ -161,6 +161,19 @@ export async function daemonSummary(
 	};
 }
 
+/**
+ * Machine-checkable health for `daemon status --check`. Unhealthy: scheduler missing
+ * (when supported) or unknown, last tick error/conflict/blocked, or a recorded conflict.
+ */
+export function daemonHealthy(s: DaemonSummary): boolean {
+	if (s.supported && s.installed === false) return false;
+	if (s.installed === null) return false;
+	if (s.lastResult === "error" || s.lastResult === "conflict" || s.lastResult === "blocked") {
+		return false;
+	}
+	return s.conflict === null;
+}
+
 /** Human lines for `daemon status` and the Daemon section of `ai-sync status`. */
 export function formatDaemonSummary(s: DaemonSummary): string[] {
 	const lines: string[] = [];
