@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { gitClient } from "../git/client.js";
 import { makeAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
+import { SyncError } from "./errors.js";
 import { listStaged } from "./merge/staging.js";
 import { detectRepoVersion } from "./migration.js";
 import { PathRewriteError, rewritePathsForRepo } from "./path-rewriter.js";
@@ -84,15 +85,17 @@ export async function classifyDriftForEnv(
 	let localFiles: string[] = [];
 	try {
 		localFiles = await scanDirectory(configDir, allowlistFn);
-	} catch {
-		// Config dir absent — nothing local to compare
+	} catch (err) {
+		// Config dir absent — nothing local to compare. An unreadable one must not read as empty.
+		if (err instanceof SyncError) throw err;
 	}
 
 	let repoFiles: string[] = [];
 	try {
 		repoFiles = await scanDirectory(repoSubdir, allowlistFn);
-	} catch {
+	} catch (err) {
 		// Repo subdir absent — first sync for this env
+		if (err instanceof SyncError) throw err;
 	}
 
 	const allFiles = new Set<string>([...localFiles, ...repoFiles]);

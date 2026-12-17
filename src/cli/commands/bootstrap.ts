@@ -10,6 +10,7 @@ import {
 	makeDefaultAllowlistFn,
 	needsPathRewrite,
 } from "../../core/env-helpers.js";
+import { SyncError } from "../../core/errors.js";
 import { detectRepoVersion } from "../../core/migration.js";
 import { expandPathsForLocal, PathRewriteError } from "../../core/path-rewriter.js";
 import type { ProvisionResult } from "../../core/provisioner.js";
@@ -162,8 +163,9 @@ export async function handleBootstrap(options: BootstrapOptions): Promise<Bootst
 						await fs.copyFile(srcPath, destPath);
 					}
 				}
-			} catch {
-				// No existing files
+			} catch (err) {
+				// No existing files; an unreadable config must not skip the backup.
+				if (err instanceof SyncError) throw err;
 			}
 
 			// Apply repo files to config dir
@@ -190,8 +192,9 @@ export async function handleBootstrap(options: BootstrapOptions): Promise<Bootst
 					applied++;
 				}
 				totalApplied += applied;
-			} catch {
+			} catch (err) {
 				// No subdir for this env in repo
+				if (err instanceof SyncError) throw err;
 			}
 		}
 
@@ -218,8 +221,9 @@ export async function handleBootstrap(options: BootstrapOptions): Promise<Bootst
 					makeDefaultAllowlistFn(syncConfig),
 				);
 			}
-		} catch {
-			// No existing files
+		} catch (err) {
+			// No existing files; an unreadable config must not skip the backup.
+			if (err instanceof SyncError) throw err;
 		}
 
 		// Apply repo files
