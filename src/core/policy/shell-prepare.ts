@@ -135,6 +135,14 @@ export function prepare(command: string): string {
 			word += c + (command[i + 1] ?? "");
 			inWord = true;
 			i++;
+		} else if (c === "<" && command.startsWith("<<<", i)) {
+			// here-string: its word is shell input, so it stays visible to the matcher
+			if (/^[0-9]+$/.test(word)) word = "";
+			if (word === "") inWord = false;
+			endWord();
+			skip = false;
+			out.push(" <<< ");
+			i += 2;
 		} else if (c === "<" || c === ">") {
 			if (/^[0-9]+$/.test(word)) word = ""; // fd number
 			if (word === "") inWord = false;

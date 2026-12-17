@@ -31,25 +31,40 @@ const PROTECTED_BRANCHES = new Set(["main", "master"]);
 
 const base = (tok: string): string => path.posix.basename(tok);
 
+/** A command segment with the operator text that preceded it (`|`, `<<<`, `;`, ...). */
+interface Entry {
+	seg: Segment;
+	op: string;
+}
+
 /** Tokenize into command segments split on `;`, `&&`, `||`, `|`, `&`, subshells and newlines. */
-function toSegments(command: string): Segment[] {
+function toEntries(command: string): Entry[] {
 	const prepared = prepare(command).replace(/\r?\n/g, " ; ").replace(/`/g, " ; ");
 	const parsed = parse(prepared, (key) => `$${key}`);
-	const segments: Segment[] = [];
+	const entries: Entry[] = [];
 	let cur: Segment = [];
+	let pending = "";
 	const flush = (): void => {
-		if (cur.length > 0) segments.push(cur);
+		if (cur.length > 0) {
+			entries.push({ seg: cur, op: pending });
+			pending = "";
+		}
 		cur = [];
 	};
 	for (const t of parsed) {
 		if (typeof t === "string") cur.push(t);
 		else if (!("op" in t)) continue;
 		else if (t.op === "glob") cur.push(t.pattern);
-		else flush();
+		else {
+			flush();
+			pending += t.op;
+		}
 	}
 	flush();
-	return segments;
+	return entries;
 }
+
+const toSegments = (command: string): Segment[] => toEntries(command).map((e) => e.seg);
 
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
@@ -226,6 +241,11 @@ function envSplitString(
 	return attached === null ? null : { value: attached[1] as string, used: 1 };
 }
 
+/** Single-quote one word so a later re-parse sees it as exactly one argument. */
+function shellQuote(word: string): string {
+	return `'${word.replace(/'/g, "'\\''")}'`;
+}
+
 /** Drop leading assignments, keywords and wrappers (sudo, env, command, ...). */
 function stripPrefix(seg: Segment): Segment {
 	let i = 0;
@@ -246,8 +266,8 @@ function stripPrefix(seg: Segment): Segment {
 			const next = seg[i] as string;
 			const split = name === "env" ? envSplitString(next, seg[i + 1]) : null;
 			if (split !== null) {
-				const words = toSegments(split.value.replace(/\\_/g, " ")).flat();
-				return stripPrefix([...words, ...seg.slice(i + split.used)]);
+				const rest = seg.slice(i + split.used).map(shellQuote);
+				return stripPrefix(["sh", "-c", [split.value.replace(/\\_/g, " "), ...rest].join(" ")]);
 			}
 			const cmdStr = COMMAND_STRING_WRAPPERS.has(name) ? commandString(next, seg[i + 1]) : null;
 			if (cmdStr !== null) {
@@ -413,23 +433,27 @@ function matchForcePush(args: string[], opts: MatchOptions): boolean {
 /** Does a remote command (text after the ssh host) run `zfs destroy` or `sudo rm`? */
 function remoteDestructive(remote: string, sudo = false, depth = 0): boolean {
 	if (depth > MAX_DEPTH) return true;
-	for (const seg of toSegments(remote)) {
+	const entries = toEntries(remote);
+	for (const { seg } of entries) {
 		const cmd = stripPrefix(seg);
 		if (cmd.length === 0) continue;
 		const name = base(cmd[0] as string);
 		const escalated = sudo || seg.some((t) => ["sudo", "doas"].includes(base(t)) && t !== cmd[0]);
 		if (name === "zfs" && cmd.slice(1).find((t) => !t.startsWith("-")) === "destroy") return true;
 		if (name === "rm" && escalated) return true;
-		const inner = name === "su" ? suInner(cmd.slice(1)) : innerCommand(name, cmd.slice(1));
+		const inner = innerCommand(name, cmd.slice(1));
 		if (inner !== null && remoteDestructive(inner, escalated || name === "su", depth + 1))
 			return true;
 	}
+	const escalated =
+		sudo || entries.some((e) => e.seg.some((t) => ["sudo", "doas"].includes(base(t))));
+	for (const words of fedInputs(entries)) {
+		if (fedTexts(words).some((t) => remoteDestructive(t, escalated, depth + 1))) return true;
+		if (opaque(words) && verbsOf(words).some((v) => v === "zfs" || (escalated && v === "rm"))) {
+			return true;
+		}
+	}
 	return false;
-}
-
-function suInner(args: string[]): string | null {
-	const c = args.indexOf("-c");
-	return c >= 0 && c + 1 < args.length ? (args[c + 1] as string) : null;
 }
 
 const SSH_WITH_ARG = new Set([
@@ -463,13 +487,183 @@ function matchSsh(args: string[]): boolean {
 	return remoteDestructive(args.slice(i + 1).join(" "));
 }
 
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+const SHELLS = new Set([
+	"sh",
+	"bash",
+	"zsh",
+	"dash",
+	"ksh",
+	"ash",
+	"mksh",
+	"rbash",
+	"yash",
+	"fish",
+	"csh",
+	"tcsh",
+]);
+/** Shell options that consume the next token. */
+const SHELL_OPT_ARG = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+
+/** Index of the first operand at or after `from`: options (and a `--`) before it are skipped. */
+function operandIndex(args: string[], from: number): number {
+	let j = from;
+	while (j < args.length) {
+		const a = args[j] as string;
+		if (a === "--") {
+			j++;
+			break;
+		}
+		if (!/^[-+]./.test(a)) break;
+		j += SHELL_OPT_ARG.has(a) ? 2 : 1;
+	}
+	return j < args.length ? j : -1;
+}
+
+/** How many command strings option `a` introduces (fish also takes `-C` / `--init-command`). */
+function commandFlags(name: string, a: string): number {
+	if (name !== "fish") return /^-[A-Za-z]*c[A-Za-z]*$/.test(a) ? 1 : 0;
+	if (a === "--command" || a === "--init-command") return 1;
+	return /^-[A-Za-z]*[cC][A-Za-z]*$/.test(a) ? (a.match(/[cC]/g) ?? []).length : 0;
+}
+
+/** Command strings a shell runs through `-c` (fish also `-C` / `--init-command`). */
+function shellCommandStrings(name: string, args: string[]): string[] {
+	const out: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i] as string;
+		const longForm = name === "fish" ? /^--(?:command|init-command)=([\s\S]*)$/.exec(a) : null;
+		if (longForm !== null) out.push(longForm[1] as string);
+		const flags = commandFlags(name, a);
+		let from = i + 1;
+		for (let n = 0; n < flags; n++) {
+			const at = operandIndex(args, from);
+			if (at < 0) break;
+			out.push(args[at] as string);
+			from = at + 1;
+		}
+		if (flags > 0) break;
+	}
+	return out;
+}
 
 function innerCommand(name: string, args: string[]): string | null {
 	if (name === "eval") return args.join(" ");
+	if (name === "su" || name === "script") {
+		for (let i = 0; i < args.length; i++) {
+			const found = commandString(args[i] as string, args[i + 1]);
+			if (found !== null) return found.value;
+		}
+		return null;
+	}
+	if (name === "sg") {
+		const g = args.findIndex((a) => !a.startsWith("-"));
+		if (g < 0) return null;
+		const rest = args.slice(g + 1);
+		const text = (rest[0] === "-c" ? rest.slice(1) : rest).join(" ");
+		return text === "" ? null : text;
+	}
 	if (!SHELLS.has(name)) return null;
-	const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
-	return c >= 0 && c + 1 < args.length ? (args[c + 1] as string) : null;
+	const strings = shellCommandStrings(name, args);
+	return strings.length > 0 ? strings.join(" ; ") : null;
+}
+
+/** Does this shell read its program from stdin (no `-c`, no script file, or `-s` / `-`)? */
+function readsStdin(cmd: Segment): boolean {
+	const name = base(cmd[0] as string);
+	const args = cmd.slice(1);
+	if (!SHELLS.has(name) || innerCommand(name, args) !== null) return false;
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i] as string;
+		if (a === "--") return i + 1 >= args.length || args.slice(0, i).some(isStdinFlag);
+		if (isStdinFlag(a)) return true;
+		if (/^[-+]./.test(a)) i += SHELL_OPT_ARG.has(a) ? 1 : 0;
+		else return false;
+	}
+	return true;
+}
+
+const isStdinFlag = (a: string): boolean => a === "-" || /^-[A-Za-z]*s[A-Za-z]*$/.test(a);
+
+const isPipe = (op: string): boolean => op === "|" || op === "|&";
+
+/** Floor kinds by the verb that can trigger them, for text that cannot be resolved. */
+const VERB_KINDS: Record<string, string> = {
+	rm: "rm-root",
+	git: "force-push-main",
+	ssh: "ssh-destructive",
+};
+
+/** A statement boundary: what precedes the segment is not part of a pipeline or substitution. */
+const isBoundary = (op: string): boolean => /[;&]|\|\|/.test(op);
+
+/** Words of every statement whose output (or here-string text) a stdin-reading shell executes. */
+function fedInputs(entries: Entry[]): string[][] {
+	const out: string[][] = [];
+	entries.forEach((entry, k) => {
+		const cmd = stripPrefix(entry.seg);
+		if (cmd.length === 0 || !readsStdin(cmd)) return;
+		if (isPipe(entry.op)) {
+			const words: string[] = [];
+			for (let m = k - 1; m >= 0; m--) {
+				words.unshift(...(entries[m] as Entry).seg);
+				if (isBoundary((entries[m] as Entry).op)) break;
+			}
+			out.push(words);
+		}
+		const next = entries[k + 1];
+		if (next !== undefined && next.op === "<<<") out.push(next.seg);
+	});
+	return out;
+}
+
+/** Verbs and launchers a fed text can start with (a command substitution splits its words). */
+const TEXT_STARTS = new Set([
+	...Object.keys(VERB_KINDS),
+	...SHELLS,
+	...WRAPPERS,
+	"su",
+	"sg",
+	"eval",
+	"find",
+]);
+
+/** The fed words read as shell text: each word alone, and the tail from every plausible command start. */
+function fedTexts(words: string[]): string[] {
+	const tails = words
+		.map((w, i) =>
+			TEXT_STARTS.has(base(w.split(/\s/)[0] as string)) ? words.slice(i).join(" ") : "",
+		)
+		.filter((t) => t !== "");
+	return [...tails, ...words];
+}
+
+/** A fed word the matcher cannot resolve to a literal (expansion or overflow). */
+function opaque(words: string[]): boolean {
+	return words.some((w) => w.includes("$") || w.startsWith(OVERFLOW));
+}
+
+const verbsOf = (words: string[]): string[] =>
+	words.flatMap((w) => w.split(/[\s();|&"'<>]+/)).map((w) => base(w));
+
+/** Shell text piped or here-stringed into a shell: literals are matched, opaque text fails closed. */
+function fedKind(
+	entries: Entry[],
+	kinds: Set<string>,
+	opts: MatchOptions,
+	depth: number,
+): string | null {
+	for (const words of fedInputs(entries)) {
+		for (const text of fedTexts(words)) {
+			const nested = firstKind(text, kinds, opts, depth + 1);
+			if (nested !== null) return nested;
+		}
+		if (!opaque(words)) continue;
+		for (const verb of verbsOf(words)) {
+			const kind = VERB_KINDS[verb];
+			if (kind !== undefined && kinds.has(kind)) return kind;
+		}
+	}
+	return null;
 }
 
 function matchKinds(seg: Segment, kinds: Set<string>, opts: MatchOptions): string | null {
@@ -533,11 +727,12 @@ function firstKind(
 	depth: number,
 ): string | null {
 	if (depth > MAX_DEPTH) return kinds.values().next().value ?? null;
-	for (const seg of toSegments(command)) {
+	const entries = toEntries(command);
+	for (const { seg } of entries) {
 		const kind = segmentKind(seg, kinds, opts, depth);
 		if (kind !== null) return kind;
 	}
-	return null;
+	return fedKind(entries, kinds, opts, depth);
 }
 
 /**

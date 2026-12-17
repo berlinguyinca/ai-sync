@@ -53,22 +53,24 @@ const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.re
 } else if (c === "'" || c === '"') { const end = closingQuote(command, i, c === '"'); const raw = command.slice(i, end + 1); word += c === '"' ? raw.replace(/\\\r?\n/g, "") : raw; inWord = true; i = end;
 } else if (c === "\\" && /^\r?\n/.test(command.slice(i + 1, i + 3))) { i += command[i + 1] === "\r" ? 2 : 1;
 } else if (c === "\\") { word += c + (command[i + 1] || ""); inWord = true; i++;
+} else if (c === "<" && command.startsWith("<<<", i)) { if (/^[0-9]+$/.test(word)) word = ""; if (word === "") inWord = false; endWord(); skip = false; out.push(" <<< "); i += 2;
 } else if (c === "<" || c === ">") { if (/^[0-9]+$/.test(word)) word = ""; if (word === "") inWord = false; endWord(); skip = true; out.push(" "); if (command[i + 1] === "&" || (c === ">" && command[i + 1] === "|")) i++;
 } else if (c === "&" && command[i + 1] === ">") { endWord();
 } else if (c === "#" && !inWord && out[out.length - 1] !== ")") { while (i + 1 < command.length && command[i + 1] !== "\n") i++; } else if (c === "#") { word += "\\#"; inWord = true; }
 else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); if (c !== " " && c !== "\t") skip = false; out.push(c); } else { word += c; inWord = true; } }
 endWord(); return out.join(""); }
 const base = (t) => t.replace(/\/+$/, "").split("/").pop() || t;
-function toSegments(command) { const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, " ; "); const segs = []; let cur = []; let tok = "";
+function toEntries(command) { const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, " ; "); const segs = []; let cur = []; let tok = ""; let pending = "";
 let has = false; const endTok = () => { if (has) cur.push(tok); tok = ""; has = false; };
-const endSeg = () => { endTok(); if (cur.length > 0) segs.push(cur); cur = []; }; for (let i = 0; i < src.length; i++) { const c = src[i];
+const endSeg = () => { endTok(); if (cur.length > 0) { segs.push({ seg: cur, op: pending }); pending = ""; } cur = []; }; for (let i = 0; i < src.length; i++) { const c = src[i];
 if (c === "'") { has = true; const j = src.indexOf("'", i + 1); const end = j < 0 ? src.length : j; tok += src.slice(i + 1, end); i = end;
 } else if (c === '"') { has = true; i++; while (i < src.length && src[i] !== '"') {
 if (src[i] === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); tok += "$" + src.slice(i + 2, e); i = e + 1; continue; }
 if (src[i] === "\\" && i + 1 < src.length && '"\\$'.includes(src[i + 1])) i++; tok += src[i++]; }
 } else if (c === "\\") { has = true; if (i + 1 < src.length) tok += src[++i]; }
-else if (c === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); has = true; tok += "$" + src.slice(i + 2, e); i = e; } else if (/\s/.test(c)) endTok(); else if (";&|()<>".includes(c)) endSeg();
+else if (c === "$" && /^\{[A-Za-z_][A-Za-z0-9_]*\}/.test(src.slice(i + 1))) { const e = src.indexOf("}", i); has = true; tok += "$" + src.slice(i + 2, e); i = e; } else if (/\s/.test(c)) endTok(); else if (";&|()<>".includes(c)) { endSeg(); pending += c; }
 else { has = true; tok += c; } } endSeg(); return segs; }
+const toSegments = (command) => toEntries(command).map((e) => e.seg);
 const WRAPPER_ARGS = { sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--chroot", "--role", "--type", "--other-user", "--command-timeout"],
 doas: ["-u", "-C"], exec: ["-a"], env: ["-u", "-C", "-S", "-a", "-P", "--unset", "--chdir", "--argv0"], nice: ["-n", "--adjustment"], timeout: ["-s", "-k", "--signal", "--kill-after"],
 xargs: ["-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-chars", "--delimiter", "--arg-file", "--process-slot-var"],
@@ -87,10 +89,11 @@ function envSplitString(tok, following) { if (tok === "--split-string") return f
 if (tok.startsWith("--split-string=")) return { value: tok.slice(15), used: 1 };
 if (/^-[A-Za-z]*S$/.test(tok)) return following === undefined ? null : { value: following, used: 2 };
 const attached = /^-[A-Za-z]*S([\s\S]+)$/.exec(tok); return attached === null ? null : { value: attached[1], used: 1 }; }
+function shellQuote(word) { return "'" + word.replace(/'/g, "'\\''") + "'"; }
 function stripPrefix(seg) { let i = 0; while (i < seg.length) { const tok = seg[i]; if (KEYWORDS.has(tok) || ASSIGN.test(tok)) { i++; continue; }
 const name = base(tok); if (!WRAPPERS.has(name)) break; i++; const withArg = WRAPPER_ARGS[name] || []; let lead = name === "runuser" || name === "flock" ? 1 : 0; let userGiven = false; let execForm = false;
 while (i < seg.length) { const next = seg[i]; const split = name === "env" ? envSplitString(next, seg[i + 1]) : null;
-if (split !== null) { const words = toSegments(split.value.replace(/\\_/g, " ")).flat(); return stripPrefix([...words, ...seg.slice(i + split.used)]); }
+if (split !== null) { const rest = seg.slice(i + split.used).map(shellQuote); return stripPrefix(["sh", "-c", [split.value.replace(/\\_/g, " "), ...rest].join(" ")]); }
 const cmdStr = COMMAND_STRING_WRAPPERS.has(name) ? commandString(next, seg[i + 1]) : null;
 if (cmdStr !== null) return stripPrefix(["sh", "-c", cmdStr.value, ...seg.slice(i + cmdStr.used)]);
 if (next === "--") { i++; if (lead > 0 && !userGiven) { lead--; i++; continue; } break; }
@@ -133,16 +136,45 @@ if (refspecs.some((r) => (/[$()]/.test(r) || r.startsWith(OVERFLOW)))) return tr
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); } if (refspecs.length > 0) return false; if (allRefs) return true;
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); }
 const SSH_WITH_ARG = ["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-S", "-W", "-w", "-B"];
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
-function suInner(args) { const c = args.indexOf("-c"); return c >= 0 && c + 1 < args.length ? args[c + 1] : null; }
-function innerCommand(name, args) { if (name === "eval") return args.join(" "); if (!SHELLS.has(name)) return null;
-const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a)); return c >= 0 && c + 1 < args.length ? args[c + 1] : null; }
-function remoteDestructive(remote, sudo, depth) { if (depth > MAX_DEPTH) return true; for (const seg of toSegments(remote)) {
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash", "yash", "fish", "csh", "tcsh"]);
+const SHELL_OPT_ARG = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+function operandIndex(args, from) { let j = from; while (j < args.length) { const a = args[j]; if (a === "--") { j++; break; }
+if (!/^[-+]./.test(a)) break; j += SHELL_OPT_ARG.has(a) ? 2 : 1; } return j < args.length ? j : -1; }
+function commandFlags(name, a) { if (name !== "fish") return /^-[A-Za-z]*c[A-Za-z]*$/.test(a) ? 1 : 0; if (a === "--command" || a === "--init-command") return 1;
+return /^-[A-Za-z]*[cC][A-Za-z]*$/.test(a) ? (a.match(/[cC]/g) || []).length : 0; }
+function shellCommandStrings(name, args) { const out = []; for (let i = 0; i < args.length; i++) { const a = args[i];
+const longForm = name === "fish" ? /^--(?:command|init-command)=([\s\S]*)$/.exec(a) : null; if (longForm !== null) out.push(longForm[1]);
+const flags = commandFlags(name, a); let from = i + 1; for (let n = 0; n < flags; n++) { const at = operandIndex(args, from); if (at < 0) break; out.push(args[at]); from = at + 1; }
+if (flags > 0) break; } return out; }
+function innerCommand(name, args) { if (name === "eval") return args.join(" ");
+if (name === "su" || name === "script") { for (let i = 0; i < args.length; i++) { const found = commandString(args[i], args[i + 1]); if (found !== null) return found.value; } return null; }
+if (name === "sg") { const g = args.findIndex((a) => !a.startsWith("-")); if (g < 0) return null; const rest = args.slice(g + 1);
+const text = (rest[0] === "-c" ? rest.slice(1) : rest).join(" "); return text === "" ? null : text; }
+if (!SHELLS.has(name)) return null; const strings = shellCommandStrings(name, args); return strings.length > 0 ? strings.join(" ; ") : null; }
+const isStdinFlag = (a) => a === "-" || /^-[A-Za-z]*s[A-Za-z]*$/.test(a);
+function readsStdin(cmd) { const name = base(cmd[0]); const args = cmd.slice(1); if (!SHELLS.has(name) || innerCommand(name, args) !== null) return false;
+for (let i = 0; i < args.length; i++) { const a = args[i]; if (a === "--") return i + 1 >= args.length || args.slice(0, i).some(isStdinFlag);
+if (isStdinFlag(a)) return true; if (/^[-+]./.test(a)) i += SHELL_OPT_ARG.has(a) ? 1 : 0; else return false; } return true; }
+const isPipe = (op) => op === "|" || op === "|&"; const isBoundary = (op) => /[;&]|\|\|/.test(op);
+function fedInputs(entries) { const out = []; entries.forEach((entry, k) => { const cmd = stripPrefix(entry.seg); if (cmd.length === 0 || !readsStdin(cmd)) return;
+if (isPipe(entry.op)) { const words = []; for (let m = k - 1; m >= 0; m--) { words.unshift(...entries[m].seg); if (isBoundary(entries[m].op)) break; } out.push(words); }
+const next = entries[k + 1]; if (next !== undefined && next.op === "<<<") out.push(next.seg); }); return out; }
+const VERB_KINDS = { rm: "rm-root", git: "force-push-main", ssh: "ssh-destructive" };
+const TEXT_STARTS = new Set([...Object.keys(VERB_KINDS), ...SHELLS, ...WRAPPERS, "su", "sg", "eval", "find"]);
+function fedTexts(words) { const tails = words.map((w, i) => (TEXT_STARTS.has(base(w.split(/\s/)[0])) ? words.slice(i).join(" ") : "")).filter((t) => t !== ""); return [...tails, ...words]; }
+const opaque = (words) => words.some((w) => w.includes("$") || w.startsWith(OVERFLOW));
+const verbsOf = (words) => words.flatMap((w) => w.split(/[\s();|&"'<>]+/)).map((w) => base(w));
+function fedKind(entries, kinds, cwd, depth) { for (const words of fedInputs(entries)) { for (const text of fedTexts(words)) { const nested = firstKind(text, kinds, cwd, depth + 1); if (nested !== null) return nested; }
+if (!opaque(words)) continue; for (const verb of verbsOf(words)) { const kind = VERB_KINDS[verb]; if (kind !== undefined && kinds.has(kind)) return kind; } } return null; }
+function remoteDestructive(remote, sudo, depth) { if (depth > MAX_DEPTH) return true; const entries = toEntries(remote); for (const { seg } of entries) {
 const cmd = stripPrefix(seg); if (cmd.length === 0) continue; const name = base(cmd[0]);
 const escalated = sudo || seg.some((t) => ["sudo", "doas"].includes(base(t)) && t !== cmd[0]);
 if (name === "zfs" && cmd.slice(1).find((t) => !t.startsWith("-")) === "destroy") return true; if (name === "rm" && escalated) return true;
-const inner = name === "su" ? suInner(cmd.slice(1)) : innerCommand(name, cmd.slice(1));
-if (inner !== null && remoteDestructive(inner, escalated || name === "su", depth + 1)) return true; } return false; }
+const inner = innerCommand(name, cmd.slice(1));
+if (inner !== null && remoteDestructive(inner, escalated || name === "su", depth + 1)) return true; }
+const esc = sudo || entries.some((e) => e.seg.some((t) => ["sudo", "doas"].includes(base(t))));
+for (const words of fedInputs(entries)) { if (fedTexts(words).some((t) => remoteDestructive(t, esc, depth + 1))) return true;
+if (opaque(words) && verbsOf(words).some((v) => v === "zfs" || (esc && v === "rm"))) return true; } return false; }
 function matchSsh(args) { let i = 0; while (i < args.length && args[i].startsWith("-")) i += SSH_WITH_ARG.includes(args[i]) ? 2 : 1;
 return remoteDestructive(args.slice(i + 1).join(" "), false, 0); }
 function matchKinds(seg, kinds, cwd) { const cmd = stripPrefix(seg); if (cmd.length === 0) return null; const name = base(cmd[0]);
@@ -156,8 +188,8 @@ function segmentKind(seg, kinds, cwd, depth) { if (depth > MAX_DEPTH) return kin
 const kind = matchKinds(seg, kinds, cwd); if (kind !== null) return kind; const cmd = stripPrefix(seg); if (cmd.length === 0) return null;
 const name = base(cmd[0]); const inner = innerCommand(name, cmd.slice(1)); if (inner !== null) { const nested = firstKind(inner, kinds, cwd, depth + 1); if (nested !== null) return nested; }
 if (name === "find") { for (const exec of findExecCommands(cmd.slice(1))) { const nested = segmentKind(exec, kinds, cwd, depth + 1); if (nested !== null) return nested; } } return null; }
-function firstKind(command, kinds, cwd, depth) { if (depth > MAX_DEPTH) return kinds.values().next().value || null; for (const seg of toSegments(command)) {
-const kind = segmentKind(seg, kinds, cwd, depth); if (kind !== null) return kind; } return null; }
+function firstKind(command, kinds, cwd, depth) { if (depth > MAX_DEPTH) return kinds.values().next().value || null; const entries = toEntries(command); for (const { seg } of entries) {
+const kind = segmentKind(seg, kinds, cwd, depth); if (kind !== null) return kind; } return fedKind(entries, kinds, cwd, depth); }
 export function matchFloor(command, cwd) { if (FLOOR.length === 0 || command.trim() === "") return null; const byKind = new Map();
 for (const rule of FLOOR) if (!byKind.has(rule.kind)) byKind.set(rule.kind, rule); const kind = firstKind(command, new Set(byKind.keys()), cwd, 0);
 if (kind === null) return null; const rule = byKind.get(kind); return { ruleId: rule.id,
