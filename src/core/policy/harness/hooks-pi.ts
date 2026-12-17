@@ -50,6 +50,7 @@ const TIMEOUT_MS = ${HOOK_TIMEOUT_MS};
 
 function matches(hook, event) {
   if (hook.matcher === undefined) return true;
+  if (hook.event !== "tool_call" && hook.event !== "tool_result") return true; // matchers only apply to tool events
   try {
     return new RegExp("^(?:" + hook.matcher + ")$", "i").test(String(event && event.toolName));
   } catch {

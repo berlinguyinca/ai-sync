@@ -143,6 +143,16 @@ describe("renderPiHooks", () => {
 		await fs.access(marker);
 	});
 
+	it("a matcher does not suppress non-tool events", async () => {
+		const marker = path.join(fx.home, "mk2");
+		const file = await write(
+			policy([hook({ id: "h", event: "stop", matcher: "Bash", command: `touch ${marker}` })]),
+			fx.home,
+		);
+		await (await load(file)).get("agent_end")?.({});
+		await fs.access(marker);
+	});
+
 	it("an invalid matcher never runs the hook", async () => {
 		const marker = path.join(fx.home, "mk");
 		const file = await write(
