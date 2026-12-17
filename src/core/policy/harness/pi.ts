@@ -149,7 +149,7 @@ if (!force) return false; if (refspecs.some(destProtected)) return true;
 if (refspecs.some((r) => (/[$()]/.test(r) || r.startsWith(OVERFLOW)))) return true; if (refspecs.map(refDestination).some((d) => d === "HEAD" || d === "@")) {
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); } if (refspecs.length > 0) return false; if (allRefs) return true;
 const b = currentBranch(cwd); return b !== null && PROTECTED.has(b); }
-const SSH_WITH_ARG = ["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-S", "-W", "-w", "-B"];
+const SSH_VALUE_LETTERS = "pilFJLRDbcEeImOSWwBQo"; const REMOTE_COMMAND_OPTION = /^\s*RemoteCommand\s*(?:=\s*|\s+)([\s\S]*)$/i;
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "rbash", "yash", "fish", "csh", "tcsh", "ksh93", "oksh", "pdksh", "posh", "rksh", "rzsh"]);
 const SHELL_OPT_ARG = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 function optArgCount(a) { if (SHELL_OPT_ARG.has(a)) return 1; return /^[-+][A-Za-z]{2,}$/.test(a) ? (a.match(/[oO]/g) || []).length : 0; }
@@ -177,8 +177,17 @@ const sourced = name === "source" || name === "."; if (!(SHELLS.has(name) || sou
 for (let i = 0; i < args.length; i++) { const a = args[i]; if (a === "--") return i + 1 >= args.length || args.slice(0, i).some(isStdinFlag);
 if (isStdinFlag(a) || isStdinPath(a)) return true; if (/^[-+]./.test(a)) i += optArgCount(a); else return false; } return true; }
 const isPipe = (op) => /^\|&?$/.test(op.replace(/[()]/g, "")); const isBoundary = (op) => /[;&]|\|\|/.test(op);
-function sshHostIndex(args) { let i = 0; while (i < args.length && args[i].startsWith("-")) i += SSH_WITH_ARG.includes(args[i]) ? 2 : 1; return i; }
-function sshSink(cmd) { if (base(cmd[0]) !== "ssh") return null; const args = cmd.slice(1); const rest = args.slice(sshHostIndex(args) + 1);
+function sshSplit(args) { const remoteCommands = []; let hostSeen = false; let i = 0;
+while (i < args.length) { const arg = args[i];
+if (arg === "--") { i++; if (!hostSeen) { hostSeen = true; i++; } break; }
+if (!arg.startsWith("-") || arg === "-") { if (hostSeen) break; hostSeen = true; i++; continue; }
+i++;
+for (let k = 1; k < arg.length; k++) { const letter = arg[k]; if (!SSH_VALUE_LETTERS.includes(letter)) continue;
+const value = k + 1 < arg.length ? arg.slice(k + 1) : (args[i++] ?? "");
+if (letter === "o") { const match = REMOTE_COMMAND_OPTION.exec(value); if (match !== null) remoteCommands.push(match[1]); }
+break; } }
+return { command: args.slice(i), remoteCommands }; }
+function sshSink(cmd) { if (base(cmd[0]) !== "ssh") return null; const args = cmd.slice(1); const rest = sshSplit(args).command;
 if (rest.length === 0) return { escalated: false }; const first = toSegments(rest.join(" "))[0]; const inner = first === undefined ? [] : stripPrefix(first);
 const sink = inner.length === 0 ? first !== undefined && loginShell(first) : readsStdin(inner); if (!sink) return null;
 return { escalated: (first || []).some((t) => ["sudo", "doas", "su"].includes(base(t))) }; }
@@ -214,7 +223,7 @@ if (name === "find") { const execs = findExecCommands(cmd.slice(1)); if (execs.s
 const esc = sudo || entries.some((e) => e.seg.some((t) => ["sudo", "doas", "su"].includes(base(t))));
 for (const { words } of fedInputs(entries)) { if (fedTexts(words).some((t) => remoteDestructive(t, esc, depth + 1))) return true;
 if (opaque(words) && verbsOf(words).some((v) => v === "zfs" || (esc && v === "rm"))) return true; } return false; }
-function matchSsh(args) { return remoteDestructive(args.slice(sshHostIndex(args) + 1).join(" "), false, 0); }
+function matchSsh(args) { const { command, remoteCommands } = sshSplit(args); return [command.join(" "), ...remoteCommands].some((text) => remoteDestructive(text, false, 0)); }
 function matchKinds(seg, kinds, cwd) { const cmd = stripPrefix(seg); if (cmd.length === 0) return null; const name = base(cmd[0]);
 const args = cmd.slice(1); if (kinds.has("rm-root") && name === "rm" && matchRmRoot(args)) return "rm-root";
 if (kinds.has("force-push-main") && name === "git" && matchForcePush(args, cwd)) return "force-push-main";

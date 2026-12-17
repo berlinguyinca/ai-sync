@@ -501,40 +501,53 @@ function remoteDestructive(remote: string, sudo = false, depth = 0): boolean {
 	return false;
 }
 
-const SSH_WITH_ARG = new Set([
-	"-p",
-	"-i",
-	"-l",
-	"-o",
-	"-F",
-	"-J",
-	"-L",
-	"-R",
-	"-D",
-	"-b",
-	"-c",
-	"-E",
-	"-e",
-	"-I",
-	"-m",
-	"-O",
-	"-S",
-	"-W",
-	"-w",
-	"-B",
-]);
+/** ssh option letters that take a value (the rest of a cluster, else the next word). */
+const SSH_VALUE_LETTERS = "pilFJLRDbcEeImOSWwBQo";
 
-/** Index of the host argument: the first token after ssh's options. */
-function sshHostIndex(args: string[]): number {
+const REMOTE_COMMAND_OPTION = /^\s*RemoteCommand\s*(?:=\s*|\s+)([\s\S]*)$/i;
+
+/**
+ * Split ssh args into the remote command words (after the host) and any `-o RemoteCommand=` values.
+ * ssh keeps parsing options after the host, so options there are consumed too.
+ */
+function sshSplit(args: string[]): { command: string[]; remoteCommands: string[] } {
+	const remoteCommands: string[] = [];
+	let hostSeen = false;
 	let i = 0;
-	while (i < args.length && (args[i] as string).startsWith("-")) {
-		i += SSH_WITH_ARG.has(args[i] as string) ? 2 : 1;
+	while (i < args.length) {
+		const arg = args[i] as string;
+		if (arg === "--") {
+			i++;
+			if (!hostSeen) {
+				hostSeen = true;
+				i++;
+			}
+			break;
+		}
+		if (!arg.startsWith("-") || arg === "-") {
+			if (hostSeen) break;
+			hostSeen = true;
+			i++;
+			continue;
+		}
+		i++;
+		for (let k = 1; k < arg.length; k++) {
+			const letter = arg[k] as string;
+			if (!SSH_VALUE_LETTERS.includes(letter)) continue;
+			const value = k + 1 < arg.length ? arg.slice(k + 1) : (args[i++] ?? "");
+			if (letter === "o") {
+				const match = REMOTE_COMMAND_OPTION.exec(value);
+				if (match !== null) remoteCommands.push(match[1] as string);
+			}
+			break;
+		}
 	}
-	return i;
+	return { command: args.slice(i), remoteCommands };
 }
 
 function matchSsh(args: string[]): boolean {
-	return remoteDestructive(args.slice(sshHostIndex(args) + 1).join(" "));
+	const { command, remoteCommands } = sshSplit(args);
+	return [command.join(" "), ...remoteCommands].some((text) => remoteDestructive(text));
 }
 
 const SHELLS = new Set([
@@ -693,7 +706,7 @@ interface FedInput {
 function sshSink(cmd: Segment): { escalated: boolean } | null {
 	if (base(cmd[0] as string) !== "ssh") return null;
 	const args = cmd.slice(1);
-	const rest = args.slice(sshHostIndex(args) + 1);
+	const rest = sshSplit(args).command;
 	if (rest.length === 0) return { escalated: false };
 	const first = toSegments(rest.join(" "))[0];
 	const inner = first === undefined ? [] : stripPrefix(first);
