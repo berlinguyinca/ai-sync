@@ -30,7 +30,7 @@ export interface StructuredPlan {
 	rejected: string[];
 	secrets: string[];
 	held: string[];
-	/** x. */
+	/** Hooks refused by the secret scan, as `<event> hook #<n>: <ruleId>`; never the command, a value or a command-derived id. */
 	refused: string[];
 }
 
