@@ -35,11 +35,15 @@ export interface McpImport {
 	conflicts: string[];
 	/** Entries or fields that could not be mapped, one human-readable line each (no values). */
 	unmapped: string[];
+	/** Every harness that defines each server id, including a conflicting or merged definition. */
+	harnessesOf: Record<string, HarnessId[]>;
 }
 
 export interface ImportMcpOptions {
 	/** Provenance timestamp; defaults to now. */
 	now?: Date;
+	/** Read only this harness's config. */
+	harness?: HarnessId;
 }
 
 type Json = Record<string, unknown>;
@@ -149,6 +153,8 @@ interface Collected {
 	secrets: InlineSecret[];
 	conflicts: string[];
 	unmapped: string[];
+	/** Server id -> harnesses that define it (every sighting, even a conflicting one). */
+	seen: Map<string, Set<HarnessId>>;
 	addedAt: string;
 	home: string;
 }
@@ -220,6 +226,9 @@ function collect(raw: RawServer, c: Collected): void {
 	const before = c.secrets.length;
 	const norm = normalize(raw, c);
 	if (norm === null) return;
+	const sighted = c.seen.get(norm.server.id) ?? new Set<HarnessId>();
+	sighted.add(raw.harness);
+	c.seen.set(norm.server.id, sighted);
 	// Name collisions are checked first, against the first definition under each name (even one
 	// that was merged into a differently named server), so a conflict cannot vanish by dedupe.
 	const first = c.names.get(norm.server.id);
@@ -475,10 +484,11 @@ export async function importMcp(home: string, options: ImportMcpOptions = {}): P
 		secrets: [],
 		conflicts: [],
 		unmapped: [],
+		seen: new Map(),
 		addedAt: (options.now ?? new Date()).toISOString(),
 		home,
 	};
-	for (const def of SOURCES) {
+	for (const def of SOURCES.filter((d) => !options.harness || d.harness === options.harness)) {
 		const { file, source } = def.locate(home);
 		const parsed = await readConfig(file, path.basename(file), def.kind);
 		if (parsed === null) continue;
@@ -490,5 +500,6 @@ export async function importMcp(home: string, options: ImportMcpOptions = {}): P
 		inlineSecrets: c.secrets,
 		conflicts: c.conflicts,
 		unmapped: c.unmapped,
+		harnessesOf: Object.fromEntries([...c.seen].map(([id, hs]) => [id, [...hs]])),
 	};
 }

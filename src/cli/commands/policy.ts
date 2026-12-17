@@ -314,7 +314,9 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	const renderCtx = {
 		machine: loaded.machine,
 		...ctx,
-		keepLocalMcp: keepsLocalMcp(await planMcp(loaded.policy, ctx.home, host)),
+		keepLocalMcp: keepsLocalMcp(
+			await planMcp(loaded.policy, ctx.home, host, { harness: opts.harness }),
+		),
 	};
 	const unsupported: Unsupported[] = [];
 	const floor: DiffItem[] = [];
@@ -471,7 +473,9 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 				machine: loaded.machine,
 			});
 			if (plan.conflicts.length > 0) return { kind: "foreign", files: plan.conflicts };
-			const structured = await planStructuredIngest(loaded.policy, ctx.home, host);
+			const structured = await planStructuredIngest(loaded.policy, ctx.home, host, {
+				harness: opts.harness,
+			});
 			if (hasIngest(plan) || hasStructured(structured)) {
 				if (hasIngest(plan)) await persistIngest(repoDir, plan, backupRoot);
 				await persistStructured(repoDir, loaded.policy, structured, backupRoot);
@@ -483,7 +487,7 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 			const renderCtx = {
 				machine: loaded.machine,
 				...ctx,
-				keepLocalMcp: keepsLocalMcp(await planMcp(loaded.policy, ctx.home, host)),
+				keepLocalMcp: structured.heldMcp,
 			};
 			const extraFiles = present.flatMap((h) => renderHarness(h, loaded.policy, renderCtx).files);
 			const skipped = targets.filter((h) => !present.includes(h));
