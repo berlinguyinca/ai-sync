@@ -39,7 +39,7 @@ export function describeTick(result: TickResult): string {
 		case "conflict":
 			return `conflict: ${result.files.join(", ") || "see conflict.json"}${result.recorded ? ` (recorded in ${result.recorded})` : ""}`;
 		case "blocked":
-			return `blocked: ${result.findings.length} secret finding(s); nothing was pushed\n${result.findings
+			return `blocked: ${result.findings.length} secret finding(s); nothing containing them was pushed (environments without findings keep syncing)\n${result.findings
 				.map((f) => `  ${f.path}:${f.line} ${f.ruleId}`)
 				.join("\n")}`;
 		case "error":

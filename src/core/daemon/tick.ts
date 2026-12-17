@@ -134,12 +134,17 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 	const enabled = ctx.environments ?? getEnabledEnvironmentInstances();
 	const claudeDir = ctx.claudeDir ?? getClaudeDir();
 	const first = await gateFirstEnables(enabled, ctx.repoDir, undefined, claudeDir);
-	if (first.findings.length > 0) return { kind: "blocked", findings: first.findings };
-	if (Object.keys(first.errors).length > 0) {
-		const detail = Object.entries(first.errors).map(([k, v]) => `${k}: ${v}`);
-		return { kind: "error", message: `first enable failed (${detail.join("; ")})` };
-	}
+	// A held environment is neither pulled into nor pushed; the healthy ones keep syncing and the
+	// hold is reported once the run completes (and again on every tick, since it is re-gated).
 	const environments = first.pullable;
+	const held = (result: TickResult): TickResult => {
+		if (first.findings.length > 0) return { kind: "blocked", findings: first.findings };
+		if (Object.keys(first.errors).length > 0) {
+			const detail = Object.entries(first.errors).map(([k, v]) => `${k}: ${v}`);
+			return { kind: "error", message: `first enable held (${detail.join("; ")})` };
+		}
+		return result;
+	};
 	const seen = await remoteHead(ctx.repoDir, remote, branch);
 	let pulledHead: string | undefined;
 
@@ -193,11 +198,11 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 	// Store the head we hold, never a re-queried remote: a commit that landed mid-tick was not
 	// applied and must be seen as new by the next tick.
 	state.lastRemoteHead = (await gitClient(ctx.repoDir).revparse(["HEAD"])).trim();
-	if (files > 0) return { kind: "pushed", files };
+	if (files > 0) return held({ kind: "pushed", files });
 	if (pulledHead !== undefined || gate.kind === "pulled-first") {
-		return { kind: "pulled", head: state.lastRemoteHead ?? pulledHead ?? "" };
+		return held({ kind: "pulled", head: state.lastRemoteHead ?? pulledHead ?? "" });
 	}
-	return { kind: "idle" };
+	return held({ kind: "idle" });
 }
 
 /** Runs one tick. Never throws: failures come back as `kind: "error"` and are recorded in state. */
