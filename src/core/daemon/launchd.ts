@@ -31,6 +31,7 @@ export interface LaunchctlCommand {
 }
 
 export interface LaunchdPlan {
+	label: string;
 	plist: string;
 	commands: LaunchctlCommand[];
 }
@@ -99,6 +100,7 @@ export function planInstall(o: LaunchdOptions, uid: number): LaunchdPlan {
 	const { label } = validate(o);
 	const plist = plistPath(label, o.home);
 	return {
+		label,
 		plist,
 		commands: [
 			{ args: ["bootout", `gui/${uid}/${label}`], tolerateNotLoaded: true },
@@ -110,6 +112,7 @@ export function planInstall(o: LaunchdOptions, uid: number): LaunchdPlan {
 export function planUninstall(label: string, home: string | undefined, uid: number): LaunchdPlan {
 	if (!LABEL_RE.test(label)) throw new Error(`launchd: invalid label: ${label}`);
 	return {
+		label,
 		plist: plistPath(label, home),
 		commands: [{ args: ["bootout", `gui/${uid}/${label}`], tolerateNotLoaded: true }],
 	};
@@ -140,12 +143,17 @@ interface ExecError {
 	stderr?: string;
 }
 
-async function launchctl(cmd: LaunchctlCommand): Promise<void> {
+async function launchctl(cmd: LaunchctlCommand, attempts = 1): Promise<void> {
 	try {
 		await run("launchctl", cmd.args);
 	} catch (e) {
 		const err = e as ExecError;
 		const code = typeof err.code === "number" ? err.code : undefined;
+		// bootstrap right after bootout can race with teardown ("5: Input/output error").
+		if (attempts > 1 && code === 5) {
+			await new Promise((r) => setTimeout(r, 500));
+			return launchctl(cmd, attempts - 1);
+		}
 		if (cmd.tolerateNotLoaded && isNotLoadedError(code, err.stderr ?? "")) return;
 		throw new Error(`launchctl ${cmd.args[0]} failed: ${(err.stderr ?? String(e)).trim()}`);
 	}
@@ -168,7 +176,11 @@ export async function installLaunchd(o: LaunchdOptions): Promise<void> {
 	await fs.mkdir(logDir, { recursive: true, mode: 0o700 });
 	await writeAtomic(plan.plist, renderPlist(o));
 	await run("plutil", ["-lint", plan.plist]);
-	for (const c of plan.commands) await launchctl(c);
+	const wasLoaded = (await launchdStatus(plan.label)).loaded;
+	for (const c of plan.commands) {
+		if (c.args[0] === "bootout" && !wasLoaded) continue; // exit codes for "not loaded" vary by macOS version
+		await launchctl(c, c.args[0] === "bootstrap" ? 3 : 1);
+	}
 }
 
 /**
@@ -181,7 +193,9 @@ export async function uninstallLaunchd(
 ): Promise<void> {
 	const useLaunchctl = opts.launchctl ?? true;
 	if (useLaunchctl) assertDarwin();
-	const plan = planUninstall(label, opts.home, process.getuid?.() ?? 0);
+	const uid = process.getuid?.();
+	if (uid === undefined) throw new Error("launchd: cannot determine uid");
+	const plan = planUninstall(label, opts.home, uid);
 	if (useLaunchctl) for (const c of plan.commands) await launchctl(c);
 	await fs.rm(plan.plist, { force: true });
 }
@@ -190,8 +204,10 @@ export async function launchdStatus(
 	label: string = DEFAULT_LABEL,
 ): Promise<{ loaded: boolean; lastExit?: number }> {
 	assertDarwin();
+	const uid = process.getuid?.();
+	if (uid === undefined) throw new Error("launchd: cannot determine uid");
 	try {
-		const { stdout } = await run("launchctl", ["print", `gui/${process.getuid?.() ?? 0}/${label}`]);
+		const { stdout } = await run("launchctl", ["print", `gui/${uid}/${label}`]);
 		return parseLaunchctlPrint(stdout);
 	} catch (e) {
 		const err = e as ExecError;
@@ -217,9 +233,13 @@ export async function rotateLogs(
 	const rotated: string[] = [];
 	for (const name of names.filter((n) => n.endsWith(".log"))) {
 		const file = path.join(logDir, name);
-		if ((await fs.stat(file)).size > maxBytes) {
-			await fs.rename(file, `${file}.1`);
-			rotated.push(file);
+		try {
+			if ((await fs.stat(file)).size > maxBytes) {
+				await fs.rename(file, `${file}.1`);
+				rotated.push(file);
+			}
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
 		}
 	}
 	return rotated;

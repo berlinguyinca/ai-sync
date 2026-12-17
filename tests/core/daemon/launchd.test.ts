@@ -81,7 +81,8 @@ describe("renderPlist", () => {
 		expect(stdout).toContain("OK");
 	});
 	if (process.platform !== "darwin") {
-		it("plutil -lint check is skipped: plutil only exists on macOS", () => {
+		it("plutil -lint and launchctl round trip are skipped: macOS only", () => {
+			console.info("skipped plutil -lint and launchctl round trip: platform is not darwin");
 			expect(process.platform).not.toBe("darwin");
 		});
 	}
@@ -90,6 +91,7 @@ describe("renderPlist", () => {
 describe("plans", () => {
 	it("install plan is bootout then bootstrap gui/<uid>", () => {
 		const plan = planInstall(opts, 501);
+		expect(plan.label).toBe(DEFAULT_LABEL);
 		expect(plan.plist).toBe(path.join(home, "Library/LaunchAgents", `${DEFAULT_LABEL}.plist`));
 		expect(plan.commands).toEqual([
 			{ args: ["bootout", `gui/501/${DEFAULT_LABEL}`], tolerateNotLoaded: true },
@@ -142,6 +144,19 @@ describe("non-darwin guard", () => {
 
 	it.skipIf(process.platform === "darwin")("uninstall refuses launchctl off macOS", async () => {
 		await expect(uninstallLaunchd(DEFAULT_LABEL, { home })).rejects.toThrow(/macOS/);
+	});
+});
+
+describe.skipIf(process.platform !== "darwin")("darwin round trip", () => {
+	it("installs, reports loaded, uninstalls with a test label", async () => {
+		const label = `us.ai-sync.test${process.pid}`;
+		const o = { ...opts, label, node: process.execPath, cli: "/usr/bin/true", intervalSec: 3600 };
+		await installLaunchd(o);
+		await installLaunchd(o); // idempotent
+		expect((await launchdStatus(label)).loaded).toBe(true);
+		await uninstallLaunchd(label, { home });
+		expect((await launchdStatus(label)).loaded).toBe(false);
+		await expect(fs.access(plistPath(label, home))).rejects.toThrow();
 	});
 });
 
