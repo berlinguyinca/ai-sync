@@ -195,3 +195,40 @@ describe("policy apply", () => {
 		});
 	});
 });
+
+describe("policy accept-hook", () => {
+	const hooksFile = () => path.join(fx.repoDir, "policy", "hooks.yaml");
+	const seedHook = async (status: string) => {
+		await writeRule("style", "Be terse.");
+		await fs.writeFile(
+			hooksFile(),
+			`hooks:\n  - id: fmt-1\n    event: post_tool\n    command: /opt/fmt.sh\n    harnesses: [codex]\n    status: ${status}\n    provenance:\n      source: ingest:claude:h\n      addedAt: 2026-01-01T00:00:00Z\n`,
+		);
+	};
+
+	it("activates a pending hook, exit 0", async () => {
+		await seedHook("pending");
+		await runCli("accept-hook", "fmt-1", "--repo", fx.repoDir);
+		expect(process.exitCode).not.toBe(1);
+		expect(lines.join("\n")).toContain("Hook fmt-1 accepted");
+		expect(await read(hooksFile())).toContain("status: active");
+	});
+
+	it("exits 1 for an unknown id or an already active hook, leaving hooks.yaml unchanged", async () => {
+		await seedHook("active");
+		const before = await read(hooksFile());
+		await runCli("accept-hook", "fmt-1", "--repo", fx.repoDir);
+		await runCli("accept-hook", "nope", "--repo", fx.repoDir);
+		expect(process.exitCode).toBe(1);
+		expect(errs.join("\n")).toContain("No pending hook with id nope");
+		expect(await read(hooksFile())).toBe(before);
+	});
+
+	it("exits 1 when hooks.yaml is absent", async () => {
+		await writeRule("style", "Be terse.");
+		await runCli("accept-hook", "fmt-1", "--repo", fx.repoDir);
+		expect(process.exitCode).toBe(1);
+		expect(errs.join("\n")).toContain("No pending hook");
+		await expect(fs.access(hooksFile())).rejects.toThrow();
+	});
+});

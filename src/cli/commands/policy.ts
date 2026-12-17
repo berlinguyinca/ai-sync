@@ -409,6 +409,34 @@ async function persistStructured(
 	}
 }
 
+export interface AcceptHookOptions {
+	repoDir?: string;
+	id: string;
+	lockTimeoutMs?: number;
+}
+
+/** Activates a quarantined (pending) hook so it renders on its harnesses. Returns false if none matched. */
+export async function handlePolicyAcceptHook(opts: AcceptHookOptions): Promise<boolean> {
+	const repoDir = opts.repoDir ?? getSyncRepoDir();
+	return withSyncLock(
+		repoDir,
+		async () => {
+			const loaded = await loadPolicy(repoDir);
+			if (loaded.kind === "absent") return false;
+			const hook = loaded.policy.hooks.find((h) => h.id === opts.id && h.status === "pending");
+			if (!hook) return false;
+			const hooks = loaded.policy.hooks.map((h) => (h === hook ? { ...h, status: "active" } : h));
+			const file = path.join(repoDir, "policy", "hooks.yaml");
+			const backupRoot = path.join(getStateDir(), "backups", "policy", `accept-${Date.now()}`);
+			await fs.mkdir(backupRoot, { recursive: true });
+			await fs.copyFile(file, path.join(backupRoot, "hooks.yaml"));
+			await writeInsidePolicy(repoDir, file, stringifyYaml({ hooks }));
+			return true;
+		},
+		{ timeoutMs: opts.lockTimeoutMs },
+	);
+}
+
 /**
  * Ingests foreign, edited and deleted rule text into policy/ (never losing it), then writes the
  * rendered rules into each enabled harness's config dir (never creating one), under the sync lock.
@@ -578,6 +606,27 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				process.exitCode = report.secrets.failed.length > 0 ? EXIT_ERROR : 0;
 			} catch (error) {
 				fail(io, "Policy import", error);
+			}
+		});
+
+	policy
+		.command("accept-hook <id>")
+		.description("Activate a quarantined (pending) ingested hook so it renders on its harnesses")
+		.addOption(repoOption())
+		.action(async (id: string, opts: { repo?: string }) => {
+			try {
+				const ok = await handlePolicyAcceptHook({
+					repoDir: opts.repo,
+					id,
+					lockTimeoutMs: io.lockTimeoutMs,
+				});
+				if (ok) io.out(pc.green(`Hook ${id} accepted; run \`ai-sync policy apply\`.`));
+				else {
+					io.err(pc.red(`No pending hook with id ${id}.`));
+					process.exitCode = EXIT_ERROR;
+				}
+			} catch (error) {
+				fail(io, "Policy accept-hook", error);
 			}
 		});
 
