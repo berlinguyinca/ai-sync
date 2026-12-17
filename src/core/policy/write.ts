@@ -31,6 +31,8 @@ export interface RenderCtx {
 	machine: MachineFile | null;
 	home: string;
 	os: NodeJS.Platform;
+	/** MCP ingest is held: renderers keep local servers that the policy does not list. */
+	keepLocalMcp?: boolean;
 }
 
 export interface WriteOwnedOptions {

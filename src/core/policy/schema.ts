@@ -154,6 +154,8 @@ export const HookDef = z.strictObject({
 	/** Capabilities a machine must list in `provides` for this hook to render there. */
 	requires: z.array(Capability).min(1).optional(),
 	harnesses: Harnesses.default(["all"]),
+	/** `pending` = ingested from a local config and quarantined: renders nowhere until accepted. */
+	status: z.enum(["active", "pending"]).default("active"),
 });
 export type HookDef = z.infer<typeof HookDef>;
 

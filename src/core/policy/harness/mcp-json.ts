@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import type { HarnessId, McpServer, Policy, Unsupported } from "../schema.js";
 import type { HarnessRender, RenderCtx } from "../write.js";
+import { keepLocalServers } from "./mcp-local.js";
 
 /**
  * MCP renderers for the JSON-config harnesses (Claude, OpenCode).
@@ -56,9 +57,11 @@ function render(
 	harness: HarnessId,
 	file: string,
 	key: string,
-	servers: McpServer[],
+	p: Policy,
+	ctx: RenderCtx,
 	convert: (s: McpServer) => Json,
 ): HarnessRender {
+	const servers = p.mcp;
 	if (servers.length === 0) return { files: [], unsupported: [] };
 	return {
 		files: [
@@ -66,7 +69,16 @@ function render(
 				path: file,
 				format: "json",
 				owned: [key],
-				next: { [key]: Object.fromEntries(servers.map((s) => [s.id, convert(s)])) },
+				next: {
+					[key]: keepLocalServers(
+						p,
+						ctx,
+						file,
+						key,
+						"json",
+						Object.fromEntries(servers.map((s) => [s.id, convert(s)])),
+					),
+				},
 			},
 		],
 		unsupported: servers.flatMap((s) => urlEnvIssue(harness, s)),
@@ -75,11 +87,11 @@ function render(
 
 /** `mcpServers` in `~/.claude.json` (user scope). */
 export function renderClaudeMcp(p: Policy, ctx: RenderCtx): HarnessRender {
-	return render("claude", path.join(ctx.home, ".claude.json"), "mcpServers", p.mcp, toClaude);
+	return render("claude", path.join(ctx.home, ".claude.json"), "mcpServers", p, ctx, toClaude);
 }
 
 /** `mcp` in `opencode.json`; coexists with the permission renderer's `permission`/`agent` keys. */
 export function renderOpenCodeMcp(p: Policy, ctx: RenderCtx): HarnessRender {
 	const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(ctx.home, ".config"), "opencode");
-	return render("opencode", path.join(dir, "opencode.json"), "mcp", p.mcp, toOpenCode);
+	return render("opencode", path.join(dir, "opencode.json"), "mcp", p, ctx, toOpenCode);
 }

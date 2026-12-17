@@ -4,6 +4,7 @@ import { getCodexConfigDir, getPiConfigDir } from "../../../platform/paths.js";
 import type { McpServer, Policy, Unsupported } from "../schema.js";
 import type { HarnessRender, RenderCtx } from "../write.js";
 import { toClaude, urlEnvIssue } from "./mcp-json.js";
+import { keepLocalServers } from "./mcp-local.js";
 
 /**
  * MCP renderers for Codex (`[mcp_servers.<id>]` in config.toml) and Pi.
@@ -42,16 +43,17 @@ export function codexMcpServers(p: Policy): { servers: Json; unsupported: Unsupp
 	return { servers, unsupported };
 }
 
-export function renderCodexMcp(p: Policy, _ctx?: RenderCtx): HarnessRender {
+export function renderCodexMcp(p: Policy, ctx?: RenderCtx): HarnessRender {
 	const { servers, unsupported } = codexMcpServers(p);
 	if (Object.keys(servers).length === 0) return { files: [], unsupported };
+	const file = path.join(getCodexConfigDir(), "config.toml");
 	return {
 		files: [
 			{
-				path: path.join(getCodexConfigDir(), "config.toml"),
+				path: file,
 				format: "toml",
 				owned: ["mcp_servers"],
-				next: { mcp_servers: servers },
+				next: { mcp_servers: keepLocalServers(p, ctx, file, "mcp_servers", "toml", servers) },
 			},
 		],
 		unsupported,
@@ -75,7 +77,7 @@ const piServer = (s: McpServer): Json => {
 	return rest;
 };
 
-export function renderPiMcp(p: Policy, _ctx?: RenderCtx): HarnessRender {
+export function renderPiMcp(p: Policy, ctx?: RenderCtx): HarnessRender {
 	if (p.mcp.length === 0) return { files: [], unsupported: [] };
 	const dir = getPiConfigDir();
 	if (!piSupportsMcp(dir)) {
@@ -88,13 +90,23 @@ export function renderPiMcp(p: Policy, _ctx?: RenderCtx): HarnessRender {
 			})),
 		};
 	}
+	const file = path.join(dir, "mcp.json");
 	return {
 		files: [
 			{
-				path: path.join(dir, "mcp.json"),
+				path: file,
 				format: "json",
 				owned: ["mcpServers"],
-				next: { mcpServers: Object.fromEntries(p.mcp.map((s) => [s.id, piServer(s)])) },
+				next: {
+					mcpServers: keepLocalServers(
+						p,
+						ctx,
+						file,
+						"mcpServers",
+						"json",
+						Object.fromEntries(p.mcp.map((s) => [s.id, piServer(s)])),
+					),
+				},
 			},
 		],
 		unsupported: p.mcp.flatMap((s) => urlEnvIssue("pi", s)),
