@@ -263,4 +263,19 @@ describe("policy apply report de-duplication", () => {
 		const state = await read(path.join(getStateDir(), "policy-reported.json"));
 		expect(state).not.toContain("rm -rf");
 	});
+
+	it("still prints every line and exits 0 when the state file cannot be used", async () => {
+		await seed(["Bash(rm -rf /)"]);
+		await fs.mkdir(path.join(getStateDir(), "policy-reported.json"), { recursive: true });
+		try {
+			await runCli("apply", "--repo", fx.repoDir);
+			expect(process.exitCode).toBe(0);
+			expect(rejected()).toHaveLength(1);
+		} finally {
+			await fs.rm(path.join(getStateDir(), "policy-reported.json"), {
+				recursive: true,
+				force: true,
+			});
+		}
+	});
 });

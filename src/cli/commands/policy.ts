@@ -682,7 +682,10 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				const reported = outcome.structured;
 				const repeatable = new Set(reported?.repeatable ?? []);
 				const stateFile = path.join(getStateDir(), "policy-reported.json");
-				const printRepeatable = await shouldReport(stateFile, reported?.repeatable ?? []);
+				// A state-file failure must not hide the report or fail an apply that already wrote files.
+				const printRepeatable = await shouldReport(stateFile, reported?.repeatable ?? []).catch(
+					() => true,
+				);
 				for (const line of reported?.lines ?? []) {
 					if (printRepeatable || !repeatable.has(line)) io.out(pc.yellow(line));
 				}
