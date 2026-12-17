@@ -506,6 +506,10 @@ const SSH_VALUE_LETTERS = "pilFJLRDbcEeImOSWwBQo";
 
 const REMOTE_COMMAND_OPTION = /^\s*RemoteCommand\s*(?:=\s*|\s+)([\s\S]*)$/i;
 
+/** ssh config parsing strips one layer of double quotes around an option value. */
+const unquoteConfig = (v: string): string =>
+	/^"[\s\S]*"$/.test(v.trim()) ? v.trim().slice(1, -1) : v;
+
 /**
  * Split ssh args into the remote command words (after the host) and any `-o RemoteCommand=` values.
  * ssh keeps parsing options after the host, so options there are consumed too.
@@ -537,7 +541,7 @@ function sshSplit(args: string[]): { command: string[]; remoteCommands: string[]
 			const value = k + 1 < arg.length ? arg.slice(k + 1) : (args[i++] ?? "");
 			if (letter === "o") {
 				const match = REMOTE_COMMAND_OPTION.exec(value);
-				if (match !== null) remoteCommands.push(match[1] as string);
+				if (match !== null) remoteCommands.push(unquoteConfig(match[1] as string));
 			}
 			break;
 		}
@@ -706,9 +710,10 @@ interface FedInput {
 function sshSink(cmd: Segment): { escalated: boolean } | null {
 	if (base(cmd[0] as string) !== "ssh") return null;
 	const args = cmd.slice(1);
-	const rest = sshSplit(args).command;
-	if (rest.length === 0) return { escalated: false };
-	const first = toSegments(rest.join(" "))[0];
+	const { command, remoteCommands } = sshSplit(args);
+	const text = command.length > 0 ? command.join(" ") : (remoteCommands[0] ?? "");
+	if (text.trim() === "") return { escalated: false };
+	const first = toSegments(text)[0];
 	const inner = first === undefined ? [] : stripPrefix(first);
 	const sink = inner.length === 0 ? first !== undefined && loginShell(first) : readsStdin(inner);
 	if (!sink) return null;

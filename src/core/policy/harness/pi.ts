@@ -177,6 +177,7 @@ const sourced = name === "source" || name === "."; if (!(SHELLS.has(name) || sou
 for (let i = 0; i < args.length; i++) { const a = args[i]; if (a === "--") return i + 1 >= args.length || args.slice(0, i).some(isStdinFlag);
 if (isStdinFlag(a) || isStdinPath(a)) return true; if (/^[-+]./.test(a)) i += optArgCount(a); else return false; } return true; }
 const isPipe = (op) => /^\|&?$/.test(op.replace(/[()]/g, "")); const isBoundary = (op) => /[;&]|\|\|/.test(op);
+const unquoteConfig = (v) => /^"[\s\S]*"$/.test(v.trim()) ? v.trim().slice(1, -1) : v;
 function sshSplit(args) { const remoteCommands = []; let hostSeen = false; let i = 0;
 while (i < args.length) { const arg = args[i];
 if (arg === "--") { i++; if (!hostSeen) { hostSeen = true; i++; } break; }
@@ -184,11 +185,11 @@ if (!arg.startsWith("-") || arg === "-") { if (hostSeen) break; hostSeen = true;
 i++;
 for (let k = 1; k < arg.length; k++) { const letter = arg[k]; if (!SSH_VALUE_LETTERS.includes(letter)) continue;
 const value = k + 1 < arg.length ? arg.slice(k + 1) : (args[i++] ?? "");
-if (letter === "o") { const match = REMOTE_COMMAND_OPTION.exec(value); if (match !== null) remoteCommands.push(match[1]); }
+if (letter === "o") { const match = REMOTE_COMMAND_OPTION.exec(value); if (match !== null) remoteCommands.push(unquoteConfig(match[1])); }
 break; } }
 return { command: args.slice(i), remoteCommands }; }
-function sshSink(cmd) { if (base(cmd[0]) !== "ssh") return null; const args = cmd.slice(1); const rest = sshSplit(args).command;
-if (rest.length === 0) return { escalated: false }; const first = toSegments(rest.join(" "))[0]; const inner = first === undefined ? [] : stripPrefix(first);
+function sshSink(cmd) { if (base(cmd[0]) !== "ssh") return null; const args = cmd.slice(1); const { command, remoteCommands } = sshSplit(args); const text = command.length > 0 ? command.join(" ") : (remoteCommands[0] ?? "");
+if (text.trim() === "") return { escalated: false }; const first = toSegments(text)[0]; const inner = first === undefined ? [] : stripPrefix(first);
 const sink = inner.length === 0 ? first !== undefined && loginShell(first) : readsStdin(inner); if (!sink) return null;
 return { escalated: (first || []).some((t) => ["sudo", "doas", "su"].includes(base(t))) }; }
 const loginShell = (seg) => ["sudo", "doas"].includes(base(seg[0])) && seg.some((t) => /^-[A-Za-z]*[si]/.test(t) || t === "--login" || t === "--shell");
