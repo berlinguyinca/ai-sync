@@ -9,8 +9,9 @@ npm run build          # Build with tsup → dist/
 npm test               # Run Vitest tests
 npm run test:coverage  # Tests with coverage (excludes tests/perf)
 npm run test:perf      # Serial scaling/timing suite (tests/perf)
-npm run gate           # REQUIRED before merge: lint, typecheck, build, test:coverage, test:perf
+npm run gate           # REQUIRED before merge: lint, audit, typecheck, build, test:coverage, test:perf
 npm run lint           # Biome lint
+npm run audit          # npm audit --omit=dev --audit-level=high (part of gate)
 npm run format         # Biome format
 npm run typecheck      # tsc --noEmit
 ```
@@ -62,7 +63,7 @@ to opt out.
 
 ## Gate
 
-The required gate is `npm run gate` (includes `test:perf`). This repo has no CI, so run it yourself before merging; nothing enforces it externally.
+The required gate is `npm run gate` (includes `audit` and `test:perf`). This repo has no CI, so run it yourself before merging; nothing enforces it externally.
 
 ## Testing safety
 
