@@ -135,6 +135,12 @@ export function prepare(command: string): string {
 			word += c + (command[i + 1] ?? "");
 			inWord = true;
 			i++;
+		} else if (c === "<" && command.startsWith("<(", i)) {
+			// process substitution: its output is a file the command reads, so keep the body
+			endWord();
+			skip = false;
+			out.push(" <( ");
+			i += 1;
 		} else if (c === "<" && command.startsWith("<<<", i)) {
 			// here-string: its word is shell input, so it stays visible to the matcher
 			if (/^[0-9]+$/.test(word)) word = "";
