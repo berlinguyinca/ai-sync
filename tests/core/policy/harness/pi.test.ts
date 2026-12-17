@@ -225,7 +225,7 @@ echo $(rm -rf ~)
 			expect(ours?.block ?? false).toBe(real !== null);
 		});
 
-		it("stays fast on runs of parameter expansions and refuses them (#519)", async () => {
+		it("stays fast on runs of parameter expansions and agrees with the hook (#519)", async () => {
 			const handler = await loadHandler(await writeExtension());
 			const open = ["$", "{a:-"].join("");
 			const adjacent = `${["$", "{a:-b}"].join("").repeat(20_000)}`;
@@ -235,9 +235,28 @@ echo $(rm -rf ~)
 			]) {
 				const start = performance.now();
 				const result = await handler({ toolName: "bash", input: { command } });
-				expect(result?.block).toBe(true);
 				expect(performance.now() - start).toBeLessThan(2_000);
+				const real = matchDenyFloor(command, FLOOR, { cwd: process.cwd() });
+				expect(result?.block ?? false).toBe(real !== null);
 			}
+		});
+
+		it("treats more than 128 complex expansions like the hook (#519)", async () => {
+			const handler = await loadHandler(await writeExtension());
+			const open = ["$", "{a:-b}"].join("");
+			for (const command of [
+				`echo ${Array.from({ length: 300 }, () => `x${open}`).join(" ")}`,
+				`echo "${open.repeat(500)}"`,
+				`sh -c 'echo ${open.repeat(300)}'`,
+				`echo ${open.repeat(300)}; rm -rf /`,
+			]) {
+				const ours = await handler({ toolName: "bash", input: { command } });
+				const real = matchDenyFloor(command, FLOOR, { cwd: process.cwd() });
+				expect(ours?.reason).toBe(real?.message);
+				expect(ours?.block ?? false).toBe(real !== null);
+			}
+			const allowed = `echo ${Array.from({ length: 300 }, () => open).join(" ")}`;
+			expect(await handler({ toolName: "bash", input: { command: allowed } })).toBeUndefined();
 		});
 
 		it("resolves a refspec-less force push from the cwd branch", async () => {

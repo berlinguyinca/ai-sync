@@ -82,11 +82,11 @@ const decoded = decodeAnsiC(command.slice(i + 2, end)); word += "'" + decoded.re
 else if (/\s/.test(c) || OPERATOR_CHARS.includes(c)) { endWord(); if (c !== " " && c !== "\t") skip = false; out.push(c); } else { word += c; inWord = true; } }
 endWord(); return out.join(""); }
 const base = (t) => t.replace(/\/+$/, "").split("/").pop() || t;
-let paramChecks = 0; const MAX_PARAM_CHECKS = 128;
-function checkParam(src, i, inDq) { if (src[i - 1] === "$") return; if (++paramChecks > MAX_PARAM_CHECKS) throw new Error("too many parameter expansions"); let end = i + 2; while (end < src.length && (inDq ? src[end] !== '"' : !/[\s;&|()<>]/.test(src[end]))) end++;
-if (src[i + 2] === "}") throw new Error("Bad substitution"); let depth = 1; let v = i + 2;
-while (depth > 0 && v < end) { if (src[v] === "{" && src[v - 1] === "$") depth++; else if (src[v] === "}") depth--; v++; } if (depth !== 0) throw new Error("Bad substitution"); }
-function toEntries(command) { paramChecks = 0; let open = false; const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, () => { open = !open; return open ? " ( " : " ) "; }); const segs = []; let cur = []; let tok = ""; let pending = "";
+let paramWork = 0; let paramCovered = -1; let paramCoveredDq = false; const MAX_PARAM_WORK = 2000000;
+function checkParam(src, i, inDq) { if (src[i - 1] === "$") return; if (src[i + 2] === "}") throw new Error("Bad substitution"); if (i < paramCovered && inDq === paramCoveredDq) return;
+let depth = 1; let v = i + 2; while (depth > 0 && v < src.length && (inDq ? src[v] !== '"' : !/[\s;&|()<>]/.test(src[v]))) { if (src[v] === "{" && src[v - 1] === "$") depth++; else if (src[v] === "}") depth--; v++; }
+paramWork += v - i; if (paramWork > MAX_PARAM_WORK) throw new Error("too many parameter expansions"); if (depth !== 0) throw new Error("Bad substitution"); paramCovered = v; paramCoveredDq = inDq; }
+function toEntries(command) { paramCovered = -1; let open = false; const src = prepare(command).replace(/\r?\n/g, " ; ").replace(/\x60/g, () => { open = !open; return open ? " ( " : " ) "; }); const segs = []; let cur = []; let tok = ""; let pending = "";
 let has = false; const endTok = () => { if (has) cur.push(tok); tok = ""; has = false; };
 const endSeg = () => { endTok(); if (cur.length > 0) { segs.push({ seg: cur, op: pending }); pending = ""; } cur = []; }; for (let i = 0; i < src.length; i++) { const c = src[i];
 if (c === "'") { has = true; const j = src.indexOf("'", i + 1); const end = j < 0 ? src.length : j; tok += src.slice(i + 1, end); i = end;
@@ -263,7 +263,7 @@ function firstKind(command, kinds, cwd, depth) { if (depth > MAX_DEPTH) return k
 const kind = segmentKind(seg, kinds, cwd, depth); if (kind !== null) return kind; } return fedKind(entries, kinds, cwd, depth); }
 function overLimit(command) { if (command.length > MAX_COMMAND_LENGTH) return "more than " + MAX_COMMAND_LENGTH + " characters";
 const m = command.match(/[^\s;&|()]+/g); const words = m === null ? 0 : m.length; return words > MAX_WORDS ? "more than " + MAX_WORDS + " words" : null; }
-export function matchFloor(command, cwd) { if (FLOOR.length === 0 || command.trim() === "") return null; const byKind = new Map();
+export function matchFloor(command, cwd) { if (FLOOR.length === 0 || command.trim() === "") return null; paramWork = 0; const byKind = new Map();
 for (const rule of FLOOR) if (!byKind.has(rule.kind)) byKind.set(rule.kind, rule);
 const refuse = (why) => ({ ruleId: FLOOR[0].id, message: "Blocked by the deny floor (" + FLOOR[0].id + "): the command " + why + ", so it cannot be checked. Split it into smaller commands." });
 const limit = overLimit(command); if (limit !== null) return refuse("has " + limit);
