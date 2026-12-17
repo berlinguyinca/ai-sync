@@ -85,3 +85,16 @@ gate automatically: run it before every merge. Use `expectLinear` / `expectLinea
 
 Tests build real environments (`~/.claude`, `~/.pi`, ...) and a pull deletes local files absent from the repo, so running them against a real HOME can wipe a user's config (this happened on 2026-10-30).
 `tests/setup/hermetic-env.ts` (vitest `setupFiles`) points HOME, USERPROFILE, XDG_CONFIG_HOME, CODEX_HOME and PI_CODING_AGENT_DIR at a temp dir, replaces global git config, and aborts the run if `os.homedir()` is the real home. Do not remove it. Still prefer `HOME=$(mktemp -d) npx vitest run`.
+
+## Memory inventory
+
+Persistent cross-session memory lives at [`docs/memory/`](docs/memory/).
+Index: [`docs/memory/MEMORY.md`](docs/memory/MEMORY.md).
+
+Memory types (mempalace wings):
+- **semantic** — codebase facts, architecture, conventions
+- **episodic** — session diary (`docs/memory/diary/`), in-flight project status
+- **procedural** — playbooks, runbooks, recipes (also see SKILL.md files)
+- **synthesis** — lessons learned (feedback patterns, anti-patterns, gotchas)
+
+Read memories relevant to your task at session start. Write new memories by adding/editing files in `docs/memory/` and updating the index. Mempalace MCP layer (`mempalace search`, `mempalace traverse`, `mempalace kg_query`) is auto-installed on first run via pipx/uv/pip (opt out: `AUTOSPEC_SKIP_MEMPALACE_INSTALL=1`).
