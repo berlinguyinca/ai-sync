@@ -40,8 +40,11 @@ function isObject(v: unknown): v is Json {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** `NAME=value` prefix: its value may be a secret, so it never feeds the id slug. */
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
 function slugOf(command: string): string {
-	const tokens = command.split(/\s+/).filter((t) => t !== "");
+	const tokens = command.split(/\s+/).filter((t) => t !== "" && !ENV_ASSIGNMENT.test(t));
 	const token = tokens.find((t) => !INTERPRETERS.has(t) && !t.startsWith("-")) ?? tokens[0] ?? "";
 	const slug = slugify(path.basename(token));
 	if (slug !== "") return slug;
@@ -127,6 +130,7 @@ function addHook(ctx: Ctx, event: HookEvent, matcher: string | undefined, comman
 		...(matcher !== undefined && matcher !== "" ? { matcher } : {}),
 		...(requires ? { requires } : {}),
 		harnesses: ["all"],
+		status: "active",
 	});
 }
 
@@ -217,6 +221,9 @@ export async function importHooks(
 export function hooksFor(p: Policy, m: MachineFile | null): HookDef[] {
 	const provides = new Set(m?.provides ?? []);
 	return p.hooks.filter(
-		(h) => m?.hooks[h.id] !== false && (h.requires ?? []).every((r) => provides.has(r)),
+		(h) =>
+			h.status !== "pending" &&
+			m?.hooks[h.id] !== false &&
+			(h.requires ?? []).every((r) => provides.has(r)),
 	);
 }

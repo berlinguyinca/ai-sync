@@ -30,6 +30,13 @@ import {
 	readLedger,
 	writeLedger,
 } from "../../core/policy/ingest.js";
+import {
+	hasStructured,
+	planMcp,
+	planStructuredIngest,
+	type StructuredPlan,
+	structuredReport,
+} from "../../core/policy/ingest-structured.js";
 import { loadPolicy, PolicyLoadError } from "../../core/policy/load.js";
 import { importMcp } from "../../core/policy/mcp.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
@@ -302,7 +309,12 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 	const ctx = { home: getHomeDir(), os: process.platform };
 	const files = targets.map((h) => renderRules(loaded.policy, h, loaded.machine, ctx));
 	const dirs = defaultHarnessDirs();
-	const renderCtx = { machine: loaded.machine, ...ctx };
+	const host = loaded.machine?.hostname ?? os.hostname();
+	const renderCtx = {
+		machine: loaded.machine,
+		...ctx,
+		keepLocalMcp: (await planMcp(loaded.policy, ctx.home, host)).held.length > 0,
+	};
 	const unsupported: Unsupported[] = [];
 	const floor: DiffItem[] = [];
 	for (const h of targets) {
@@ -369,6 +381,62 @@ async function persistIngest(repoDir: string, plan: IngestPlan, backupRoot: stri
 	}
 }
 
+/** Appends ingested allow entries, MCP servers and hooks to their policy files (backed up first). */
+async function persistStructured(
+	repoDir: string,
+	policy: Policy,
+	plan: StructuredPlan,
+	backupRoot: string,
+): Promise<void> {
+	const { allow, denyFloor } = policy.permissions;
+	const docs: [string, unknown, boolean][] = [
+		[
+			"permissions.yaml",
+			{ posture: "no-prompts", allow: [...allow, ...plan.allow], denyFloor },
+			plan.allow.length > 0,
+		],
+		["mcp.yaml", { servers: [...policy.mcp, ...plan.mcp] }, plan.mcp.length > 0],
+		["hooks.yaml", { hooks: [...policy.hooks, ...plan.hooks] }, plan.hooks.length > 0],
+	];
+	for (const [name, doc, changed] of docs) {
+		if (!changed) continue;
+		const file = path.join(repoDir, "policy", name);
+		if ((await readTextOrNull(file)) !== null) {
+			await fs.mkdir(path.join(backupRoot, "policy"), { recursive: true });
+			await fs.copyFile(file, path.join(backupRoot, "policy", name));
+		}
+		await writeInsidePolicy(repoDir, file, stringifyYaml(doc));
+	}
+}
+
+export interface AcceptHookOptions {
+	repoDir?: string;
+	id: string;
+	lockTimeoutMs?: number;
+}
+
+/** Activates a quarantined (pending) hook so it renders on its harnesses. Returns false if none matched. */
+export async function handlePolicyAcceptHook(opts: AcceptHookOptions): Promise<boolean> {
+	const repoDir = opts.repoDir ?? getSyncRepoDir();
+	return withSyncLock(
+		repoDir,
+		async () => {
+			const loaded = await loadPolicy(repoDir);
+			if (loaded.kind === "absent") return false;
+			const hook = loaded.policy.hooks.find((h) => h.id === opts.id && h.status === "pending");
+			if (!hook) return false;
+			const hooks = loaded.policy.hooks.map((h) => (h === hook ? { ...h, status: "active" } : h));
+			const file = path.join(repoDir, "policy", "hooks.yaml");
+			const backupRoot = path.join(getStateDir(), "backups", "policy", `accept-${Date.now()}`);
+			await fs.mkdir(backupRoot, { recursive: true });
+			await fs.copyFile(file, path.join(backupRoot, "hooks.yaml"));
+			await writeInsidePolicy(repoDir, file, stringifyYaml({ hooks }));
+			return true;
+		},
+		{ timeoutMs: opts.lockTimeoutMs },
+	);
+}
+
 /**
  * Ingests foreign, edited and deleted rule text into policy/ (never losing it), then writes the
  * rendered rules into each enabled harness's config dir (never creating one), under the sync lock.
@@ -402,14 +470,20 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 				machine: loaded.machine,
 			});
 			if (plan.conflicts.length > 0) return { kind: "foreign", files: plan.conflicts };
-			if (hasIngest(plan)) {
-				await persistIngest(repoDir, plan, backupRoot);
+			const structured = await planStructuredIngest(loaded.policy, ctx.home, host);
+			if (hasIngest(plan) || hasStructured(structured)) {
+				if (hasIngest(plan)) await persistIngest(repoDir, plan, backupRoot);
+				await persistStructured(repoDir, loaded.policy, structured, backupRoot);
 				const reloaded = await loadPolicy(repoDir);
 				if (reloaded.kind === "absent") throw new Error("policy vanished during ingest");
 				loaded = reloaded;
 				rendered = renderAll(loaded);
 			}
-			const renderCtx = { machine: loaded.machine, ...ctx };
+			const renderCtx = {
+				machine: loaded.machine,
+				...ctx,
+				keepLocalMcp: (await planMcp(loaded.policy, ctx.home, host)).held.length > 0,
+			};
 			const extraFiles = present.flatMap((h) => renderHarness(h, loaded.policy, renderCtx).files);
 			const skipped = targets.filter((h) => !present.includes(h));
 			const outcome = await applyPolicy(loaded.policy, rendered, {
@@ -425,9 +499,15 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 			}
 			await writeLedger(ledgerFile, ledger);
 			const { added, updated, tombstoned } = plan;
-			return added.length + updated.length + tombstoned.length === 0
-				? { ...outcome, skipped }
-				: { ...outcome, skipped, ingested: { added, updated, tombstoned } };
+			const report = structuredReport(structured);
+			return {
+				...outcome,
+				skipped,
+				...(added.length + updated.length + tombstoned.length === 0
+					? {}
+					: { ingested: { added, updated, tombstoned } }),
+				...(report === null ? {} : { structured: report }),
+			};
 		},
 		{ timeoutMs: opts.lockTimeoutMs },
 	);
@@ -530,6 +610,27 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 		});
 
 	policy
+		.command("accept-hook <id>")
+		.description("Activate a quarantined (pending) ingested hook so it renders on its harnesses")
+		.addOption(repoOption())
+		.action(async (id: string, opts: { repo?: string }) => {
+			try {
+				const ok = await handlePolicyAcceptHook({
+					repoDir: opts.repo,
+					id,
+					lockTimeoutMs: io.lockTimeoutMs,
+				});
+				if (ok) io.out(pc.green(`Hook ${id} accepted; run \`ai-sync policy apply\`.`));
+				else {
+					io.err(pc.red(`No pending hook with id ${id}.`));
+					process.exitCode = EXIT_ERROR;
+				}
+			} catch (error) {
+				fail(io, "Policy accept-hook", error);
+			}
+		});
+
+	policy
 		.command("diff")
 		.description("Show what differs between disk and the rendered policy (exit 1 on difference)")
 		.option("--harness <id>", `Only this harness (${HARNESS_ORDER.join("|")})`)
@@ -572,6 +673,7 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				}
 				const n = outcome.changed.length;
 				const ing = outcome.ingested;
+				for (const line of outcome.structured?.lines ?? []) io.out(pc.yellow(line));
 				if (ing) {
 					const counts = `${ing.added.length} added, ${ing.updated.length} updated, ${ing.tombstoned.length} tombstoned`;
 					io.out(pc.cyan(`Ingested: ${counts} (policy/ not committed).`));
