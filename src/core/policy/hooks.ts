@@ -40,8 +40,11 @@ function isObject(v: unknown): v is Json {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** `NAME=value` prefix: its value may be a secret, so it never feeds the id slug. */
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
 function slugOf(command: string): string {
-	const tokens = command.split(/\s+/).filter((t) => t !== "");
+	const tokens = command.split(/\s+/).filter((t) => t !== "" && !ENV_ASSIGNMENT.test(t));
 	const token = tokens.find((t) => !INTERPRETERS.has(t) && !t.startsWith("-")) ?? tokens[0] ?? "";
 	const slug = slugify(path.basename(token));
 	if (slug !== "") return slug;

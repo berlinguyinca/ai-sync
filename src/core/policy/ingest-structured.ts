@@ -30,7 +30,7 @@ export interface StructuredPlan {
 	rejected: string[];
 	secrets: string[];
 	held: string[];
-	/** Hooks refused because their command holds a secret: `<id>: <ruleId>` (never the value). */
+	/** x. */
 	refused: string[];
 }
 
@@ -122,14 +122,15 @@ async function planHooks(
 	const others = ALL.filter((h) => h !== "claude");
 	const fresh = (await importHooks(home)).hooks.filter((h) => !known.has(h.id) && alive(h, policy));
 	const scan = await scanForSecrets(
-		fresh.map((h) => ({ path: h.id, content: `${h.command}\n${h.matcher ?? ""}` })),
+		fresh.map((h, i) => ({ path: String(i), content: `${h.command}\n${h.matcher ?? ""}` })),
 	);
-	const bad = new Map<string, string>();
-	for (const f of scan.findings) bad.set(f.path, f.ruleId);
+	// Keyed by position: ids derive from the command, so a refused hook is never named by id.
+	const bad = new Map<number, string>();
+	for (const f of scan.findings) bad.set(Number(f.path), f.ruleId);
 	// Scanner-skipped (oversized) commands are refused too: never ingest what was not checked.
-	for (const id of scan.skipped) bad.set(id, "unscanned");
+	for (const i of scan.skipped) bad.set(Number(i), "unscanned");
 	const hooks = fresh
-		.filter((h) => !bad.has(h.id))
+		.filter((_, i) => !bad.has(i))
 		.map((h) => ({
 			...h,
 			harnesses: others,
@@ -140,7 +141,10 @@ async function planHooks(
 				machine: host,
 			},
 		}));
-	return { hooks, refused: [...bad].map(([id, rule]) => `${id}: ${rule}`).sort() };
+	const refused = [...bad]
+		.sort(([a], [b]) => a - b)
+		.map(([i, rule]) => `${fresh[i]?.event ?? "hook"} hook #${i + 1}: ${rule}`);
+	return { hooks, refused };
 }
 
 export async function planStructuredIngest(
