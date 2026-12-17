@@ -417,6 +417,17 @@ export const GAP_BLOCKED: string[] = [
 	"rm -rf /proc/self/root/proc/self/root",
 	"rm -rf /tmp/../proc/self/root",
 	"sudo rm -rf /proc/self/root",
+	"rm -rf /proc/self/./root",
+	"rm -rf /proc/./self/root/",
+	"rm -rf /proc/self/root/./proc/self/root",
+	"rm -rf /proc/self/root/../*",
+	"rm -rf /proc/self/root/home/../..",
+	"rm -rf /proc/thread-self/root/..",
+	"rm -rf /proc/self/task/1/root",
+	`rm -rf /proc/self/root${HOME_VAR}`,
+	`rm -rf /proc/self/root/${HOME_VAR}`,
+	`rm -rf /proc/self/root/${HOME_BRACED}`,
+	`rm -rf /${HOME_VAR}`,
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -595,4 +606,7 @@ export const GAP_ALLOWED: string[] = [
 	"rm -rf /proc/self/rootfs",
 	"rm -rf /proc/self/cwd/build",
 	"ls /proc/self/root",
+	"rm -rf /proc/self/root/tmp/../build",
+	"rm -rf /proc/self/task/1/cwd",
+	`rm -rf /${HOME_VAR}/build`,
 ];

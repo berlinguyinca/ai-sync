@@ -127,10 +127,12 @@ t = next; } return t; }
 function resolveDots(raw) { const stack = []; for (const seg of raw.split("/")) { if (seg === "" || seg === ".") continue; const top = stack[stack.length - 1];
 if (seg !== "..") stack.push(seg); else if (top === "~" || top === "$HOME") return "/"; else if (top !== undefined && top !== "..") stack.pop();
 else if (!raw.startsWith("/")) stack.push(".."); } return (raw.startsWith("/") ? "/" : "") + stack.join("/"); }
-const PROC_ROOT = /^\/proc\/(?:self|thread-self|[0-9]+)\/root(?=\/|$)/;
-function isRootOrHome(arg) { if (arg.startsWith(OVERFLOW)) return true; let raw = arg.replace(/\/+/g, "/");
-if (raw.split("/").includes("..")) { raw = resolveDots(raw); if (raw === "") return false; }
-while (PROC_ROOT.test(raw)) raw = raw.replace(PROC_ROOT, "") || "/";
+const PROC_ROOT = /^\/proc\/(?:self|thread-self|[0-9]+)(?:\/task\/[0-9]+)?\/root(?=\/|\$|$)/;
+function stripProcRoot(raw) { let t = raw.startsWith("/proc/") ? raw.replace(/\/\.(?=\/|$)/g, "") : raw;
+while (PROC_ROOT.test(t)) t = t.replace(PROC_ROOT, "") || "/";
+return t.startsWith("/$HOME") && (t.length === 6 || t[6] === "/") ? t.slice(1) : t; }
+function isRootOrHome(arg) { if (arg.startsWith(OVERFLOW)) return true; let raw = stripProcRoot(arg.replace(/\/+/g, "/"));
+if (raw.split("/").includes("..")) { raw = stripProcRoot(resolveDots(raw)); if (raw === "") return false; }
 if (raw === "/" || /^\/(\.|\*|\.\/\*)?$/.test(raw) || /^\/[*?[]/.test(raw)) return true;
 const t = normalizeTarget(raw); if (t === "" || t === "~" || t === "$HOME") return true; const home = process.env.HOME;
 return home !== undefined && home !== "/" && home !== "" && t === normalizeTarget(home); }
