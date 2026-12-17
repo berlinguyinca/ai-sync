@@ -98,11 +98,37 @@ function closingQuote(command: string, open: number, escapes: boolean): number {
 }
 
 /**
+ * A heredoc body is shell input for a stdin-reading command: also present it as a here-string
+ * (`cmd <<< 'body'`), and keep the body lines as statements (the body may hold substitutions).
+ */
+function rewriteHeredocs(command: string): string {
+	const re = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g;
+	let out = "";
+	let pos = 0;
+	for (let m = re.exec(command); m !== null; m = re.exec(command)) {
+		if (m.index < pos || (m.index > 0 && command[m.index - 1] === "<")) continue;
+		const delim = (m[1] ?? m[2] ?? m[3]) as string;
+		const eol = command.indexOf("\n", re.lastIndex);
+		if (eol < 0) continue;
+		const lines = command.slice(eol + 1).split("\n");
+		const end = lines.findIndex((l) => l.trim() === delim);
+		if (end < 0) continue;
+		const body = lines.slice(0, end).join("\n");
+		const quoted = `'${body.replace(/'/g, "'\\''")}'`;
+		out += `${command.slice(pos, m.index)}<<< ${quoted}${command.slice(re.lastIndex, eol)}\n${body}\n`;
+		pos = eol + 1 + lines.slice(0, end + 1).join("\n").length;
+		re.lastIndex = pos;
+	}
+	return pos === 0 ? command : out + command.slice(pos);
+}
+
+/**
  * Rewrite a command into the plain-quoting subset the tokenizers understand: `#` starts a
  * comment only at the start of a word, ANSI-C quoted strings are decoded, and brace groups
  * are expanded (as bash does before quote removal). Unresolvable groups become OVERFLOW.
  */
-export function prepare(command: string): string {
+export function prepare(source: string): string {
+	const command = rewriteHeredocs(source);
 	const out: string[] = [];
 	let word = "";
 	let inWord = false;
@@ -135,6 +161,20 @@ export function prepare(command: string): string {
 			word += c + (command[i + 1] ?? "");
 			inWord = true;
 			i++;
+		} else if (c === "<" && command.startsWith("<(", i)) {
+			// process substitution: its output is a file the command reads, so keep the body
+			endWord();
+			skip = false;
+			out.push(" <( ");
+			i += 1;
+		} else if (c === "<" && command.startsWith("<<<", i)) {
+			// here-string: its word is shell input, so it stays visible to the matcher
+			if (/^[0-9]+$/.test(word)) word = "";
+			if (word === "") inWord = false;
+			endWord();
+			skip = false;
+			out.push(" <<< ");
+			i += 2;
 		} else if (c === "<" || c === ">") {
 			if (/^[0-9]+$/.test(word)) word = ""; // fd number
 			if (word === "") inWord = false;
