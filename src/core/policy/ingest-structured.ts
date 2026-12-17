@@ -51,7 +51,7 @@ function floorFor(policy: Policy): FloorRule[] {
 }
 
 export function itemHash(item: HookDef | McpServer): string {
-	return hashText(JSON.stringify({ ...item, provenance: undefined }));
+	return hashText(JSON.stringify({ ...item, provenance: undefined, status: undefined }));
 }
 
 const ingestSource = (source: string, host: string): string =>
@@ -118,6 +118,7 @@ async function planHooks(policy: Policy, home: string, host: string): Promise<Ho
 		.map((h) => ({
 			...h,
 			harnesses: others,
+			status: "pending" as const,
 			provenance: {
 				...h.provenance,
 				source: ingestSource(h.provenance.source, host),
@@ -148,7 +149,8 @@ export function structuredReport(p: StructuredPlan): StructuredReport | null {
 		...p.held.map((h) => `MCP ingest held: ${h}`),
 		...p.secrets.map((n) => `  inline secret (not read): ${n}`),
 		...p.hooks.map(
-			(h) => `Ingested hook ${h.id} (${h.event}) for review, not trusted by ai-sync: ${h.command}`,
+			(h) =>
+				`Ingested hook ${h.id} (${h.event}) is PENDING (renders nowhere); review, then run \`ai-sync policy accept-hook ${h.id}\`: ${h.command}`,
 		),
 	];
 	if (lines.length === 0 && !hasStructured(p)) return null;

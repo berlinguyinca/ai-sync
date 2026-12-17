@@ -127,6 +127,7 @@ function addHook(ctx: Ctx, event: HookEvent, matcher: string | undefined, comman
 		...(matcher !== undefined && matcher !== "" ? { matcher } : {}),
 		...(requires ? { requires } : {}),
 		harnesses: ["all"],
+		status: "active",
 	});
 }
 
@@ -217,6 +218,9 @@ export async function importHooks(
 export function hooksFor(p: Policy, m: MachineFile | null): HookDef[] {
 	const provides = new Set(m?.provides ?? []);
 	return p.hooks.filter(
-		(h) => m?.hooks[h.id] !== false && (h.requires ?? []).every((r) => provides.has(r)),
+		(h) =>
+			h.status !== "pending" &&
+			m?.hooks[h.id] !== false &&
+			(h.requires ?? []).every((r) => provides.has(r)),
 	);
 }

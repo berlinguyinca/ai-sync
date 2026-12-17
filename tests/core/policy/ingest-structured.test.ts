@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { handlePolicyApply } from "../../../src/cli/commands/policy.js";
+import { handlePolicyAcceptHook, handlePolicyApply } from "../../../src/cli/commands/policy.js";
 import { importHooks } from "../../../src/core/policy/hooks.js";
 import { tombstone } from "../../../src/core/policy/identity.js";
 import { itemHash } from "../../../src/core/policy/ingest-structured.js";
@@ -139,7 +139,7 @@ describe("structured ingest: hooks", () => {
 		},
 	};
 
-	it("ingests an unmarked Claude hook verbatim, renders it to Codex, and lists it for review", async () => {
+	it("ingests an unmarked Claude hook as pending (renders nowhere), then renders to Codex once accepted", async () => {
 		await writeSettings(plugin);
 		const out = await apply();
 		const lines = out.kind === "applied" ? (out.structured?.lines ?? []) : [];
@@ -151,6 +151,12 @@ describe("structured ingest: hooks", () => {
 			harnesses: ["codex", "opencode", "pi"],
 		});
 		expect(doc.hooks[0].provenance.source).toMatch(/^ingest:claude:/);
+		expect(doc.hooks[0].status).toBe("pending");
+		await expect(fs.access(path.join(home(), ".codex", "hooks.json"))).rejects.toThrow();
+		expect(lines.join("\n")).toContain("PENDING");
+		expect(await handlePolicyAcceptHook({ repoDir: fx.repoDir, id: doc.hooks[0].id })).toBe(true);
+		expect(await handlePolicyAcceptHook({ repoDir: fx.repoDir, id: doc.hooks[0].id })).toBe(false);
+		await apply();
 		const codex = await readJson(path.join(home(), ".codex", "hooks.json"));
 		expect(JSON.stringify(codex)).toContain("/opt/plugin/fmt.sh --fast");
 		expect(JSON.stringify(codex)).toContain(`hook:${doc.hooks[0].id}`);
