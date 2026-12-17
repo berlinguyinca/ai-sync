@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { normalizePath } from "../platform/paths.js";
+import { errCode, SyncError } from "./errors.js";
 import { isPathAllowed } from "./manifest.js";
 
 /**
@@ -69,8 +70,11 @@ async function scanDir(
 	let entries: import("node:fs").Dirent[];
 	try {
 		entries = await fs.readdir(dirPath, { withFileTypes: true });
-	} catch {
-		return;
+	} catch (err) {
+		// Only a vanished directory is skippable; anything else (EACCES, EIO, ...) must abort
+		// the scan so callers never mistake an unreadable dir for an empty one.
+		if (isGone(err)) return;
+		throw new SyncError(`scan: cannot read ${dirPath} (${errCode(err)})`, { cause: err });
 	}
 
 	for (const entry of entries) {
@@ -105,9 +109,11 @@ async function scanDir(
 			let stat: import("node:fs").Stats;
 			try {
 				stat = await fs.stat(fullPath);
-			} catch {
-				// Broken symlink, skip
-				continue;
+			} catch (err) {
+				// Broken or looping symlink: skip. Anything else is an unreadable target.
+				const code = (err as NodeJS.ErrnoException).code;
+				if (code === "ENOENT" || code === "ELOOP") continue;
+				throw new SyncError(`scan: cannot stat ${fullPath} (${errCode(err)})`, { cause: err });
 			}
 
 			if (checkAllowed.followExternalSymlinks === false) {
@@ -156,6 +162,12 @@ async function scanDir(
 			}
 		}
 	}
+}
+
+/** True when the entry vanished (ENOENT) or a path component is not a directory (ENOTDIR). */
+function isGone(err: unknown): boolean {
+	const code = (err as NodeJS.ErrnoException).code;
+	return code === "ENOENT" || code === "ENOTDIR";
 }
 
 /**

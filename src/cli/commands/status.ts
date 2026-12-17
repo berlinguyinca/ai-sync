@@ -13,6 +13,7 @@ import {
 import { classifyDrift, type DriftReport } from "../../core/drift.js";
 import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import type { Environment } from "../../core/environment.js";
+import { SyncError } from "../../core/errors.js";
 import { createAdapter } from "../../core/merge/adapters/index.js";
 import { loadMergeConfig } from "../../core/merge/config.js";
 import { buildSummaryPrompt, type SummaryDiffData } from "../../core/merge/prompts.js";
@@ -385,7 +386,10 @@ export function registerStatusCommand(program: Command): void {
 						}
 					}
 				} catch (driftErr) {
-					if (opts.verbose) {
+					// An unreadable directory is never a silent "no drift": always say so.
+					if (driftErr instanceof SyncError) {
+						console.error(pc.yellow(`  drift report skipped: ${driftErr.message}`));
+					} else if (opts.verbose) {
 						console.error(
 							pc.yellow(
 								`  [verbose] drift report skipped: ${

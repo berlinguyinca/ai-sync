@@ -366,8 +366,7 @@ describe("PiEnvironment", () => {
 				try {
 					await fs.mkdir(path.join(piDir, "extensions"), { recursive: true });
 					await fs.writeFile(path.join(piDir, "extensions", "x.ts"), "export {}");
-					const result = await pushPi(syncRepoDir, homeDir, piDir);
-					expect(result.skippedLinks).toContain("pi: extensions/x.ts");
+					await expect(pushPi(syncRepoDir, homeDir, piDir)).rejects.toThrow(/EACCES/);
 				} finally {
 					await fs.chmod(locked, 0o755);
 				}
