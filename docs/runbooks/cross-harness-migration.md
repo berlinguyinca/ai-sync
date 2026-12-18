@@ -23,7 +23,8 @@ Commands below are `ai-sync` subcommands unless they start with `sops`, `age`,
 On every machine, before its section:
 
 - `ai-sync` installed from current main, with the `policy`, `daemon`,
-  `secrets` and `hook` commands (`ai-sync --help` lists them).
+  `secrets` and `hook` commands (check with `ai-sync policy --help`,
+  `ai-sync daemon --help` and `ai-sync secrets --help`).
 - `sops` and `age` on PATH (`sops --version`, `age-keygen --version`).
 - The sync repo exists at `~/.ai-sync` with a remote (this Mac: already
   initialized; other machines: step 2 bootstraps it).
@@ -142,8 +143,9 @@ ai-sync daemon install
 ai-sync daemon status --check
 ```
 
-`daemon tick` runs one iteration by hand. It commits and pushes `policy/`
-only after scanning it; a `blocked` result lists findings and must be fixed,
+`daemon tick` runs one iteration by hand: it pulls and applies when the remote
+moved, then commits and pushes local changes (including `policy/`), scanning
+everything it is about to push; a `blocked` result lists findings and must be fixed,
 not retried. `daemon install` writes a launchd agent on macOS or a systemd
 user timer on Linux (default every 300 seconds; `--interval <sec>` changes
 it). `daemon status --check` exits 1 if the daemon is not installed or the
@@ -162,9 +164,9 @@ ai-sync bootstrap <sync-repo-url>
 ```
 
 The repo URL is the same remote this Mac pushes to. `bootstrap` clones it and
-applies the synced config to local directories; use
-`ai-sync pull --dry-run` first on a machine that already has config you care
-about.
+applies the synced config to local directories. `bootstrap` has no dry run,
+so rely on the backups from Prerequisites on a machine that already has config
+you care about.
 
 ### 2.2 Create its age key and send the public key
 
@@ -250,7 +252,7 @@ ls -l ~/.claude ~/.codex ~/.config/opencode ~/.pi 2>/dev/null | grep -- '-> .*ag
 ```
 
 For every symlink that points into `~/.agent-rules`, remove only that link
-(`rm <link>`; never `rm -r` on a directory), then run `ai-sync policy apply`
+(`rm <full path of the link>`; never `rm -r` on a directory), then run `ai-sync policy apply`
 so the generated file takes its place, then `ai-sync policy diff` (exit 0).
 If a link points somewhere you did not expect, stop and ask.
 
