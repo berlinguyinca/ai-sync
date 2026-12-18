@@ -109,14 +109,16 @@ async function replaceDuplicateWithLink(e: SkillPlanEntry): Promise<boolean> {
 		await fs.rename(aside, e.target);
 		return false;
 	}
-	await fs.symlink(e.source, e.target, "dir");
+	await fs.symlink(e.source, e.target, "dir").catch(async (error) => {
+		await fs.rename(aside, e.target);
+		throw error;
+	});
 	await fs.rm(aside, { recursive: true });
 	return true;
 }
 
 const label = (e: SkillPlanEntry): string => `${e.harness}:${e.skill}`;
 
-/** Applies the plan. Differing local copies land in `conflicts` and stay byte-identical. */
 export async function applySkillExposure(
 	plan: readonly SkillPlanEntry[],
 ): Promise<SkillApplyResult> {
@@ -157,7 +159,6 @@ async function applyOne(e: SkillPlanEntry, out: SkillApplyResult): Promise<void>
 	}
 }
 
-/** Where a harness expects `<skill>/SKILL.md`. */
 function expectedSkillDir(h: HarnessId, skill: string, home: string): string {
 	if (h === "claude") return path.join(getClaudeDir(), "skills", skill);
 	if (h === "pi") return path.join(getPiConfigDir(), "skills", skill);
