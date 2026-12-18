@@ -320,10 +320,11 @@ function substitutionsOf(text) { const out = []; scanWork += text.length; if (sc
 for (let i = 0; i < text.length; i++) { const c = text[i]; if (c === "\\") i++;
 else if (c === "'" && !double) { const end = text.indexOf("'", i + 1); if (end < 0) break; i = end; } else if (c === '"') double = !double;
 else if (c === "$" && text[i + 1] === "{") { let end = i + 2; for (let depth = 1; end < text.length; end++) { if (text[end] === "{" && text[end - 1] === "$") depth++; else if (text[end] === "}" && --depth === 0) break; }
-scanWork += end - i; if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text"); const word = /^\w+:?[-=+]([\s\S]*)$/.exec(text.slice(i + 2, end)); if (word !== null && !/\$\(|\x60/.test(word[1])) out.push({ body: word[1], at: i }); }
+scanWork += end - i; if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text"); const word = /^\w+:?[-=+]([\s\S]*)$/.exec(text.slice(i + 2, end)); if (word !== null) out.push({ body: defaultText(word[1]), at: i }); }
 else if (c === "$" && text[i + 1] === "(") { if (out.length >= 128) throw new Error("too many substitutions"); const end = closeParen(text, i + 2); if (end >= text.length) throw new Error("unterminated substitution"); out.push({ body: text.slice(i + 2, end), at: i }); i = end; }
 else if (c === "\x60") { if (out.length >= 128) throw new Error("too many substitutions"); let end = i + 1; while (end < text.length && text[end] !== "\x60") end += text[end] === "\\" ? 2 : 1;
 out.push({ body: text.slice(i + 1, end).replace(/\\\x60/g, "\x60"), at: i }); i = end; } } return out; }
+function defaultText(text) { return text.replace(/\$\([^)]*\)|\x60[^\x60]*\x60/g, " x "); }
 function stripQuotedHeredocs(text) { return text.replace(/(?<!<)(?<!#[^\n]*)(<<-?[ \t]*(['"])([A-Za-z_]\w*)\2[^\n]*\n)[\s\S]*?\n[ \t]*\3(?=\n|$|\))/g, "$1$3"); }
 const SSH_BEFORE = /(?:^|[\s;&|(/])ssh\s/;
 function substitutionKind(command, kinds, cwd, depth) { if (!/\$[({]|\x60/.test(command)) return null; const prepared = prepare(stripQuotedHeredocs(command));

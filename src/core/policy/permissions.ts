@@ -1237,8 +1237,7 @@ function substitutionsOf(text: string): Substitution[] {
 			scanWork += end - i;
 			if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
 			const word = /^\w+:?[-=+]([\s\S]*)$/.exec(text.slice(i + 2, end));
-			if (word !== null && !/\$\(|`/.test(word[1] as string))
-				out.push({ body: word[1] as string, at: i });
+			if (word !== null) out.push({ body: defaultText(word[1] as string), at: i });
 		} else if (c === "$" && text[i + 1] === "(") {
 			if (out.length >= MAX_ANYWHERE) throw new Error("too many substitutions");
 			const end = closeParen(text, i + 2);
@@ -1254,6 +1253,11 @@ function substitutionsOf(text: string): Substitution[] {
 		}
 	}
 	return out;
+}
+
+/** A parameter default with each substitution span replaced by a word (those are scanned on their own). */
+function defaultText(text: string): string {
+	return text.replace(/\$\([^)]*\)|`[^`]*`/g, " x ");
 }
 
 /** Text with the bodies of quoted heredocs (`<<'EOF'`) removed: they are literal, never code. */
