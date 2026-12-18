@@ -43,6 +43,11 @@ import { importMcp } from "../../core/policy/mcp.js";
 import { renderRules, rulesTargetFor } from "../../core/policy/render-rules.js";
 import { shouldReport } from "../../core/policy/reported-state.js";
 import { HarnessId, type Policy, type Unsupported } from "../../core/policy/schema.js";
+import {
+	applySkillExposure,
+	diffSkillExposure,
+	skillPlanFor,
+} from "../../core/policy/skills-apply.js";
 import { appendItems, setHookStatus } from "../../core/policy/yaml-edit.js";
 import {
 	type MigrateResult,
@@ -337,7 +342,8 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 		);
 	}
 	const report = await diffPolicy(files, unsupported, dirs);
-	return { items: [...report.items, ...floor] };
+	const skills = await diffSkillExposure(skillPlanFor(loaded.policy, ctx.home, targets), ctx.home);
+	return { items: [...report.items, ...floor, ...skills] };
 }
 
 export type PolicyApplyOptions = PolicyDiffOptions & { lockTimeoutMs?: number };
@@ -505,6 +511,8 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 				retire: plan.deleted,
 			});
 			if (outcome.kind !== "applied") return outcome;
+			const skillPlan = skillPlanFor(loaded.policy, ctx.home, present);
+			const skills = skillPlan.length > 0 ? await applySkillExposure(skillPlan) : undefined;
 			for (const r of rendered) {
 				ledger[path.join(dirs[r.harness], r.relPath)] = ledgerEntry(r.content);
 			}
@@ -513,6 +521,7 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 			const report = structuredReport(structured);
 			return {
 				...outcome,
+				...(skills ? { skills } : {}),
 				skipped,
 				...(added.length + updated.length + tombstoned.length === 0
 					? {}
@@ -703,7 +712,9 @@ export function registerPolicyCommand(program: Command, io: PolicyIo = defaultIo
 				for (const h of outcome.skipped ?? []) {
 					io.out(pc.yellow(`  skipped ${h}: config dir not found (rules and floor not applied)`));
 				}
-				process.exitCode = 0;
+				const sk = outcome.skills;
+				for (const c of sk?.conflicts ?? []) io.err(pc.red(`  skill ${c}: differs, left in place`));
+				process.exitCode = (sk?.conflicts.length ?? 0) > 0 ? EXIT_ERROR : 0;
 			} catch (error) {
 				if (error instanceof LockBusyError) reportLockBusy(error, "Policy apply");
 				else fail(io, "Policy apply", error);
