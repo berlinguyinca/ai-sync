@@ -234,6 +234,38 @@ ai-sync verify                 # all enabled environments
 ai-sync verify --env claude --json
 ```
 
+### `ai-sync policy`
+
+Cross-harness rules, permissions, MCP servers, hooks and skills for Claude,
+Codex, OpenCode and Pi, kept in the sync repo's `policy/` directory.
+
+```bash
+ai-sync policy import [--move-secrets]   # build policy/ from existing harness files and ~/.agent-rules
+ai-sync policy diff [--harness <id>] [--json]   # what differs from disk (exit 1 on difference)
+ai-sync policy apply [--harness <id>]    # ingest foreign edits, then write rendered config
+ai-sync policy accept-hook <id>          # activate a quarantined ingested hook
+```
+
+### `ai-sync daemon`
+
+Background sync iterations (launchd on macOS, systemd user timer on Linux).
+
+```bash
+ai-sync daemon install [--interval <sec>]   # default 300
+ai-sync daemon status [--json] [--check]
+ai-sync daemon tick                         # one iteration by hand
+ai-sync daemon uninstall
+```
+
+### `ai-sync secrets`
+
+```bash
+ai-sync secrets scan-history   # read-only scan of the full sync-repo history; report written outside the repo
+```
+
+To migrate a set of machines onto the policy, follow
+[`docs/runbooks/cross-harness-migration.md`](docs/runbooks/cross-harness-migration.md).
+
 ### `ai-sync status`
 
 Shows local modifications, remote drift, and excluded file count. With
