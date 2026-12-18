@@ -214,7 +214,7 @@ const WRAPPERS = new Set([
 
 /** A short-option cluster whose last letter takes the next token (`-nu root`, `-fo out`). */
 function clusterTakesNext(opt: string, withArg: Set<string>): boolean {
-	if (!/^-[A-Za-z]{2,}$/.test(opt)) return false;
+	if (!/^-[A-Za-z0-9]{2,}$/.test(opt)) return false;
 	for (let k = 1; k < opt.length; k++) {
 		if (withArg.has(`-${opt[k]}`)) return k === opt.length - 1;
 	}

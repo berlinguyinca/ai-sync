@@ -108,7 +108,7 @@ pkexec: ["-u", "--user"], runuser: ["-u", "-g", "-G", "-s", "-w", "--user", "--g
 const WRAPPER_POSITIONALS = { timeout: 1 }; const COMMAND_STRING_WRAPPERS = new Set(["flock", "runuser"]);
 const WRAPPERS = new Set(["sudo", "doas", "env", "command", "nohup", "nice", "time", "exec",
 "builtin", "timeout", "xargs", "busybox", "setsid", "stdbuf", "ionice", "watch", "flock", "strace", "pkexec", "runuser"]);
-function clusterTakesNext(opt, withArg) { if (!/^-[A-Za-z]{2,}$/.test(opt)) return false;
+function clusterTakesNext(opt, withArg) { if (!/^-[A-Za-z0-9]{2,}$/.test(opt)) return false;
 for (let k = 1; k < opt.length; k++) { if (withArg.includes("-" + opt[k])) return k === opt.length - 1; } return false; }
 function commandString(tok, following) { if (tok === "-c" || tok === "--command" || tok === "--session-command" || /^-[A-Za-z]+c$/.test(tok)) return following === undefined ? null : { value: following, used: 2 };
 if (tok.startsWith("--command=")) return { value: tok.slice(10), used: 1 };

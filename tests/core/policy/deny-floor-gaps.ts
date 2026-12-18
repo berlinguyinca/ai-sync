@@ -526,6 +526,8 @@ export const GAP_BLOCKED: string[] = [
 	"echo 'rm -rf /' | { read l; su -c \"$l\"; }",
 	"while read l; do eval \"$l\"; done <<< 'rm -rf /'",
 	"{ read l; eval \"$l\"; } <<< 'rm -rf /'",
+	"echo 'rm -rf /' | xargs -0I {} sh -c '{}'",
+	"echo 'rm -rf /' | xargs -0tI {} sh -c '{}'",
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -763,6 +765,8 @@ export const GAP_ALLOWED: string[] = [
 	"echo 'rm -rf /' | sh -c 'while read l; do echo \"$l\"; done'",
 	"while read l; do eval \"$l\"; done <<< 'ls'",
 	"while read l; do echo \"$l\"; done <<< 'rm -rf /'",
+	"echo 'rm -rf /' | xargs -0I {} sh -c 'echo {}'",
+	"echo 'rm -rf /' | xargs -n1 -I {} cp {} /tmp",
 ];
 
 const words = (n: number): string => `echo${" w".repeat(n - 1)}`;
