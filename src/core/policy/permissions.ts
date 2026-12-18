@@ -259,9 +259,42 @@ function shellQuote(word: string): string {
 	return `'${word.replace(/'/g, "'\\''")}'`;
 }
 
+/** The replacement string `xargs -I R` / `-i[R]` / `--replace[=R]` declares, or null. */
+function xargsReplace(tok: string, following: string | undefined): string | null {
+	if (tok === "--replace") return "{}";
+	if (tok.startsWith("--replace=")) return tok.slice(10) || "{}";
+	const upper = /^-[A-Za-z]*I([\s\S]*)$/.exec(tok);
+	if (upper !== null) return (upper[1] as string) || (following ?? null);
+	const lower = /^-[A-Za-z]*i([\s\S]*)$/.exec(tok);
+	return lower === null ? null : (lower[1] as string) || "{}";
+}
+
+/** Does shell text start a statement with the replacement string (`sh -c '{}'`, `sudo {}`)? */
+function runsReplacement(text: string, replace: string): boolean {
+	return toSegments(text).some((seg) => {
+		const cmd = stripPrefix(seg);
+		return cmd.length > 0 && (cmd[0] as string).includes(replace);
+	});
+}
+
+/** `xargs -I{} sh -c '{}'` runs each input line as shell text: it is a bare shell reading stdin. */
+function xargsShell(rest: Segment, replace: string | null): Segment {
+	if (replace === null || rest.length === 0) return rest;
+	const name = base(rest[0] as string);
+	const texts =
+		name === "eval"
+			? [rest.slice(1).join(" ")]
+			: SHELLS.has(name)
+				? shellCommandStrings(name, rest.slice(1))
+				: [];
+	if (!texts.some((t) => runsReplacement(t, replace))) return rest;
+	return [name === "eval" ? "sh" : (rest[0] as string)];
+}
+
 /** Drop leading assignments, keywords and wrappers (sudo, env, command, ...). */
 function stripPrefix(seg: Segment): Segment {
 	let i = 0;
+	let replace: string | null = null;
 	while (i < seg.length) {
 		const tok = seg[i] as string;
 		if (KEYWORDS.has(tok) || ASSIGNMENT_RE.test(tok)) {
@@ -305,6 +338,7 @@ function stripPrefix(seg: Segment): Segment {
 					userGiven = true;
 				}
 				if (name === "watch" && (next === "-x" || next === "--exec")) execForm = true;
+				if (name === "xargs") replace = xargsReplace(next, seg[i + 1]) ?? replace;
 				i += withArg.has(next) || clusterTakesNext(next, withArg) ? 2 : 1;
 			} else if (name === "env" && ASSIGNMENT_RE.test(next)) i++;
 			else if (lead > 0 && !userGiven) {
@@ -317,7 +351,7 @@ function stripPrefix(seg: Segment): Segment {
 		}
 		i += Math.min(WRAPPER_POSITIONALS[name] ?? 0, Math.max(0, seg.length - i));
 	}
-	return seg.slice(i);
+	return xargsShell(seg.slice(i), replace);
 }
 
 function normalizeTarget(arg: string): string {
@@ -660,11 +694,11 @@ function innerCommand(name: string, args: string[]): string | null {
 	return strings.length > 0 ? strings.join(" ; ") : null;
 }
 
-/** A path that is this process's own stdin. */
+/** A path that is this process's own stdin (`/proc/<pid>[/task/<tid>]/fd/0`). */
 const STDIN_PATH =
-	/^\/(dev\/(stdin|fd\/0+)|proc\/(self|thread-self|\d+|\$\$|\$\{?\w+\}?)\/fd\/0+)$/;
-const isStdinPath = (a: string): boolean =>
-	STDIN_PATH.test(a.replace(/\/+/g, "/").replace(/\/(\.\/)+/g, "/"));
+	/^\/(dev\/(stdin|fd\/0+)|proc\/(self|thread-self|\d+|\$\$|\$\{?\w+\}?)(\/task\/(\d+|\$\$|\$\{?\w+\}?))?\/fd\/0+)$/;
+/** Dot segments are resolved first: `/dev/../dev/stdin` is `/dev/stdin`. */
+const isStdinPath = (a: string): boolean => STDIN_PATH.test(a.startsWith("/") ? resolveDots(a) : a);
 
 /** Does this command read its program from stdin (no `-c`, no script file, or `-s` / `-`)? */
 function readsStdin(cmd: Segment): boolean {
@@ -677,7 +711,10 @@ function readsStdin(cmd: Segment): boolean {
 	if (inner !== null) return innerReadsStdin(inner);
 	for (let i = 0; i < args.length; i++) {
 		const a = args[i] as string;
-		if (a === "--") return i + 1 >= args.length || args.slice(0, i).some(isStdinFlag);
+		if (a === "--") {
+			const script = args[i + 1];
+			return script === undefined || isStdinPath(script) || args.slice(0, i).some(isStdinFlag);
+		}
 		if (isStdinFlag(a) || isStdinPath(a)) return true;
 		if (/^[-+]./.test(a)) i += optArgCount(a);
 		else return false;
@@ -685,8 +722,27 @@ function readsStdin(cmd: Segment): boolean {
 	return true;
 }
 
+const STDIN_READERS = new Set(["cat", "tac", "head", "tail", "dd"]);
+
+/** Does this command copy its own stdin (`cat`, `head -n 1 -`, `dd if=/dev/stdin`)? */
+function copiesStdin(seg: Segment): boolean {
+	const cmd = stripPrefix(seg);
+	const name = cmd.length === 0 ? "" : base(cmd[0] as string);
+	if (!STDIN_READERS.has(name)) return false;
+	return cmd.slice(1).every((a) => {
+		if (name === "dd") return !a.startsWith("if=") || isStdinPath(a.slice(3));
+		return a === "-" || a.startsWith("-") || /^\+?\d+$/.test(a) || isStdinPath(a);
+	});
+}
+
+/** Does shell text hold a `$(...)` / backtick substitution that copies stdin (`$(cat)`)? */
+function substitutionCopiesStdin(text: string): boolean {
+	return /\$\(|`/.test(text) && toEntries(text).some((e) => copiesStdin(e.seg));
+}
+
 /** A `-c` / `su -c` string that is itself a stdin-reading shell (`su -c sh`). */
 function innerReadsStdin(inner: string): boolean {
+	if (substitutionCopiesStdin(inner)) return true;
 	const first = toSegments(inner)[0];
 	const cmd = first === undefined ? [] : stripPrefix(first);
 	return cmd.length > 0 ? readsStdin(cmd) : first !== undefined && loginShell(first);
@@ -760,17 +816,84 @@ function substitutionInput(text: string): FedInput | null {
 	return { words, remote: false, escalated: false, literal: true };
 }
 
-/** Words of the unquoted substitution (`$(...)` or backticks) that follows entry `k`, if any. */
-function followingSubstitution(entries: Entry[], k: number): string[] | null {
+/** Statements of the unquoted substitution (`$(...)` or backticks) that follows entry `k`, if any. */
+function followingSubstitution(entries: Entry[], k: number): Segment[] | null {
 	const next = entries[k + 1];
 	if (next === undefined || !next.op.startsWith("(")) return null;
-	const words = [...next.seg];
+	const segs = [next.seg];
 	let depth = count(next.op, "(") - count(next.op, ")");
 	for (let j = k + 2; j < entries.length && depth > 0; j++) {
 		const e = entries[j] as Entry;
 		depth += count(e.op, "(") - count(e.op, ")");
 		if (depth <= 0) break;
-		words.push(...e.seg);
+		segs.push(e.seg);
+	}
+	return segs;
+}
+
+/** Statements of the group or compound command that entry `k` opens (empty when it opens none). */
+function groupBody(entries: Entry[], k: number): Entry[] {
+	const first = entries[k] as Entry;
+	let depth = count(first.op, "(") - count(first.op, ")") + (first.seg[0] === "{" ? 1 : 0);
+	depth -= compoundDelta(first.seg);
+	if (depth <= 0) return [];
+	const body = [first];
+	for (let m = k + 1; m < entries.length; m++) {
+		const e = entries[m] as Entry;
+		depth += count(e.op, "(") - count(e.op, ")");
+		if (depth <= 0) break;
+		body.push(e);
+		depth += (e.seg[0] === "{" ? 1 : 0) - (e.seg[0] === "}" ? 1 : 0) - compoundDelta(e.seg);
+		if (depth <= 0) break;
+	}
+	return body;
+}
+
+const LINE_READERS = new Set(["read", "mapfile", "readarray"]);
+
+/** Does shell text start a statement with an expansion (`"$l"`, `$cmd -x`): a variable run as a program? */
+function runsExpansion(text: string): boolean {
+	return toSegments(text).some((seg) => {
+		const cmd = stripPrefix(seg);
+		return cmd.length > 0 && (cmd[0] as string).startsWith("$");
+	});
+}
+
+/** Does this command run text held in a variable (`eval "$l"`, `sh -c "$l"`, `$l`)? */
+function runsVariable(cmd: Segment): boolean {
+	const name = base(cmd[0] as string);
+	if (name === "eval") return runsExpansion(cmd.slice(1).join(" "));
+	if (SHELLS.has(name)) return shellCommandStrings(name, cmd.slice(1)).some(runsExpansion);
+	return (cmd[0] as string).startsWith("$");
+}
+
+/** Does this command run stdin as shell text (a shell reading stdin, `eval "$(cat)"`)? */
+function runsStdin(cmd: Segment): boolean {
+	if (base(cmd[0] as string) === "eval") return substitutionCopiesStdin(cmd.slice(1).join(" "));
+	return readsStdin(cmd);
+}
+
+/** Does a group or loop that gets a pipe run what it reads (`while read l; do eval "$l"; done`)? */
+function groupRunsStdin(body: Entry[]): boolean {
+	const cmds = body.map((e) => stripPrefix(e.seg)).filter((c) => c.length > 0);
+	if (cmds.some(runsStdin)) return true;
+	const reads = cmds.some((c) => LINE_READERS.has(base(c[0] as string)) || copiesStdin(c));
+	return reads && cmds.some(runsVariable);
+}
+
+/** Statements before entry `k` that feed it through a pipe (back to the start of its pipeline). */
+function feederWords(entries: Entry[], k: number): string[] {
+	const entry = entries[k] as Entry;
+	let depth = count(entry.op, ")");
+	const grouped = depth > 0 || entries[k - 1]?.seg[0] === "}";
+	const words: string[] = [];
+	for (let m = k - 1; m >= 0; m--) {
+		const e = entries[m] as Entry;
+		words.unshift(...e.seg);
+		depth += count(e.op, ")") - count(e.op, "(");
+		depth += (e.seg[0] === "}" ? 1 : 0) - (e.seg[0] === "{" ? 1 : 0);
+		depth += compoundDelta(e.seg);
+		if (grouped ? depth <= 0 : depth <= 0 && isBoundary(e.op)) break;
 	}
 	return words;
 }
@@ -780,31 +903,28 @@ function fedInputs(entries: Entry[]): FedInput[] {
 	const out: FedInput[] = [];
 	entries.forEach((entry, k) => {
 		const cmd = stripPrefix(entry.seg);
+		let evalSink = false;
 		if (cmd.length > 0 && base(cmd[0] as string) === "eval") {
-			const input = substitutionInput(cmd.slice(1).join(" "));
+			const text = cmd.slice(1).join(" ");
+			const input = substitutionInput(text);
 			if (input !== null) out.push(input);
 			const bare = followingSubstitution(entries, k);
-			if (bare !== null) out.push({ words: bare, remote: false, escalated: false, literal: true });
-			return;
+			if (bare !== null) {
+				const words = bare.flat();
+				out.push({ words, remote: false, escalated: false, literal: true });
+				evalSink = bare.some(copiesStdin);
+			}
+			evalSink ||= substitutionCopiesStdin(text);
+			if (!evalSink) return;
 		}
-		const ssh = cmd.length === 0 ? null : sshSink(cmd);
-		const shell = cmd.length === 0 ? loginShell(entry.seg) : readsStdin(cmd);
+		const ssh = evalSink || cmd.length === 0 ? null : sshSink(cmd);
+		const shell =
+			evalSink ||
+			(cmd.length === 0 ? loginShell(entry.seg) : readsStdin(cmd)) ||
+			(isPipe(entry.op) && groupRunsStdin(groupBody(entries, k)));
 		if (!shell && ssh === null) return;
 		const sink = { remote: ssh !== null, escalated: ssh?.escalated ?? false };
-		if (isPipe(entry.op)) {
-			let depth = count(entry.op, ")");
-			const grouped = depth > 0 || entries[k - 1]?.seg[0] === "}";
-			const words: string[] = [];
-			for (let m = k - 1; m >= 0; m--) {
-				const e = entries[m] as Entry;
-				words.unshift(...e.seg);
-				depth += count(e.op, ")") - count(e.op, "(");
-				depth += (e.seg[0] === "}" ? 1 : 0) - (e.seg[0] === "{" ? 1 : 0);
-				depth += compoundDelta(e.seg);
-				if (grouped ? depth <= 0 : depth <= 0 && isBoundary(e.op)) break;
-			}
-			out.push({ words, ...sink });
-		}
+		if (isPipe(entry.op)) out.push({ words: feederWords(entries, k), ...sink });
 		const next = entries[k + 1];
 		if (next !== undefined && (next.op === "<<<" || next.op.endsWith("<("))) {
 			const words = [...next.seg];
