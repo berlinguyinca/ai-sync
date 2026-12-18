@@ -1139,6 +1139,8 @@ function segmentKind(
 
 /** Substitutions inspected per command (bounds the raw scan). */
 const MAX_SUBSTITUTIONS = 32;
+/** Substitutions the any-position scan inspects per text (scan work is bounded separately). */
+const MAX_ANYWHERE = 128;
 /** Characters the raw substitution scan may read in one match; more is refused (fail closed). */
 const MAX_SCAN_WORK = 2_000_000;
 let scanWork = 0;
@@ -1225,13 +1227,25 @@ function substitutionsOf(text: string): Substitution[] {
 			if (end < 0) break;
 			i = end;
 		} else if (c === '"') double = !double;
-		else if (c === "$" && text[i + 1] === "(") {
-			if (out.length >= MAX_SUBSTITUTIONS) throw new Error("too many substitutions");
+		else if (c === "$" && text[i + 1] === "{") {
+			// A parameter default (`${X:-text}`) is text the shell may run: scan it as a body.
+			let end = i + 2;
+			for (let depth = 1; end < text.length; end++) {
+				if (text[end] === "{" && text[end - 1] === "$") depth++;
+				else if (text[end] === "}" && --depth === 0) break;
+			}
+			scanWork += end - i;
+			if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
+			const word = /^\w+:?[-=+]([\s\S]*)$/.exec(text.slice(i + 2, end));
+			if (word !== null) out.push({ body: word[1] as string, at: i });
+		} else if (c === "$" && text[i + 1] === "(") {
+			if (out.length >= MAX_ANYWHERE) throw new Error("too many substitutions");
 			const end = closeParen(text, i + 2);
+			if (end >= text.length) throw new Error("unterminated substitution");
 			out.push({ body: text.slice(i + 2, end), at: i });
 			i = end;
 		} else if (c === "`") {
-			if (out.length >= MAX_SUBSTITUTIONS) throw new Error("too many substitutions");
+			if (out.length >= MAX_ANYWHERE) throw new Error("too many substitutions");
 			let end = i + 1;
 			while (end < text.length && text[end] !== "`") end += text[end] === "\\" ? 2 : 1;
 			out.push({ body: text.slice(i + 1, end).replace(/\\`/g, "`"), at: i });
@@ -1239,6 +1253,14 @@ function substitutionsOf(text: string): Substitution[] {
 		}
 	}
 	return out;
+}
+
+/** Text with the bodies of quoted heredocs (`<<'EOF'`) removed: they are literal, never code. */
+function stripQuotedHeredocs(text: string): string {
+	return text.replace(
+		/(<<-?[ \t]*(['"])([A-Za-z_]\w*)\2[^\n]*\n)[\s\S]*?\n[ \t]*\3(?=\n|$|\))/g,
+		"$1$3",
+	);
 }
 
 /** An `ssh` word before a substitution: its output may be the remote command. */
@@ -1251,8 +1273,8 @@ function substitutionKind(
 	opts: MatchOptions,
 	depth: number,
 ): string | null {
-	if (!/\$\(|`/.test(command)) return null;
-	const prepared = prepare(command);
+	if (!/\$[({]|`/.test(command)) return null;
+	const prepared = prepare(stripQuotedHeredocs(command));
 	for (const { body, at } of substitutionsOf(prepared)) {
 		const nested = firstKind(body, kinds, opts, depth + 1);
 		if (nested !== null) return nested;
