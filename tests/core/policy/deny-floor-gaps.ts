@@ -244,6 +244,7 @@ export const GAP_BLOCKED: string[] = [
 	"echo 'ssh host zfs destroy tank/x' | sh",
 	"cat <<EOF | sh\nrm -rf /\nEOF",
 	"sh <<< 'rm -rf /'",
+	"sh <<< ${X:-rm -rf /}",
 	"bash <<< 'rm -rf /'",
 	"sudo bash <<< 'rm -rf /'",
 	"sh <<< 'git push -f origin main'",
@@ -531,6 +532,7 @@ export const GAP_BLOCKED: string[] = [
 ];
 
 export const GAP_ALLOWED: string[] = [
+	"cat <<< hello",
 	"echo '#'",
 	"echo a#b",
 	"echo a#b; ls",
