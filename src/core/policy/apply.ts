@@ -5,6 +5,7 @@ import type { StructuredReport } from "./ingest-structured.js";
 import { mergeMarkdown, scanMarkdown, verifyMarkdown } from "./merge-markdown.js";
 import type { RenderedFile } from "./render-rules.js";
 import type { HarnessId, Policy } from "./schema.js";
+import type { SkillApplyResult } from "./skills-apply.js";
 import { type HarnessRender, planOwned, writeOwned } from "./write.js";
 
 /** A rules file holding text the policy did not produce (one line only, never more). */
@@ -20,6 +21,7 @@ export type ApplyOutcome =
 			skipped?: HarnessId[];
 			ingested?: IngestResult;
 			structured?: StructuredReport;
+			skills?: SkillApplyResult;
 	  }
 	| { kind: "foreign"; files: ForeignFile[] };
 
