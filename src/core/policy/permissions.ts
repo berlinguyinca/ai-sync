@@ -272,6 +272,10 @@ function xargsReplace(tok: string, following: string | undefined): string | null
 /** Does shell text run the replacement string as a program (`{}`, `eval {}`, `sh -c '{}'`, `echo {} | sh`)? */
 function runsReplacement(text: string, replace: string): boolean {
 	const entries = toEntries(text);
+	const assigned = entries.some((e) =>
+		e.seg.some((t) => ASSIGNMENT_RE.test(t) && t.includes(replace)),
+	);
+	if (assigned && runsExpansion(text)) return true;
 	return entries.some((e, k) => {
 		const cmd = stripPrefix(e.seg);
 		if (cmd.length === 0) return false;
@@ -292,6 +296,11 @@ function runsReplacement(text: string, replace: string): boolean {
 function xargsShell(rest: Segment, replace: string | null): Segment {
 	if (replace === null || rest.length === 0) return rest;
 	const name = base(rest[0] as string);
+	if (name === "ssh") {
+		const { command } = sshSplit(rest.slice(1));
+		const runs = command.length > 0 && runsReplacement(command.join(" "), replace);
+		return runs ? rest.slice(0, rest.length - command.length) : rest;
+	}
 	const text = innerCommand(name, rest.slice(1));
 	if (text === null || !runsReplacement(text, replace)) return rest;
 	return [SHELLS.has(name) ? (rest[0] as string) : "sh"];
@@ -729,11 +738,33 @@ function readsStdin(cmd: Segment): boolean {
 }
 
 const STDIN_READERS = new Set(["cat", "tac", "head", "tail", "dd"]);
+/** Filters that pass their stdin on (their output is the input, edited). */
+const STDIN_FILTERS = new Set([
+	"sed",
+	"tr",
+	"grep",
+	"egrep",
+	"fgrep",
+	"awk",
+	"gawk",
+	"cut",
+	"sort",
+	"uniq",
+	"rev",
+	"fold",
+	"nl",
+	"tee",
+	"base64",
+	"xxd",
+	"paste",
+	"fmt",
+]);
 
 /** Does this command copy its own stdin (`cat`, `head -n 1 -`, `dd if=/dev/stdin`)? */
 function copiesStdin(seg: Segment): boolean {
 	const cmd = stripPrefix(seg);
 	const name = cmd.length === 0 ? "" : base(cmd[0] as string);
+	if (STDIN_FILTERS.has(name)) return true;
 	if (!STDIN_READERS.has(name)) return false;
 	return cmd.slice(1).every((a) => {
 		if (name === "dd") return !a.startsWith("if=") || isStdinPath(a.slice(3));
@@ -743,7 +774,10 @@ function copiesStdin(seg: Segment): boolean {
 
 /** Does shell text hold a `$(...)` / backtick substitution that copies stdin (`$(cat)`)? */
 function substitutionCopiesStdin(text: string): boolean {
-	return /\$\(|`/.test(text) && toEntries(text).some((e) => copiesStdin(e.seg));
+	if (!/\$\(|`/.test(text)) return false;
+	const redirect = /(?:\$\(|`)\s*<\s*["']?([^\s)`"']+)/.exec(text);
+	if (redirect !== null && isStdinPath(redirect[1] as string)) return true;
+	return toEntries(text).some((e) => copiesStdin(e.seg));
 }
 
 /** A `-c` / `su -c` string that is itself a stdin-reading shell (`su -c sh`). */
@@ -872,7 +906,14 @@ function runsVariable(cmd: Segment): boolean {
 	if (inner !== null) return runsExpansion(inner);
 	if (name === "ssh") {
 		const { command, remoteCommands } = sshSplit(cmd.slice(1));
-		return [command.join(" "), ...remoteCommands].some(runsExpansion);
+		return [command.join(" "), ...remoteCommands].some(
+			(text) =>
+				runsExpansion(text) ||
+				toSegments(text).some((seg) => {
+					const inner = stripPrefix(seg);
+					return inner.length > 0 && runsVariable(inner);
+				}),
+		);
 	}
 	return (cmd[0] as string).startsWith("$");
 }
@@ -903,10 +944,27 @@ function feederWords(entries: Entry[], k: number): string[] {
 		depth += count(e.op, ")") - count(e.op, "(");
 		depth += (e.seg[0] === "}" ? 1 : 0) - (e.seg[0] === "{" ? 1 : 0);
 		depth += compoundDelta(e.seg);
-		if (grouped ? depth <= 0 : depth <= 0 && isBoundary(e.op)) break;
+		if (grouped ? depth <= 0 : depth <= 0 && isBoundary(e.op)) {
+			// A group that copies its input passes the pipe before it on (`echo x | { cat; } | sh`).
+			const passes = entries.slice(m, k).some((g) => copiesStdin(g.seg));
+			return grouped && isPipe(e.op) && passes ? [...feederWords(entries, m), ...words] : words;
+		}
 	}
 	return words;
 }
+
+/** Does a loop or group run what it reads through ssh (`while read l; do ssh h eval "$l"; done`)? */
+function runsRemote(body: Entry[]): boolean {
+	return body.some((e) => {
+		const cmd = stripPrefix(e.seg);
+		return cmd.length > 0 && base(cmd[0] as string) === "ssh" && runsVariable(cmd);
+	});
+}
+
+const remoteSink = (body: Entry[]): { remote: boolean; escalated: boolean } => ({
+	remote: true,
+	escalated: body.some((e) => e.seg.some((t) => ["sudo", "doas", "su"].includes(base(t)))),
+});
 
 /** Words of every statement whose output (or here-string text) a stdin-reading command runs. */
 function fedInputs(entries: Entry[]): FedInput[] {
@@ -934,15 +992,18 @@ function fedInputs(entries: Entry[]): FedInput[] {
 			evalSink || groupSink || (cmd.length === 0 ? loginShell(entry.seg) : readsStdin(cmd));
 		if (!shell && ssh === null) return;
 		const sink = { remote: ssh !== null, escalated: ssh?.escalated ?? false };
-		if (isPipe(entry.op)) out.push({ words: feederWords(entries, k), ...sink });
+		const sinks = groupSink && runsRemote(body) ? [sink, remoteSink(body)] : [sink];
+		if (isPipe(entry.op)) {
+			for (const s of sinks) out.push({ words: feederWords(entries, k), ...s });
+		}
 		const next = entries[groupSink ? k + body.length : k + 1];
-		if (next !== undefined && (next.op === "<<<" || next.op.endsWith("<("))) {
+		if (next !== undefined && (next.op.endsWith("<<<") || next.op.endsWith("<("))) {
 			const words = [...next.seg];
 			const from = (groupSink ? k + body.length : k + 1) + 1;
 			for (let j = from; j < entries.length && (entries[j] as Entry).op.startsWith("("); j++) {
 				words.push(...(entries[j] as Entry).seg);
 			}
-			out.push({ words, ...sink });
+			for (const s of sinks) out.push({ words, ...s });
 		}
 	});
 	return out;
@@ -976,7 +1037,7 @@ function opaque(words: string[]): boolean {
 }
 
 const verbsOf = (words: string[]): string[] =>
-	words.flatMap((w) => w.split(/[\s();|&"'<>]+/)).map((w) => base(w));
+	words.flatMap((w) => w.split(/[\s();|&"'<>:=+?-]+/)).map((w) => base(w));
 
 /** The floor kind a fed input hits: literals are matched, opaque text fails closed. */
 function inputKind(
@@ -1078,6 +1139,8 @@ function segmentKind(
 
 /** Substitutions inspected per command (bounds the raw scan). */
 const MAX_SUBSTITUTIONS = 32;
+/** Substitutions the any-position scan inspects per text (scan work is bounded separately). */
+const MAX_ANYWHERE = 128;
 /** Characters the raw substitution scan may read in one match; more is refused (fail closed). */
 const MAX_SCAN_WORK = 2_000_000;
 let scanWork = 0;
@@ -1141,6 +1204,229 @@ function programSubstitutions(command: string, anywhere = false): string[] {
 	return out;
 }
 
+/** A `$(...)` or backtick substitution outside single quotes: its body, and where it starts. */
+interface Substitution {
+	body: string;
+	at: number;
+}
+
+/**
+ * Every substitution in shell text that is not single-quoted: it runs even inside double
+ * quotes (`echo "$(rm -rf /)"`) or an assignment. Nested ones are found when a body is matched.
+ */
+function substitutionsOf(text: string): Substitution[] {
+	const out: Substitution[] = [];
+	scanWork += text.length;
+	if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
+	let double = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i] as string;
+		if (c === "\\") i++;
+		else if (c === "'" && !double) {
+			const end = text.indexOf("'", i + 1);
+			if (end < 0) break;
+			i = end;
+		} else if (c === '"') double = !double;
+		else if (c === "$" && text[i + 1] === "{") {
+			// A parameter default (`${X:-text}`) is text the shell may run: scan it as a body.
+			let end = i + 2;
+			for (let depth = 1; end < text.length; end++) {
+				if (text[end] === "{" && text[end - 1] === "$") depth++;
+				else if (text[end] === "}" && --depth === 0) break;
+			}
+			scanWork += end - i;
+			if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
+			const word = /^\w+:?[-=+]([\s\S]*)$/.exec(text.slice(i + 2, end));
+			if (word !== null) out.push({ body: defaultText(word[1] as string), at: i });
+		} else if (c === "$" && text[i + 1] === "(") {
+			if (out.length >= MAX_ANYWHERE) throw new Error("too many substitutions");
+			const end = closeParen(text, i + 2);
+			if (end >= text.length) throw new Error("unterminated substitution");
+			out.push({ body: text.slice(i + 2, end), at: i });
+			i = end;
+		} else if (c === "`") {
+			if (out.length >= MAX_ANYWHERE) throw new Error("too many substitutions");
+			let end = i + 1;
+			while (end < text.length && text[end] !== "`") end += text[end] === "\\" ? 2 : 1;
+			out.push({ body: text.slice(i + 1, end).replace(/\\`/g, "`"), at: i });
+			i = end;
+		}
+	}
+	return out;
+}
+
+/** A parameter default with each substitution span replaced by a word (those are scanned on their own). */
+function defaultText(text: string): string {
+	return text.replace(/\$\([^)]*\)|`[^`]*`/g, " x ");
+}
+
+/** A heredoc operator (not `<<<`): optional `-`, then a delimiter word that is quoted, backslashed or bare. */
+const HEREDOC_OP = /^<<(-?)[ \t]*(?:(['"])([A-Za-z_]\w*)\2|(\\?)([A-Za-z_]\w*))(?=[\s;&|<>()]|$)/;
+
+/** A heredoc whose body starts after the current line. */
+interface PendingHeredoc {
+	word: string;
+	literal: boolean;
+	tabs: boolean;
+	inSubstitution: boolean;
+}
+
+/**
+ * Where a heredoc body that starts at `from` ends, as bash 5 ends it: the exact word on a line of
+ * its own, after tabs for `<<-`; `word)` also ends it inside `$(...)`. Null when it never ends.
+ */
+function heredocEnd(
+	text: string,
+	from: number,
+	doc: PendingHeredoc,
+): { line: number; after: number } | null {
+	for (let line = from; line < text.length; ) {
+		let start = line;
+		if (doc.tabs) while (text[start] === "\t") start++;
+		const after = start + doc.word.length;
+		const next = text[after];
+		const ends = next === undefined || next === "\n" || (next === ")" && doc.inSubstitution);
+		if (ends && text.startsWith(doc.word, start)) return { line, after };
+		const newline = text.indexOf("\n", line);
+		if (newline < 0) return null;
+		line = newline + 1;
+	}
+	return null;
+}
+
+/** Whether `#` at `at` starts a comment: it begins a word in shell code. */
+function startsComment(text: string, at: number): boolean {
+	return at === 0 || /[\s;&|()]/.test(text[at - 1] as string);
+}
+
+/**
+ * Text with the bodies of quoted heredocs (`<<'EOF'`) removed: they are literal, never code.
+ * Only a real heredoc operator counts, one in shell code: a `<<'E'` inside quotes is text, and
+ * what follows it still runs. On anything it cannot follow it stops and keeps the rest, so
+ * text it is unsure about is scanned (more blocking, never less).
+ */
+function stripQuotedHeredocs(text: string): string {
+	let out = "";
+	const stack: string[] = [];
+	const pending: PendingHeredoc[] = [];
+	let i = 0;
+	while (i < text.length) {
+		const c = text[i] as string;
+		const top = stack[stack.length - 1];
+		if (top === '"') {
+			if (c === "\\") {
+				out += text.slice(i, i + 2);
+				i += 2;
+				continue;
+			}
+			if (c === '"') stack.pop();
+			else if (c === "`") stack.push(c);
+			else if (c === "$" && text[i + 1] === "(") {
+				stack.push(")");
+				out += "$(";
+				i += 2;
+				continue;
+			}
+			out += c;
+			i++;
+			continue;
+		}
+		if (c === "\\") {
+			out += text.slice(i, i + 2);
+			i += 2;
+			continue;
+		}
+		if (c === "'" || (c === "$" && text[i + 1] === "'")) {
+			const open = c === "'" ? i : i + 1;
+			let end = open + 1;
+			while (end < text.length && text[end] !== "'") end += c === "$" && text[end] === "\\" ? 2 : 1;
+			if (end >= text.length) return out + text.slice(i);
+			out += text.slice(i, end + 1);
+			i = end + 1;
+			continue;
+		}
+		if (c === "#" && startsComment(text, i)) {
+			const newline = text.indexOf("\n", i);
+			const end = newline < 0 ? text.length : newline;
+			out += text.slice(i, end);
+			i = end;
+			continue;
+		}
+		if (c === "<" && text.startsWith("<<<", i)) {
+			out += "<<<";
+			i += 3;
+			continue;
+		}
+		if (c === "<" && text[i + 1] === "<") {
+			const op = HEREDOC_OP.exec(text.slice(i));
+			if (op === null || stack.includes("`")) return out + text.slice(i);
+			pending.push({
+				word: (op[3] ?? op[5]) as string,
+				literal: op[2] !== undefined || op[4] === "\\",
+				tabs: op[1] === "-",
+				inSubstitution: stack.includes(")"),
+			});
+			out += op[0];
+			i += op[0].length;
+			continue;
+		}
+		if (c === "\n" && pending.length > 0) {
+			out += c;
+			i++;
+			for (let doc = pending.shift(); doc !== undefined; doc = pending.shift()) {
+				const end = heredocEnd(text, i, doc);
+				if (end === null) return out + text.slice(i);
+				out += text.slice(doc.literal ? end.line : i, end.after);
+				i = end.after;
+				if (pending.length > 0) {
+					if (text[i] !== "\n") return out + text.slice(i);
+					out += "\n";
+					i++;
+				}
+			}
+			continue;
+		}
+		if (c === '"') stack.push(c);
+		else if (c === "`") {
+			if (top === "`") stack.pop();
+			else stack.push(c);
+		} else if (c === "$" && text[i + 1] === "(") {
+			stack.push(")");
+			out += "$(";
+			i += 2;
+			continue;
+		} else if (c === "(") stack.push(c);
+		else if (c === ")" && (top === ")" || top === "(")) stack.pop();
+		out += c;
+		i++;
+	}
+	return out;
+}
+
+/** An `ssh` word before a substitution: its output may be the remote command. */
+const SSH_BEFORE = /(?:^|[\s;&|(/])ssh\s/;
+
+/** The floor kind a substitution anywhere in the command hits (as a command, or as an ssh remote command). */
+function substitutionKind(
+	command: string,
+	kinds: Set<string>,
+	opts: MatchOptions,
+	depth: number,
+): string | null {
+	if (!/\$[({]|`/.test(command)) return null;
+	const prepared = prepare(stripQuotedHeredocs(command));
+	for (const { body, at } of substitutionsOf(prepared)) {
+		const nested = firstKind(body, kinds, opts, depth + 1);
+		if (nested !== null) return nested;
+		if (!kinds.has("ssh-destructive") || !SSH_BEFORE.test(prepared.slice(0, at))) continue;
+		const input = substitutionInput(`$(${body})`);
+		const remote =
+			input === null ? null : inputKind({ ...input, remote: true }, kinds, opts, depth);
+		if (remote !== null) return remote;
+	}
+	return null;
+}
+
 function firstKind(
 	command: string,
 	kinds: Set<string>,
@@ -1162,7 +1448,7 @@ function firstKind(
 		const kind = segmentKind(seg, kinds, opts, depth);
 		if (kind !== null) return kind;
 	}
-	return fedKind(entries, kinds, opts, depth);
+	return fedKind(entries, kinds, opts, depth) ?? substitutionKind(command, kinds, opts, depth);
 }
 
 /** Commands longer than this (UTF-16 units) are not parsed: blocked (fail closed). */
