@@ -551,6 +551,8 @@ export const GAP_BLOCKED: string[] = [
 	`bash <<< "${pe("X:=rm -rf /")}"`,
 	`sh <<< "${pe("X:+rm -rf /")}"`,
 	`sh <<< '${pe("X:-rm -rf /")}'`,
+	"cat <<<'EOF'\necho \"$(rm -rf /)\"\nEOF",
+	"echo hi # <<'EOF'\nssh h \"$(echo sudo zfs destroy tank/x)\"\nEOF",
 	`eval "${pe("X:-rm -rf /")}"`,
 	`bash -c "${pe("X:-rm -rf /")}"`,
 	`ssh h "${pe("X:-sudo zfs destroy tank/x")}"`,

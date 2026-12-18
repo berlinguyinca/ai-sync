@@ -1237,7 +1237,8 @@ function substitutionsOf(text: string): Substitution[] {
 			scanWork += end - i;
 			if (scanWork > MAX_SCAN_WORK) throw new Error("too much substitution text");
 			const word = /^\w+:?[-=+]([\s\S]*)$/.exec(text.slice(i + 2, end));
-			if (word !== null) out.push({ body: word[1] as string, at: i });
+			if (word !== null && !/\$\(|`/.test(word[1] as string))
+				out.push({ body: word[1] as string, at: i });
 		} else if (c === "$" && text[i + 1] === "(") {
 			if (out.length >= MAX_ANYWHERE) throw new Error("too many substitutions");
 			const end = closeParen(text, i + 2);
@@ -1258,7 +1259,7 @@ function substitutionsOf(text: string): Substitution[] {
 /** Text with the bodies of quoted heredocs (`<<'EOF'`) removed: they are literal, never code. */
 function stripQuotedHeredocs(text: string): string {
 	return text.replace(
-		/(<<-?[ \t]*(['"])([A-Za-z_]\w*)\2[^\n]*\n)[\s\S]*?\n[ \t]*\3(?=\n|$|\))/g,
+		/(?<!<)(?<!#[^\n]*)(<<-?[ \t]*(['"])([A-Za-z_]\w*)\2[^\n]*\n)[\s\S]*?\n[ \t]*\3(?=\n|$|\))/g,
 		"$1$3",
 	);
 }
