@@ -263,17 +263,28 @@ function shellQuote(word: string): string {
 function xargsReplace(tok: string, following: string | undefined): string | null {
 	if (tok === "--replace") return "{}";
 	if (tok.startsWith("--replace=")) return tok.slice(10) || "{}";
-	const upper = /^-[A-Za-z]*I([\s\S]*)$/.exec(tok);
+	const upper = /^-[A-Za-z0-9]*I([\s\S]*)$/.exec(tok);
 	if (upper !== null) return (upper[1] as string) || (following ?? null);
-	const lower = /^-[A-Za-z]*i([\s\S]*)$/.exec(tok);
+	const lower = /^-[A-Za-z0-9]*i([\s\S]*)$/.exec(tok);
 	return lower === null ? null : (lower[1] as string) || "{}";
 }
 
-/** Does shell text start a statement with the replacement string (`sh -c '{}'`, `sudo {}`)? */
+/** Does shell text run the replacement string as a program (`{}`, `eval {}`, `sh -c '{}'`, `echo {} | sh`)? */
 function runsReplacement(text: string, replace: string): boolean {
-	return toSegments(text).some((seg) => {
-		const cmd = stripPrefix(seg);
-		return cmd.length > 0 && (cmd[0] as string).includes(replace);
+	const entries = toEntries(text);
+	return entries.some((e, k) => {
+		const cmd = stripPrefix(e.seg);
+		if (cmd.length === 0) return false;
+		if ((cmd[0] as string).includes(replace)) return true;
+		const inner = innerCommand(base(cmd[0] as string), cmd.slice(1));
+		if (inner !== null && inner !== text && runsReplacement(inner, replace)) return true;
+		const fed = entries[k - 1];
+		return (
+			fed !== undefined &&
+			isPipe(e.op) &&
+			readsStdin(cmd) &&
+			fed.seg.some((w) => w.includes(replace))
+		);
 	});
 }
 
@@ -281,14 +292,9 @@ function runsReplacement(text: string, replace: string): boolean {
 function xargsShell(rest: Segment, replace: string | null): Segment {
 	if (replace === null || rest.length === 0) return rest;
 	const name = base(rest[0] as string);
-	const texts =
-		name === "eval"
-			? [rest.slice(1).join(" ")]
-			: SHELLS.has(name)
-				? shellCommandStrings(name, rest.slice(1))
-				: [];
-	if (!texts.some((t) => runsReplacement(t, replace))) return rest;
-	return [name === "eval" ? "sh" : (rest[0] as string)];
+	const text = innerCommand(name, rest.slice(1));
+	if (text === null || !runsReplacement(text, replace)) return rest;
+	return [SHELLS.has(name) ? (rest[0] as string) : "sh"];
 }
 
 /** Drop leading assignments, keywords and wrappers (sudo, env, command, ...). */
@@ -742,7 +748,7 @@ function substitutionCopiesStdin(text: string): boolean {
 
 /** A `-c` / `su -c` string that is itself a stdin-reading shell (`su -c sh`). */
 function innerReadsStdin(inner: string): boolean {
-	if (substitutionCopiesStdin(inner)) return true;
+	if (substitutionCopiesStdin(inner) || groupRunsStdin(toEntries(inner))) return true;
 	const first = toSegments(inner)[0];
 	const cmd = first === undefined ? [] : stripPrefix(first);
 	return cmd.length > 0 ? readsStdin(cmd) : first !== undefined && loginShell(first);
@@ -862,8 +868,12 @@ function runsExpansion(text: string): boolean {
 /** Does this command run text held in a variable (`eval "$l"`, `sh -c "$l"`, `$l`)? */
 function runsVariable(cmd: Segment): boolean {
 	const name = base(cmd[0] as string);
-	if (name === "eval") return runsExpansion(cmd.slice(1).join(" "));
-	if (SHELLS.has(name)) return shellCommandStrings(name, cmd.slice(1)).some(runsExpansion);
+	const inner = innerCommand(name, cmd.slice(1));
+	if (inner !== null) return runsExpansion(inner);
+	if (name === "ssh") {
+		const { command, remoteCommands } = sshSplit(cmd.slice(1));
+		return [command.join(" "), ...remoteCommands].some(runsExpansion);
+	}
 	return (cmd[0] as string).startsWith("$");
 }
 
@@ -918,17 +928,18 @@ function fedInputs(entries: Entry[]): FedInput[] {
 			if (!evalSink) return;
 		}
 		const ssh = evalSink || cmd.length === 0 ? null : sshSink(cmd);
+		const body = evalSink ? [] : groupBody(entries, k);
+		const groupSink = groupRunsStdin(body);
 		const shell =
-			evalSink ||
-			(cmd.length === 0 ? loginShell(entry.seg) : readsStdin(cmd)) ||
-			(isPipe(entry.op) && groupRunsStdin(groupBody(entries, k)));
+			evalSink || groupSink || (cmd.length === 0 ? loginShell(entry.seg) : readsStdin(cmd));
 		if (!shell && ssh === null) return;
 		const sink = { remote: ssh !== null, escalated: ssh?.escalated ?? false };
 		if (isPipe(entry.op)) out.push({ words: feederWords(entries, k), ...sink });
-		const next = entries[k + 1];
+		const next = entries[groupSink ? k + body.length : k + 1];
 		if (next !== undefined && (next.op === "<<<" || next.op.endsWith("<("))) {
 			const words = [...next.seg];
-			for (let j = k + 2; j < entries.length && (entries[j] as Entry).op.startsWith("("); j++) {
+			const from = (groupSink ? k + body.length : k + 1) + 1;
+			for (let j = from; j < entries.length && (entries[j] as Entry).op.startsWith("("); j++) {
 				words.push(...(entries[j] as Entry).seg);
 			}
 			out.push({ words, ...sink });

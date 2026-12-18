@@ -513,6 +513,19 @@ export const GAP_BLOCKED: string[] = [
 	"echo 'rm -rf /' | xargs -I{} bash -lc '{}'",
 	"echo 'rm -rf /' | xargs -I{} eval '{}'",
 	"echo 'rm -rf /' | sudo xargs -I{} sh -c '{}'",
+	"echo 'rm -rf /' | xargs -0I{} sh -c '{}'",
+	"echo 'rm -rf /' | xargs -0i sh -c '{}'",
+	"echo 'rm -rf /' | xargs -n1I{} sh -c '{}'",
+	"echo 'rm -rf /' | xargs -I{} su -c '{}'",
+	"echo 'rm -rf /' | xargs -I{} sh -c 'eval {}'",
+	"echo 'rm -rf /' | xargs -I{} sh -c 'echo {} | sh'",
+	"echo 'rm -rf /' | bash -c 'eval \"$(cat)\"'",
+	"echo 'rm -rf /' | sh -c 'while read l; do eval \"$l\"; done'",
+	"echo 'rm -rf /' | bash -c 'read l; eval \"$l\"'",
+	"echo 'rm -rf /' | while read l; do su -c \"$l\"; done",
+	"echo 'rm -rf /' | { read l; su -c \"$l\"; }",
+	"while read l; do eval \"$l\"; done <<< 'rm -rf /'",
+	"{ read l; eval \"$l\"; } <<< 'rm -rf /'",
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -744,6 +757,12 @@ export const GAP_ALLOWED: string[] = [
 	"echo 'rm -rf /' | xargs -I{} cp {} /tmp",
 	"echo ls | xargs -I{} sh -c 'ls'",
 	"echo ls | xargs -I{} sh -c '{}'",
+	"echo 'rm -rf /' | xargs -0I{} sh -c 'echo {}'",
+	"echo 'rm -rf /' | xargs -I{} sh -c 'eval echo'",
+	"echo 'rm -rf /' | bash -c 'cat conf.sh'",
+	"echo 'rm -rf /' | sh -c 'while read l; do echo \"$l\"; done'",
+	"while read l; do eval \"$l\"; done <<< 'ls'",
+	"while read l; do echo \"$l\"; done <<< 'rm -rf /'",
 ];
 
 const words = (n: number): string => `echo${" w".repeat(n - 1)}`;
