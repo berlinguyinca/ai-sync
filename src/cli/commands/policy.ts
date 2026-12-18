@@ -501,6 +501,7 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 				...ctx,
 				keepLocalMcp: structured.heldMcp,
 			};
+			const skillPlan = skillPlanFor(loaded.policy, ctx.home, present);
 			const extraFiles = present.flatMap((h) => renderHarness(h, loaded.policy, renderCtx).files);
 			const skipped = targets.filter((h) => !present.includes(h));
 			const outcome = await applyPolicy(loaded.policy, rendered, {
@@ -511,7 +512,6 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 				retire: plan.deleted,
 			});
 			if (outcome.kind !== "applied") return outcome;
-			const skillPlan = skillPlanFor(loaded.policy, ctx.home, present);
 			const skills = skillPlan.length > 0 ? await applySkillExposure(skillPlan) : undefined;
 			for (const r of rendered) {
 				ledger[path.join(dirs[r.harness], r.relPath)] = ledgerEntry(r.content);

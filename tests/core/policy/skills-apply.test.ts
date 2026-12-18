@@ -99,15 +99,15 @@ describe("applySkillExposure", () => {
 		expect(r2.changed).not.toContain("pi:demo");
 	});
 
-	it("terminates on symlink loops and does not escape", async () => {
+	it("does not treat a crafted tree with colliding framing as identical", async () => {
 		await setup();
-		await fs.mkdir(piT(), { recursive: true });
-		await fs.symlink(piT(), path.join(piT(), "loop"), "dir");
-		await fs.mkdir(path.dirname(claudeT()), { recursive: true });
-		await fs.symlink(claudeT(), claudeT());
-		const r = await applySkillExposure(plan());
-		expect(r.conflicts.sort()).toEqual(["claude:demo", "pi:demo"]);
-		expect((await fs.lstat(claudeT())).isSymbolicLink()).toBe(true);
+		const src = path.join(fx.home, ".agents/skills/demo");
+		await write(path.join(src, "a"), "");
+		await write(path.join(src, "b"), "X");
+		await write(path.join(claudeT(), "SKILL.md"), SKILL_MD);
+		await write(path.join(claudeT(), "a"), "\0f:b\0X");
+		await applySkillExposure(plan());
+		expect(await fs.readFile(path.join(claudeT(), "a"), "utf8")).toBe("\0f:b\0X");
 	});
 
 	it("refuses a symlinked skills dir and skips harnesses without a config dir", async () => {

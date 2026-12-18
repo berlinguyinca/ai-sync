@@ -7,10 +7,7 @@ import type { DiffItem } from "./diff.js";
 import type { HarnessId, Policy } from "./schema.js";
 import { planSkillExposure, type SkillPlanEntry } from "./skills.js";
 
-/**
- * Applies the skill exposure plan. A local copy whose content differs is a conflict and is never
- * touched; only byte-identical duplicates are replaced. Symlinks are never followed.
- */
+/** Differing local copies are conflicts, never touched; symlinks are never followed. */
 export interface SkillApplyResult {
 	changed: string[];
 	conflicts: string[];
@@ -22,43 +19,34 @@ const MAX_PROOF_BYTES = 64 * 1024;
 
 type TreeHash = { kind: "ok"; hash: string } | { kind: "unsafe"; why: string };
 
-/** Content hash of a directory tree (names, modes ignored, bytes hashed). Symlinks are unsafe. */
+/** Content hash of a directory tree (length-framed names, modes, bytes). Symlinks are unsafe. */
 async function hashTree(root: string): Promise<TreeHash> {
 	const h = createHash("sha256");
 	let count = 0;
 	const walk = async (dir: string, rel: string): Promise<string | null> => {
-		const names = (await fs.readdir(dir)).sort();
-		for (const name of names) {
+		for (const name of (await fs.readdir(dir)).sort()) {
 			if (++count > MAX_ENTRIES) return "too many entries";
 			const full = path.join(dir, name);
 			const rp = rel === "" ? name : `${rel}/${name}`;
 			const st = await fs.lstat(full);
 			if (st.isSymbolicLink()) return `contains a symlink (${rp})`;
 			if (st.isDirectory()) {
-				h.update(`d:${rp}\0`);
+				h.update(`d:${JSON.stringify(rp)}\n`);
 				const bad = await walk(full, rp);
 				if (bad) return bad;
 			} else if (st.isFile()) {
-				h.update(`f:${rp}\0`);
-				h.update(await fs.readFile(full));
-				h.update("\0");
+				const data = await fs.readFile(full);
+				h.update(`f:${JSON.stringify(rp)}:${st.mode & 0o777}:${data.length}:`);
+				h.update(data);
 			} else return `special file (${rp})`;
 		}
 		return null;
 	};
-	const bad = await walk(root, "");
+	const bad = await walk(root, "").catch((e: Error) => `unreadable (${e.message})`);
 	return bad ? { kind: "unsafe", why: bad } : { kind: "ok", hash: h.digest("hex") };
 }
 
-async function lstatOrNull(p: string): Promise<import("node:fs").Stats | null> {
-	try {
-		return await fs.lstat(p);
-	} catch (e) {
-		const code = (e as NodeJS.ErrnoException).code;
-		if (code === "ENOENT" || code === "ENOTDIR") return null;
-		throw e;
-	}
-}
+const lstatOrNull = (p: string) => fs.lstat(p).catch(() => null);
 
 async function isRealDir(p: string): Promise<boolean> {
 	return (await lstatOrNull(p))?.isDirectory() ?? false;
@@ -84,6 +72,10 @@ interface Inspection {
 }
 
 async function inspect(e: SkillPlanEntry): Promise<Inspection> {
+	return inspectRaw(e).catch(() => ({ state: "differs", why: "unreadable" }));
+}
+
+async function inspectRaw(e: SkillPlanEntry): Promise<Inspection> {
 	if (e.mechanism !== "native-shared" && !(await isRealDir(path.dirname(path.dirname(e.target))))) {
 		return { state: "no-harness" };
 	}
@@ -130,6 +122,18 @@ export async function applySkillExposure(
 ): Promise<SkillApplyResult> {
 	const out: SkillApplyResult = { changed: [], conflicts: [], skipped: [] };
 	for (const e of plan) {
+		try {
+			await applyOne(e, out);
+		} catch {
+			await fs.rm(`${e.target}.ai-sync-new-${process.pid}`, { recursive: true, force: true });
+			out.conflicts.push(label(e));
+		}
+	}
+	return out;
+}
+
+async function applyOne(e: SkillPlanEntry, out: SkillApplyResult): Promise<void> {
+	{
 		const ins = await inspect(e);
 		if (ins.state === "no-harness" || ins.state === "source-missing") out.skipped.push(label(e));
 		else if (ins.state === "missing") {
@@ -138,16 +142,12 @@ export async function applySkillExposure(
 				await fs.symlink(e.source, e.target, "dir");
 			} else if ((await hashTree(e.source)).kind !== "ok") {
 				out.conflicts.push(label(e));
-				continue;
+				return;
 			} else {
 				await fs.mkdir(path.dirname(e.target), { recursive: true });
 				const stage = `${e.target}.ai-sync-new-${process.pid}`;
-				await copyTree(e.source, stage)
-					.then(() => fs.rename(stage, e.target))
-					.catch(async (error) => {
-						await fs.rm(stage, { recursive: true, force: true });
-						throw error;
-					});
+				await copyTree(e.source, stage);
+				await fs.rename(stage, e.target);
 			}
 			out.changed.push(label(e));
 		} else if (ins.identicalDuplicate) {
@@ -155,7 +155,6 @@ export async function applySkillExposure(
 			else out.conflicts.push(label(e));
 		} else if (ins.state === "differs") out.conflicts.push(label(e));
 	}
-	return out;
 }
 
 /** Where a harness expects `<skill>/SKILL.md`. */
