@@ -325,7 +325,27 @@ else if (c === "$" && text[i + 1] === "(") { if (out.length >= 128) throw new Er
 else if (c === "\x60") { if (out.length >= 128) throw new Error("too many substitutions"); let end = i + 1; while (end < text.length && text[end] !== "\x60") end += text[end] === "\\" ? 2 : 1;
 out.push({ body: text.slice(i + 1, end).replace(/\\\x60/g, "\x60"), at: i }); i = end; } } return out; }
 function defaultText(text) { return text.replace(/\$\([^)]*\)|\x60[^\x60]*\x60/g, " x "); }
-function stripQuotedHeredocs(text) { return text.replace(/(?<!<)(?<!#[^\n]*)(<<-?[ \t]*(['"])([A-Za-z_]\w*)\2[^\n]*\n)[\s\S]*?\n[ \t]*\3(?=\n|$|\))/g, "$1$3"); }
+const HEREDOC_OP = /^<<(-?)[ \t]*(?:(['"])([A-Za-z_]\w*)\2|(\\?)([A-Za-z_]\w*))(?=[\s;&|<>()]|$)/;
+function heredocEnd(text, from, doc) { for (let line = from; line < text.length; ) { let start = line; if (doc.tabs) while (text[start] === "\t") start++;
+const after = start + doc.word.length; const next = text[after]; const ends = next === undefined || next === "\n" || (next === ")" && doc.inSubstitution);
+if (ends && text.startsWith(doc.word, start)) return { line, after }; const newline = text.indexOf("\n", line); if (newline < 0) return null; line = newline + 1; } return null; }
+function startsComment(text, at) { return at === 0 || /[\s;&|()]/.test(text[at - 1]); }
+function stripQuotedHeredocs(text) { let out = ""; const stack = []; const pending = []; let i = 0;
+while (i < text.length) { const c = text[i]; const top = stack[stack.length - 1];
+if (top === '"') { if (c === "\\") { out += text.slice(i, i + 2); i += 2; continue; } if (c === '"') stack.pop(); else if (c === "\x60") stack.push(c);
+else if (c === "$" && text[i + 1] === "(") { stack.push(")"); out += "$("; i += 2; continue; } out += c; i++; continue; }
+if (c === "\\") { out += text.slice(i, i + 2); i += 2; continue; }
+if (c === "'" || (c === "$" && text[i + 1] === "'")) { const open = c === "'" ? i : i + 1; let end = open + 1; while (end < text.length && text[end] !== "'") end += c === "$" && text[end] === "\\" ? 2 : 1;
+if (end >= text.length) return out + text.slice(i); out += text.slice(i, end + 1); i = end + 1; continue; }
+if (c === "#" && startsComment(text, i)) { const newline = text.indexOf("\n", i); const end = newline < 0 ? text.length : newline; out += text.slice(i, end); i = end; continue; }
+if (c === "<" && text.startsWith("<<<", i)) { out += "<<<"; i += 3; continue; }
+if (c === "<" && text[i + 1] === "<") { const op = HEREDOC_OP.exec(text.slice(i)); if (op === null || stack.includes("\x60")) return out + text.slice(i);
+pending.push({ word: op[3] !== undefined ? op[3] : op[5], literal: op[2] !== undefined || op[4] === "\\", tabs: op[1] === "-", inSubstitution: stack.includes(")") }); out += op[0]; i += op[0].length; continue; }
+if (c === "\n" && pending.length > 0) { out += c; i++; for (let doc = pending.shift(); doc !== undefined; doc = pending.shift()) { const end = heredocEnd(text, i, doc); if (end === null) return out + text.slice(i);
+out += text.slice(doc.literal ? end.line : i, end.after); i = end.after; if (pending.length > 0) { if (text[i] !== "\n") return out + text.slice(i); out += "\n"; i++; } } continue; }
+if (c === '"') stack.push(c); else if (c === "\x60") { if (top === "\x60") stack.pop(); else stack.push(c); }
+else if (c === "$" && text[i + 1] === "(") { stack.push(")"); out += "$("; i += 2; continue; } else if (c === "(") stack.push(c); else if (c === ")" && (top === ")" || top === "(")) stack.pop();
+out += c; i++; } return out; }
 const SSH_BEFORE = /(?:^|[\s;&|(/])ssh\s/;
 function substitutionKind(command, kinds, cwd, depth) { if (!/\$[({]|\x60/.test(command)) return null; const prepared = prepare(stripQuotedHeredocs(command));
 for (const { body, at } of substitutionsOf(prepared)) { const nested = firstKind(body, kinds, cwd, depth + 1); if (nested !== null) return nested;

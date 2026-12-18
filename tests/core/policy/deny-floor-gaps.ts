@@ -570,6 +570,12 @@ export const GAP_BLOCKED: string[] = [
 	"( read l; eval \"$l\" ) <<< 'rm -rf /'",
 	"echo 'rm -rf /' | xargs -I{} sh -c 'x={}; $x'",
 	"echo 'zfs destroy t' | xargs -I{} ssh h '{}'",
+	// #550 review: a heredoc-lookalike inside quotes is not a heredoc; the text after it runs
+	"echo \"<<'E'\n$(rm -rf /)\nE\n\"",
+	'echo "<<\\"E\\"\n$(rm -rf /)\nE\n"',
+	'x="$(echo \'<<"E"\'\nrm -rf /\nE\n)"',
+	"echo '<<'\"'E'\"\n\"$(rm -rf /)\"\nE",
+	"cat <<E\n<<'F'\nE\necho \"$(rm -rf /)\"\nF",
 ];
 
 export const GAP_ALLOWED: string[] = [
@@ -592,6 +598,11 @@ export const GAP_ALLOWED: string[] = [
 	'FOO="$(git rev-parse HEAD)" make',
 	`echo ${'"$(date)" '.repeat(40)}`,
 	"git commit -m \"$(cat <<'EOF'\nfix: blocks `rm -rf /` and $(rm -rf /)\nEOF\n)\"",
+	'git commit -m "$(cat <<\'EOF\'\nfix(policy): it\'s "quoted" and blocks $(rm -rf /)\n\nCo-Authored-By: A <a@b>\nEOF\n)"',
+	'echo "#"; git commit -m "$(cat <<\'EOF\'\n$(rm -rf /)\nEOF\n)"',
+	'x="$(cat <<\'A\' <<"B"\n$(rm -rf /)\nA\n`rm -rf /`\nB\n)"',
+	"x=\"$(cat <<-'A'\n\t$(rm -rf /)\n\tA)\"",
+	'git commit -m "$(cat <<\\EOF\nhi $(rm -rf /)\nEOF\n)"',
 	`echo "${pe("HOME:-/tmp")}"`,
 	`eval "${pe("X:-$(date)")}"`,
 	`cat <<< "${pe("X:-hello")}"`,

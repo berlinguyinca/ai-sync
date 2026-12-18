@@ -1260,12 +1260,147 @@ function defaultText(text: string): string {
 	return text.replace(/\$\([^)]*\)|`[^`]*`/g, " x ");
 }
 
-/** Text with the bodies of quoted heredocs (`<<'EOF'`) removed: they are literal, never code. */
+/** A heredoc operator (not `<<<`): optional `-`, then a delimiter word that is quoted, backslashed or bare. */
+const HEREDOC_OP = /^<<(-?)[ \t]*(?:(['"])([A-Za-z_]\w*)\2|(\\?)([A-Za-z_]\w*))(?=[\s;&|<>()]|$)/;
+
+/** A heredoc whose body starts after the current line. */
+interface PendingHeredoc {
+	word: string;
+	literal: boolean;
+	tabs: boolean;
+	inSubstitution: boolean;
+}
+
+/**
+ * Where a heredoc body that starts at `from` ends, as bash 5 ends it: the exact word on a line of
+ * its own, after tabs for `<<-`; `word)` also ends it inside `$(...)`. Null when it never ends.
+ */
+function heredocEnd(
+	text: string,
+	from: number,
+	doc: PendingHeredoc,
+): { line: number; after: number } | null {
+	for (let line = from; line < text.length; ) {
+		let start = line;
+		if (doc.tabs) while (text[start] === "\t") start++;
+		const after = start + doc.word.length;
+		const next = text[after];
+		const ends = next === undefined || next === "\n" || (next === ")" && doc.inSubstitution);
+		if (ends && text.startsWith(doc.word, start)) return { line, after };
+		const newline = text.indexOf("\n", line);
+		if (newline < 0) return null;
+		line = newline + 1;
+	}
+	return null;
+}
+
+/** Whether `#` at `at` starts a comment: it begins a word in shell code. */
+function startsComment(text: string, at: number): boolean {
+	return at === 0 || /[\s;&|()]/.test(text[at - 1] as string);
+}
+
+/**
+ * Text with the bodies of quoted heredocs (`<<'EOF'`) removed: they are literal, never code.
+ * Only a real heredoc operator counts, one in shell code: a `<<'E'` inside quotes is text, and
+ * what follows it still runs. On anything it cannot follow it stops and keeps the rest, so
+ * text it is unsure about is scanned (more blocking, never less).
+ */
 function stripQuotedHeredocs(text: string): string {
-	return text.replace(
-		/(?<!<)(?<!#[^\n]*)(<<-?[ \t]*(['"])([A-Za-z_]\w*)\2[^\n]*\n)[\s\S]*?\n[ \t]*\3(?=\n|$|\))/g,
-		"$1$3",
-	);
+	let out = "";
+	const stack: string[] = [];
+	const pending: PendingHeredoc[] = [];
+	let i = 0;
+	while (i < text.length) {
+		const c = text[i] as string;
+		const top = stack[stack.length - 1];
+		if (top === '"') {
+			if (c === "\\") {
+				out += text.slice(i, i + 2);
+				i += 2;
+				continue;
+			}
+			if (c === '"') stack.pop();
+			else if (c === "`") stack.push(c);
+			else if (c === "$" && text[i + 1] === "(") {
+				stack.push(")");
+				out += "$(";
+				i += 2;
+				continue;
+			}
+			out += c;
+			i++;
+			continue;
+		}
+		if (c === "\\") {
+			out += text.slice(i, i + 2);
+			i += 2;
+			continue;
+		}
+		if (c === "'" || (c === "$" && text[i + 1] === "'")) {
+			const open = c === "'" ? i : i + 1;
+			let end = open + 1;
+			while (end < text.length && text[end] !== "'") end += c === "$" && text[end] === "\\" ? 2 : 1;
+			if (end >= text.length) return out + text.slice(i);
+			out += text.slice(i, end + 1);
+			i = end + 1;
+			continue;
+		}
+		if (c === "#" && startsComment(text, i)) {
+			const newline = text.indexOf("\n", i);
+			const end = newline < 0 ? text.length : newline;
+			out += text.slice(i, end);
+			i = end;
+			continue;
+		}
+		if (c === "<" && text.startsWith("<<<", i)) {
+			out += "<<<";
+			i += 3;
+			continue;
+		}
+		if (c === "<" && text[i + 1] === "<") {
+			const op = HEREDOC_OP.exec(text.slice(i));
+			if (op === null || stack.includes("`")) return out + text.slice(i);
+			pending.push({
+				word: (op[3] ?? op[5]) as string,
+				literal: op[2] !== undefined || op[4] === "\\",
+				tabs: op[1] === "-",
+				inSubstitution: stack.includes(")"),
+			});
+			out += op[0];
+			i += op[0].length;
+			continue;
+		}
+		if (c === "\n" && pending.length > 0) {
+			out += c;
+			i++;
+			for (let doc = pending.shift(); doc !== undefined; doc = pending.shift()) {
+				const end = heredocEnd(text, i, doc);
+				if (end === null) return out + text.slice(i);
+				out += text.slice(doc.literal ? end.line : i, end.after);
+				i = end.after;
+				if (pending.length > 0) {
+					if (text[i] !== "\n") return out + text.slice(i);
+					out += "\n";
+					i++;
+				}
+			}
+			continue;
+		}
+		if (c === '"') stack.push(c);
+		else if (c === "`") {
+			if (top === "`") stack.pop();
+			else stack.push(c);
+		} else if (c === "$" && text[i + 1] === "(") {
+			stack.push(")");
+			out += "$(";
+			i += 2;
+			continue;
+		} else if (c === "(") stack.push(c);
+		else if (c === ")" && (top === ")" || top === "(")) stack.pop();
+		out += c;
+		i++;
+	}
+	return out;
 }
 
 /** An `ssh` word before a substitution: its output may be the remote command. */
