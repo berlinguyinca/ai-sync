@@ -61,6 +61,25 @@ export async function pullPiGatewayReports(
 	}
 }
 
+/** Adds what first-enable pulls already applied, backed up or could not merge to the last result. */
+function withFirstPulls(
+	firstPulls: SyncPullResult[],
+	last: SyncPullResult,
+	force = false,
+): SyncPullResult {
+	const runs = [...firstPulls, last];
+	// With --force the last pull has overwritten what a first enable kept.
+	const conflicts = (force ? [last] : runs).flatMap((r) => r.conflicts ?? []);
+	const staged = runs.flatMap((r) => r.staged ?? []);
+	return {
+		...last,
+		backupDir: last.backupDir || (runs.find((r) => r.backupDir !== "")?.backupDir ?? ""),
+		fileChanges: runs.flatMap((r) => r.fileChanges),
+		...(conflicts.length > 0 && { conflicts }),
+		...(staged.length > 0 && { staged }),
+	};
+}
+
 /**
  * Core pull logic extracted for testability.
  * Delegates to syncPull from the sync engine.
@@ -97,13 +116,14 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					(options.env && !first.pullable.some((e) => e.id === options.env))
 				) {
 					// Never hand syncPull an empty list: it would fall back to the legacy claude path.
-					return {
+					const nothing: SyncPullResult = {
 						backupDir: "",
 						filesApplied: 0,
 						message: "Nothing pulled: every environment is blocked by first-enable migration.",
 						fileChanges: [],
 						errors: first.errors,
 					};
+					return withFirstPulls(first.pulls, nothing);
 				}
 				const pulled = await syncPull({
 					claudeDir: options.claudeDir ?? getClaudeDir(),
@@ -115,18 +135,7 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					force: options.force,
 					noProvision: options.noProvision,
 				});
-				// A first enable may already have applied, and backed up, some or all changes.
-				const runs = [...first.pulls, pulled];
-				// With --force the main pull has overwritten what a first enable kept.
-				const conflicts = (options.force ? [pulled] : runs).flatMap((r) => r.conflicts ?? []);
-				const staged = runs.flatMap((r) => r.staged ?? []);
-				const result: SyncPullResult = {
-					...pulled,
-					backupDir: pulled.backupDir || (runs.find((r) => r.backupDir !== "")?.backupDir ?? ""),
-					fileChanges: runs.flatMap((r) => r.fileChanges),
-					...(conflicts.length > 0 && { conflicts }),
-					...(staged.length > 0 && { staged }),
-				};
+				const result = withFirstPulls(first.pulls, pulled, options.force);
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },

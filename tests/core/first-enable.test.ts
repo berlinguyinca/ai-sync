@@ -350,6 +350,22 @@ describe("first enable with existing remote content for the env", () => {
 			expect(await readLocal("config/opencode/agents/added.md")).toBe("machine A\n");
 		});
 
+		it("pull --env reports what it changed elsewhere when the tool itself is blocked", async () => {
+			await missUpdates(false);
+			const other = path.join(fx.home, "..", "machine-a");
+			await exec("git", ["rm", "-rq", "codex"], { cwd: other });
+			await exec("git", ["commit", "-m", "drop codex"], { cwd: other });
+			await exec("git", ["push", "origin", "main"], { cwd: other });
+			await write(fx.home, ".codex/config.toml", `token = "${TOKEN}"\n`);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "codex" });
+			process.exitCode = undefined;
+			expect(result.errors).toHaveProperty("first-enable:codex");
+			expect(result.conflicts?.map((c) => c.path)).toEqual(["claude/CLAUDE.md"]);
+			expect(result.fileChanges.map((c) => c.path)).toContain("claude/agents/added.md");
+			expect(result.backupDir).not.toBe("");
+		});
+
 		it("still catches up when the recorded commit no longer exists", async () => {
 			await missUpdates(true);
 			const file = path.join(process.env.XDG_STATE_HOME as string, "ai-sync", "first-enable.json");
