@@ -9,7 +9,9 @@ import { handlePull } from "../../../src/cli/commands/pull.js";
 import { handlePush } from "../../../src/cli/commands/push.js";
 import { daemonSummary, formatDaemonSummary } from "../../../src/core/daemon/summary.js";
 import { readDaemonState, type TickResult, tick } from "../../../src/core/daemon/tick.js";
+import { getEnabledEnvironmentInstances } from "../../../src/core/env-config.js";
 import { withSyncLock } from "../../../src/core/lock.js";
+import { migrateToV2 } from "../../../src/core/migration.js";
 import { createSyncFixture, type SyncFixture } from "../../helpers/git-fixture.js";
 
 const run = promisify(execFile);
@@ -328,7 +330,7 @@ describe("daemon tick", () => {
 			expect((await tickOn(a)).kind).toBe("pushed");
 		});
 
-		it("is held when the other machine deleted the file", async () => {
+		it("is held when the other machine deleted the file, until a forced pull deletes it", async () => {
 			await fs.writeFile(claudeMd(a), "base\n");
 			await tickOn(a);
 			await tickOn(b);
@@ -337,6 +339,60 @@ describe("daemon tick", () => {
 			await fs.writeFile(claudeMd(a), "from A\n");
 			for (let i = 0; i < 2; i++) expect((await tickOn(a)).kind).toBe("conflict");
 			await expect(published()).rejects.toThrow();
+			// Never synced, so a forced pull must leave it alone.
+			const own = path.join(a.home, ".claude", "agents", "own.md");
+			await fs.mkdir(path.dirname(own), { recursive: true });
+			await fs.writeFile(own, "own\n");
+			const pulled = await as(a, () =>
+				handlePull({ repoPath: a.repoDir, noProvision: true, force: true }),
+			);
+			expect(pulled.backupDir).not.toBe("");
+			await expect(fs.access(claudeMd(a))).rejects.toThrow();
+			expect(await read(own)).toBe("own\n");
+			expect((await tickOn(a)).kind).toBe("pushed");
+			await expect(published()).rejects.toThrow();
+		});
+
+		it("is still held after the sync repo moved to the v2 layout", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => migrateToV2(a.repoDir));
+			expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["claude/CLAUDE.md"] });
+			expect(await git(fx.remoteDir, "show", "main:claude/CLAUDE.md")).toContain("from B");
+		});
+
+		it("reports a secret first: it stops the push whatever happens to the conflict", async () => {
+			await diverge();
+			await tickOn(a);
+			await fs.mkdir(path.join(a.home, ".claude", "agents"), { recursive: true });
+			await fs.writeFile(path.join(a.home, ".claude", "agents", "s.md"), `t = "${ghToken}"\n`);
+			const before = await remoteHead();
+			expect((await tickOn(a)).kind).toBe("blocked");
+			expect(await remoteHead()).toBe(before);
+		});
+
+		it("keeps the hold of a tool that is turned off, without stopping the others", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => migrateToV2(a.repoDir));
+			const codex = await as(a, async () =>
+				getEnabledEnvironmentInstances().filter((e) => e.id === "codex"),
+			);
+			const result = await as(a, () => tick({ repoDir: a.repoDir, environments: codex }));
+			expect(result.kind).not.toBe("conflict");
+			expect((await tickOn(a)).kind).toBe("conflict");
+		});
+
+		it("publishes nothing when the list of held files is unreadable", async () => {
+			await diverge();
+			await tickOn(a);
+			const file = path.join(a.home, ".local", "state", "ai-sync", "held-conflicts.json");
+			await fs.writeFile(file, "{ broken");
+			const before = await remoteHead();
+			expect((await tickOn(a)).kind).toBe("error");
+			expect(await remoteHead()).toBe(before);
+			const summary = await as(a, () => daemonSummary({ platform: "win32" }));
+			expect(summary.warnings.join()).toContain("held conflicts");
 		});
 	});
 

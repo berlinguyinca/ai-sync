@@ -1,19 +1,32 @@
 import { type Environment, getEnvironmentById } from "./environment.js";
 import { readHeld, writeHeld } from "./held-conflicts.js";
+import type { SecretFinding } from "./secret-scan.js";
 import { syncPush } from "./sync-engine.js";
+
+/** What keeps the daemon from publishing: files still in conflict, or secrets found on the way. */
+export interface Unsettled {
+	files: string[];
+	secretFindings?: SecretFinding[];
+}
 
 /**
  * Held paths (see held-conflicts.ts) whose local version still differs from the repo's. A path is
  * settled once they match: the user pushed their version or took the repo's. Settled paths are
- * forgotten; those of environments left out of this run are kept but do not count.
+ * forgotten; those of environments left out of this run are kept but not reported.
  */
 export async function unsettledConflicts(
 	repoDir: string,
 	claudeDir: string,
 	environments: Environment[],
-): Promise<string[]> {
+): Promise<Unsettled> {
 	const held = await readHeld(repoDir);
-	if (held.length === 0) return [];
+	if (held.length === 0) return { files: [] };
+	const leftOut = (p: string): boolean => {
+		const env = getEnvironmentById(p.split("/")[0] ?? "");
+		return env !== undefined && !environments.some((e) => e.id === env.id);
+	};
+	const inScope = held.filter((p) => !leftOut(p));
+	if (inScope.length === 0) return { files: [] };
 	const preview = await syncPush({
 		claudeDir,
 		syncRepoDir: repoDir,
@@ -22,16 +35,14 @@ export async function unsettledConflicts(
 		dryRun: true,
 	});
 	// Without a complete preview nothing can be called settled.
-	if (preview.errors) return held;
-	const differs = (p: string): boolean =>
-		preview.fileChanges.some((c) => c.path === p || c.path.startsWith(`${p}/`));
-	const leftOut = (p: string): boolean => {
-		const env = getEnvironmentById(p.split("/")[0] ?? "");
-		return env !== undefined && !environments.some((e) => e.id === env.id);
-	};
-	const remaining = held.filter((p) => leftOut(p) || differs(p));
-	if (remaining.length < held.length) await writeHeld(repoDir, remaining);
-	return remaining.filter(differs);
+	if (preview.errors) return { files: inScope, secretFindings: preview.secretFindings };
+	const files = inScope.filter((p) =>
+		preview.fileChanges.some((c) => c.path === p || c.path.startsWith(`${p}/`)),
+	);
+	if (files.length < inScope.length) {
+		await writeHeld(repoDir, [...held.filter(leftOut), ...files]);
+	}
+	return { files };
 }
 
 /**

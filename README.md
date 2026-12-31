@@ -210,8 +210,8 @@ Creates a timestamped backup right before the first local file is changed; a pul
 with nothing to apply creates none. On 3-way merge conflicts, ai-sync uses the
 [AI-assisted merge](#ai-assisted-merge) flow.
 
-If the background daemon is installed, it publishes nothing while a file that a pull left in
-conflict still differs from the repo; changes from other machines keep arriving.
+If the background daemon is installed, it stops publishing changes while a file that a pull
+left in conflict still differs from the repo; changes from other machines keep arriving.
 `ai-sync daemon status` lists these files. Run `ai-sync push` to publish your version, or
 `ai-sync pull --force` to take the repo's.
 

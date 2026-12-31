@@ -35,7 +35,7 @@ function paramEnd(word: string, open: number): number {
 }
 
 /** Operator characters that may follow the name in a parameter expansion of HOME. */
-const HOME_OPERATOR = /^[:#%/,^@+=?[-]/;
+const HOME_OPERATOR = /^[:#%/,^@+=?[\\-]/;
 
 /**
  * `${HOME:-x}`, `${HOME:0}`, `${HOME#x}` ... may all yield the home directory: present every

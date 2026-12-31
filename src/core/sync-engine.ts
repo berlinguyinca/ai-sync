@@ -16,7 +16,7 @@ import {
 import { makeAllowlistFn, makeDefaultAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
 import { errCode, SyncError } from "./errors.js";
-import { addHeld } from "./held-conflicts.js";
+import { addHeld, readHeld } from "./held-conflicts.js";
 import { isPathIgnored } from "./manifest.js";
 import { createAdapter } from "./merge/adapters/index.js";
 import { defaultMergeConfig, loadMergeConfig, type MergeConfig } from "./merge/config.js";
@@ -1036,6 +1036,10 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		? (options.environments ?? []).filter((e) => e.id === options.filterEnv)
 		: (options.environments ?? []);
 
+	// A forced pull takes the repo's version of held files too. One the remote deleted is already
+	// gone from the clone, so it is put back into the base below to have its deletion applied.
+	const heldBefore = options.force ? await readHeld(syncRepoDir) : [];
+
 	if (envs.length > 0 && version === 2) {
 		// v2 multi-environment mode
 
@@ -1058,6 +1062,11 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			for (const f of await scanIfPresent(repoSubdir, allowlistFn)) {
 				const content = await readIfPresent(path.join(repoSubdir, f));
 				if (content !== null) contents.set(f, content);
+			}
+			for (const held of heldBefore) {
+				if (!held.startsWith(`${env.id}/`)) continue;
+				const f = held.slice(env.id.length + 1);
+				if (!contents.has(f)) contents.set(f, "");
 			}
 			prePullContents.set(env.id, contents);
 		}
@@ -1342,6 +1351,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			const content = await readIfPresent(path.join(syncRepoDir, f));
 			if (content !== null) v1PrePull.set(f, content);
 		}
+		for (const f of heldBefore) if (!v1PrePull.has(f)) v1PrePull.set(f, "");
 
 		// Fallback: check if old backup dir exists (migration from claude-sync)
 		const oldBackupDir = path.join(path.dirname(syncRepoDir), ".claude-sync-backups");
@@ -1474,6 +1484,15 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		totalApplied = repoFiles.length;
 	}
 
+	// Recorded while the journal is open: a crash in between is recovered by the next pull.
+	if (!options.dryRun) {
+		await addHeld(syncRepoDir, [
+			...allConflicts.map((c) => c.path),
+			...allStaged.map((s) => (version === 2 ? `${s.envName}/${s.relativePath}` : s.relativePath)),
+			...Object.keys(errors),
+		]);
+	}
+
 	if (journalOpen) await clearJournal();
 
 	const backupDir = backup?.dir ?? "";
@@ -1483,14 +1502,6 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		allConflicts.length > 0
 			? ` (${allConflicts.length} conflict(s) — local changes preserved, push first then pull)`
 			: "";
-
-	if (!options.dryRun) {
-		await addHeld(syncRepoDir, [
-			...allConflicts.map((c) => c.path),
-			...allStaged.map((s) => (version === 2 ? `${s.envName}/${s.relativePath}` : s.relativePath)),
-			...Object.keys(errors),
-		]);
-	}
 
 	// Tool provisioning (non-fatal, skipped on dry-run and when noProvision is set)
 	let provisioningResult: ProvisionResult | undefined;

@@ -1,6 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { ensureStateDir, getStateDir } from "../platform/paths.js";
+import { getEnvironmentById } from "./environment.js";
+import { detectRepoVersion } from "./migration.js";
 
 /**
  * Files a pull could not bring in line with the repo (changed on both sides, an AI merge awaiting
@@ -11,17 +13,17 @@ type HeldConflicts = Record<string, string[]>;
 
 const FILE = "held-conflicts.json";
 
-async function readAll(): Promise<HeldConflicts> {
+async function readAll(stateDir: string = getStateDir()): Promise<HeldConflicts> {
 	let text: string;
 	try {
-		text = await fs.readFile(path.join(getStateDir(), FILE), "utf-8");
+		text = await fs.readFile(path.join(stateDir, FILE), "utf-8");
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
 		throw err;
 	}
 	const parsed: unknown = JSON.parse(text);
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-		throw new Error(`${path.join(getStateDir(), FILE)} is not a JSON object`);
+		throw new Error(`${path.join(stateDir, FILE)} is not a JSON object`);
 	}
 	return Object.fromEntries(
 		Object.entries(parsed).map(([repo, paths]) => [
@@ -31,14 +33,19 @@ async function readAll(): Promise<HeldConflicts> {
 	);
 }
 
-/** Held paths of one sync repo, sorted. Unreadable state throws: it must not count as "none". */
+/**
+ * Held paths of one sync repo in its current layout: a v1 path recorded before a migration to v2
+ * is returned under `claude/`. Unreadable state throws: it must not count as "none".
+ */
 export async function readHeld(syncRepoDir: string): Promise<string[]> {
-	return (await readAll())[await fs.realpath(syncRepoDir)] ?? [];
+	const held = (await readAll())[await fs.realpath(syncRepoDir)] ?? [];
+	if (held.length === 0 || (await detectRepoVersion(syncRepoDir)) === 1) return held;
+	return held.map((p) => (getEnvironmentById(p.split("/")[0] ?? "") ? p : `claude/${p}`));
 }
 
 /** Held paths of every sync repo on this machine, for display. */
-export async function readAllHeld(): Promise<string[]> {
-	return Object.values(await readAll()).flat();
+export async function readAllHeld(stateDir?: string): Promise<string[]> {
+	return Object.values(await readAll(stateDir)).flat();
 }
 
 /** Replaces the held paths of one sync repo. Call under the sync lock. */

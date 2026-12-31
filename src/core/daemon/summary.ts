@@ -156,7 +156,7 @@ export async function daemonSummary(
 	}
 	let held: string[] = [];
 	try {
-		held = (await readAllHeld()).map(safe);
+		held = (await readAllHeld(stateDir)).map(safe);
 	} catch (e) {
 		warnings = [...warnings, `could not read held conflicts: ${safe(message(e))}`];
 	}
