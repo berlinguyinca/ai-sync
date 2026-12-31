@@ -338,8 +338,10 @@ describe("first enable with existing remote content for the env", () => {
 			await missUpdates(false);
 			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
 			const before = await remoteHead();
-			const result = await tick({ repoDir: fx.repoDir });
-			expect(result).toEqual({ kind: "conflict", files: ["claude/CLAUDE.md"] });
+			for (let i = 0; i < 2; i++) {
+				const result = await tick({ repoDir: fx.repoDir });
+				expect(result).toEqual({ kind: "conflict", files: ["claude/CLAUDE.md"] });
+			}
 			expect(await remoteHead()).toBe(before);
 		});
 

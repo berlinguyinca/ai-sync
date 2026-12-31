@@ -16,6 +16,7 @@ import {
 import { makeAllowlistFn, makeDefaultAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
 import { errCode, SyncError } from "./errors.js";
+import { addHeld } from "./held-conflicts.js";
 import { isPathIgnored } from "./manifest.js";
 import { createAdapter } from "./merge/adapters/index.js";
 import { defaultMergeConfig, loadMergeConfig, type MergeConfig } from "./merge/config.js";
@@ -1482,6 +1483,14 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		allConflicts.length > 0
 			? ` (${allConflicts.length} conflict(s) — local changes preserved, push first then pull)`
 			: "";
+
+	if (!options.dryRun) {
+		await addHeld(syncRepoDir, [
+			...allConflicts.map((c) => c.path),
+			...allStaged.map((s) => (version === 2 ? `${s.envName}/${s.relativePath}` : s.relativePath)),
+			...Object.keys(errors),
+		]);
+	}
 
 	// Tool provisioning (non-fatal, skipped on dry-run and when noProvision is set)
 	let provisioningResult: ProvisionResult | undefined;

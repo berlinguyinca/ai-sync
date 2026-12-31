@@ -4,6 +4,7 @@ import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import type { SecretFinding } from "../../core/secret-scan.js";
+import { settleConflicts } from "../../core/settle-conflicts.js";
 import type { SyncPushResult } from "../../core/sync-engine.js";
 import { syncPush } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
@@ -81,6 +82,10 @@ export async function handlePush(options: PushOptions): Promise<SyncPushResult> 
 					verbose: options.verbose,
 					skipDiscovery: options.skipDiscovery,
 				});
+				if (!options.dryRun) {
+					const claudeDir = options.claudeDir ?? getClaudeDir();
+					await settleConflicts(syncRepoDir, claudeDir, first.pullable);
+				}
 				return blocked ? { ...pushed, errors: { ...first.errors, ...pushed.errors } } : pushed;
 			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },

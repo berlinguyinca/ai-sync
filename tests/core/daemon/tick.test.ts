@@ -5,6 +5,9 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handleDaemonTick, tickExitCode } from "../../../src/cli/commands/daemon.js";
+import { handlePull } from "../../../src/cli/commands/pull.js";
+import { handlePush } from "../../../src/cli/commands/push.js";
+import { daemonSummary, formatDaemonSummary } from "../../../src/core/daemon/summary.js";
 import { readDaemonState, type TickResult, tick } from "../../../src/core/daemon/tick.js";
 import { withSyncLock } from "../../../src/core/lock.js";
 import { createSyncFixture, type SyncFixture } from "../../helpers/git-fixture.js";
@@ -265,6 +268,76 @@ describe("daemon tick", () => {
 		expect(result.kind).toBe("conflict");
 		expect(await remoteHead()).toBe(before);
 		expect(tickExitCode(result)).toBe(1);
+	});
+
+	describe("a file changed on both sides", () => {
+		const claudeMd = (m: Machine) => path.join(m.home, ".claude", "CLAUDE.md");
+		const published = () => git(fx.remoteDir, "show", "main:CLAUDE.md");
+
+		/** Both machines synced CLAUDE.md; then A and B changed it and B published first. */
+		async function diverge(): Promise<void> {
+			await fs.writeFile(claudeMd(a), "base\n");
+			await tickOn(a);
+			await tickOn(b);
+			await fs.writeFile(claudeMd(a), "from A\n");
+			await fs.writeFile(claudeMd(b), "from B\n");
+			expect((await tickOn(b)).kind).toBe("pushed");
+		}
+
+		it("stays held on every tick while other changes still arrive", async () => {
+			await diverge();
+			expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			await fs.mkdir(path.join(b.home, ".claude", "agents"), { recursive: true });
+			await fs.writeFile(path.join(b.home, ".claude", "agents", "new.md"), "agent\n");
+			await tickOn(b);
+			const before = await remoteHead();
+			for (let i = 0; i < 2; i++) {
+				expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			}
+			expect(await remoteHead()).toBe(before);
+			expect(await published()).toContain("from B");
+			expect(await read(claudeMd(a))).toBe("from A\n");
+			expect(await read(path.join(a.home, ".claude", "agents", "new.md"))).toBe("agent\n");
+			const lines = formatDaemonSummary(await as(a, () => daemonSummary({ platform: "win32" })));
+			expect(lines.join("\n")).toContain("CLAUDE.md");
+		});
+
+		it("is held when a manual pull saw the conflict first", async () => {
+			await diverge();
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true }));
+			expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			expect(await published()).toContain("from B");
+		});
+
+		it("continues after a manual push published the local version", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => handlePush({ repoPath: a.repoDir, skipDiscovery: true }));
+			expect(await published()).toContain("from A");
+			// An edit right after it, before any tick, is an ordinary change again.
+			await fs.writeFile(claudeMd(a), "later\n");
+			expect((await tickOn(a)).kind).toBe("pushed");
+		});
+
+		it("continues after a forced pull took the repo's version", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, force: true }));
+			expect(await read(claudeMd(a))).toBe("from B\n");
+			await fs.writeFile(claudeMd(a), "later\n");
+			expect((await tickOn(a)).kind).toBe("pushed");
+		});
+
+		it("is held when the other machine deleted the file", async () => {
+			await fs.writeFile(claudeMd(a), "base\n");
+			await tickOn(a);
+			await tickOn(b);
+			await fs.rm(claudeMd(b));
+			await tickOn(b);
+			await fs.writeFile(claudeMd(a), "from A\n");
+			for (let i = 0; i < 2; i++) expect((await tickOn(a)).kind).toBe("conflict");
+			await expect(published()).rejects.toThrow();
+		});
 	});
 
 	it("still gates first-enable when ctx.claudeDir is set: a secret blocks the tick", async () => {

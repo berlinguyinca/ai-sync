@@ -5,6 +5,7 @@ import type { Environment } from "../../core/environment.js";
 import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { enforcePiGateway, type PiGatewayReport } from "../../core/pi-gateway-policy.js";
+import { settleConflicts } from "../../core/settle-conflicts.js";
 import { loadSyncConfig, type SyncConfig } from "../../core/sync-config.js";
 import type { SyncPullResult } from "../../core/sync-engine.js";
 import { syncPull } from "../../core/sync-engine.js";
@@ -136,6 +137,10 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					force: options.force,
 					noProvision: options.noProvision,
 				});
+				if (options.force && !options.dryRun) {
+					const claudeDir = options.claudeDir ?? getClaudeDir();
+					await settleConflicts(syncRepoDir, claudeDir, first.pullable);
+				}
 				const result = withFirstPulls(first.pulls, pulled);
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},

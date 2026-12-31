@@ -11,6 +11,7 @@ import { createAdapter } from "../merge/adapters/index.js";
 import { loadMergeConfig } from "../merge/config.js";
 import { ingestWithHeadGate } from "../policy/ingest-gate.js";
 import { type SecretFinding, scanForSecrets } from "../secret-scan.js";
+import { unsettledConflicts } from "../settle-conflicts.js";
 import { syncPull, syncPush } from "../sync-engine.js";
 
 /**
@@ -168,6 +169,10 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 		}
 		pulledHead = seen;
 	}
+
+	// Checked after the pull, so other machines' changes keep arriving while a conflict is held.
+	const unsettled = await unsettledConflicts(ctx.repoDir, claudeDir, environments);
+	if (unsettled.length > 0) return { kind: "conflict", files: unsettled };
 
 	let ingested = 0;
 	const gate = await ingestWithHeadGate({
