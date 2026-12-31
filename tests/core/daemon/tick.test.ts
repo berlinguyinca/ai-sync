@@ -5,8 +5,13 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handleDaemonTick, tickExitCode } from "../../../src/cli/commands/daemon.js";
+import { handlePull } from "../../../src/cli/commands/pull.js";
+import { handlePush } from "../../../src/cli/commands/push.js";
+import { daemonSummary, formatDaemonSummary } from "../../../src/core/daemon/summary.js";
 import { readDaemonState, type TickResult, tick } from "../../../src/core/daemon/tick.js";
+import { getEnabledEnvironmentInstances } from "../../../src/core/env-config.js";
 import { withSyncLock } from "../../../src/core/lock.js";
+import { migrateToV2 } from "../../../src/core/migration.js";
 import { createSyncFixture, type SyncFixture } from "../../helpers/git-fixture.js";
 
 const run = promisify(execFile);
@@ -265,6 +270,173 @@ describe("daemon tick", () => {
 		expect(result.kind).toBe("conflict");
 		expect(await remoteHead()).toBe(before);
 		expect(tickExitCode(result)).toBe(1);
+	});
+
+	describe("a file changed on both sides", () => {
+		const claudeMd = (m: Machine) => path.join(m.home, ".claude", "CLAUDE.md");
+		const published = () => git(fx.remoteDir, "show", "main:CLAUDE.md");
+
+		/** Both machines synced CLAUDE.md; then A and B changed it and B published first. */
+		async function diverge(): Promise<void> {
+			await fs.writeFile(claudeMd(a), "base\n");
+			await tickOn(a);
+			await tickOn(b);
+			await fs.writeFile(claudeMd(a), "from A\n");
+			await fs.writeFile(claudeMd(b), "from B\n");
+			expect((await tickOn(b)).kind).toBe("pushed");
+		}
+
+		it("stays held on every tick while other changes still arrive", async () => {
+			await diverge();
+			expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			await fs.mkdir(path.join(b.home, ".claude", "agents"), { recursive: true });
+			await fs.writeFile(path.join(b.home, ".claude", "agents", "new.md"), "agent\n");
+			await tickOn(b);
+			const before = await remoteHead();
+			for (let i = 0; i < 2; i++) {
+				expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			}
+			expect(await remoteHead()).toBe(before);
+			expect(await published()).toContain("from B");
+			expect(await read(claudeMd(a))).toBe("from A\n");
+			expect(await read(path.join(a.home, ".claude", "agents", "new.md"))).toBe("agent\n");
+			const lines = formatDaemonSummary(await as(a, () => daemonSummary({ platform: "win32" })));
+			expect(lines.join("\n")).toContain("CLAUDE.md");
+		});
+
+		it("is held when a manual pull saw the conflict first", async () => {
+			await diverge();
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true }));
+			expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			expect(await published()).toContain("from B");
+		});
+
+		it("continues after a manual push published the local version", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => handlePush({ repoPath: a.repoDir, skipDiscovery: true }));
+			expect(await published()).toContain("from A");
+			// An edit right after it, before any tick, is an ordinary change again.
+			await fs.writeFile(claudeMd(a), "later\n");
+			expect((await tickOn(a)).kind).toBe("pushed");
+		});
+
+		it("continues after a forced pull took the repo's version", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, force: true }));
+			expect(await read(claudeMd(a))).toBe("from B\n");
+			await fs.writeFile(claudeMd(a), "later\n");
+			expect((await tickOn(a)).kind).toBe("pushed");
+		});
+
+		it("is held when the other machine deleted the file, until a forced pull deletes it", async () => {
+			await fs.writeFile(claudeMd(a), "base\n");
+			await tickOn(a);
+			await tickOn(b);
+			await fs.rm(claudeMd(b));
+			await tickOn(b);
+			await fs.writeFile(claudeMd(a), "from A\n");
+			for (let i = 0; i < 2; i++) expect((await tickOn(a)).kind).toBe("conflict");
+			await expect(published()).rejects.toThrow();
+			// Never synced, so a forced pull must leave it alone.
+			const own = path.join(a.home, ".claude", "agents", "own.md");
+			await fs.mkdir(path.dirname(own), { recursive: true });
+			await fs.writeFile(own, "own\n");
+			const pulled = await as(a, () =>
+				handlePull({ repoPath: a.repoDir, noProvision: true, force: true }),
+			);
+			expect(pulled.backupDir).not.toBe("");
+			await expect(fs.access(claudeMd(a))).rejects.toThrow();
+			expect(await read(own)).toBe("own\n");
+			expect((await tickOn(a)).kind).toBe("pushed");
+			await expect(published()).rejects.toThrow();
+		});
+
+		it("is still held after the sync repo moved to the v2 layout", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => migrateToV2(a.repoDir));
+			expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["claude/CLAUDE.md"] });
+			expect(await git(fx.remoteDir, "show", "main:claude/CLAUDE.md")).toContain("from B");
+		});
+
+		it("stays held in a v3 sync repo", async () => {
+			await tickOn(a);
+			await fs.writeFile(path.join(a.repoDir, ".sync-version"), "3\n");
+			await git(a.repoDir, "add", ".sync-version");
+			await git(a.repoDir, "commit", "-m", "v3");
+			await git(a.repoDir, "push", "origin", "main");
+			await diverge();
+			for (let i = 0; i < 2; i++) {
+				expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			}
+			expect(await published()).toContain("from B");
+		});
+
+		it("v2: a forced pull settles a file whose tool has no files left in the repo", async () => {
+			await fs.writeFile(claudeMd(a), "base\n");
+			await tickOn(a);
+			await as(a, () => migrateToV2(a.repoDir));
+			await tickOn(a);
+			await fs.writeFile(claudeMd(a), "from A\n");
+			await git(b.repoDir, "pull", "-q", "origin", "main");
+			await git(b.repoDir, "rm", "-rq", "claude");
+			await git(b.repoDir, "commit", "-m", "drop claude files");
+			await git(b.repoDir, "push", "origin", "main");
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true }));
+			const file = path.join(a.home, ".local", "state", "ai-sync", "held-conflicts.json");
+			await fs.mkdir(path.dirname(file), { recursive: true });
+			const repo = await fs.realpath(a.repoDir);
+			await fs.writeFile(file, JSON.stringify({ [repo]: ["claude/CLAUDE.md"] }));
+			expect((await tickOn(a)).kind).toBe("conflict");
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, force: true }));
+			await expect(fs.access(claudeMd(a))).rejects.toThrow();
+			expect((await tickOn(a)).kind).not.toBe("conflict");
+		});
+
+		it("is held when a dry-run pull of a flat repo saw the conflict first", async () => {
+			await diverge();
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, dryRun: true }));
+			expect((await tickOn(a)).kind).toBe("conflict");
+			expect(await published()).toContain("from B");
+		});
+
+		it("reports a secret first: it stops the push whatever happens to the conflict", async () => {
+			await diverge();
+			await tickOn(a);
+			await fs.mkdir(path.join(a.home, ".claude", "agents"), { recursive: true });
+			await fs.writeFile(path.join(a.home, ".claude", "agents", "s.md"), `t = "${ghToken}"\n`);
+			const before = await remoteHead();
+			expect((await tickOn(a)).kind).toBe("blocked");
+			expect(await remoteHead()).toBe(before);
+		});
+
+		it("keeps the hold of a tool that is turned off, without stopping the others", async () => {
+			await diverge();
+			await tickOn(a);
+			await as(a, () => migrateToV2(a.repoDir));
+			const codex = await as(a, async () =>
+				getEnabledEnvironmentInstances().filter((e) => e.id === "codex"),
+			);
+			const result = await as(a, () => tick({ repoDir: a.repoDir, environments: codex }));
+			expect(result.kind).not.toBe("conflict");
+			expect((await tickOn(a)).kind).toBe("conflict");
+		});
+
+		it("publishes nothing when the list of held files is unreadable", async () => {
+			await diverge();
+			await tickOn(a);
+			const file = path.join(a.home, ".local", "state", "ai-sync", "held-conflicts.json");
+			await fs.writeFile(file, "{ broken");
+			const before = await remoteHead();
+			const result = await tickOn(a);
+			expect(result.kind).toBe("error");
+			expect(JSON.stringify(result)).toContain("held-conflicts.json");
+			expect(await remoteHead()).toBe(before);
+			const summary = await as(a, () => daemonSummary({ platform: "win32" }));
+			expect(summary.warnings.join()).toContain("held conflicts");
+		});
 	});
 
 	it("still gates first-enable when ctx.claudeDir is set: a secret blocks the tick", async () => {

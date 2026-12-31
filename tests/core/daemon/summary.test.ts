@@ -8,6 +8,7 @@ const base: DaemonSummary = {
 	lastTickAt: "2026-12-16T10:00:00.000Z",
 	lastResult: "idle",
 	conflict: null,
+	held: [],
 	warnings: [],
 };
 

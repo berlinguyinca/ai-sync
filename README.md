@@ -210,6 +210,11 @@ Creates a timestamped backup right before the first local file is changed; a pul
 with nothing to apply creates none. On 3-way merge conflicts, ai-sync uses the
 [AI-assisted merge](#ai-assisted-merge) flow.
 
+If the background daemon is installed, it stops publishing changes while a file that a pull
+left in conflict still differs from the repo; changes from other machines keep arriving.
+`ai-sync daemon status` lists these files. Run `ai-sync push` to publish your version, or
+`ai-sync pull --force` to take the repo's.
+
 Note: `ai-sync pull` can also push. The first time a tool is enabled on a machine and the
 sync repo has no files for it yet, its local files are secret-scanned and pushed. A secret
 finding blocks that tool and nothing is pushed. If the repo already has files for it, they
@@ -315,6 +320,7 @@ Every `push` secret-scans the changed files of all enabled tools, and a finding 
 
 `ai-sync policy diff` and `apply` cover enabled tools only, unless you name one with `--harness`:
 applying also copies rules, permissions, MCP servers and hooks from a tool into the sync repo.
+`ai-sync policy import` reads every installed tool, but only runs when you call it.
 
 ### `ai-sync migrate`
 

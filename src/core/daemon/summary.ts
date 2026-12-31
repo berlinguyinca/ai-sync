@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getStateDir } from "../../platform/paths.js";
+import { readAllHeld } from "../held-conflicts.js";
 import {
 	DEFAULT_LABEL,
 	installLaunchd,
@@ -97,6 +98,8 @@ export interface ConflictRecord {
 	files: string[];
 }
 
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 const safe = (s: string): string =>
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: sanitising untrusted text
 	s.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, 300);
@@ -130,6 +133,8 @@ export interface DaemonSummary {
 	lastResult: DaemonState["lastResult"] | null;
 	lastError?: string;
 	conflict: ConflictRecord | null;
+	/** Files changed on both sides; nothing is published until they are settled. */
+	held: string[];
 	warnings: string[];
 }
 
@@ -146,8 +151,14 @@ export async function daemonSummary(
 			({ installed, warnings } = await backend.status());
 		} catch (e) {
 			installed = null;
-			warnings = [`could not query ${backend.name}: ${e instanceof Error ? e.message : e}`];
+			warnings = [`could not query ${backend.name}: ${message(e)}`];
 		}
+	}
+	let held: string[] = [];
+	try {
+		held = (await readAllHeld(stateDir)).map(safe);
+	} catch (e) {
+		warnings = [...warnings, `could not read held conflicts: ${safe(message(e))}`];
 	}
 	return {
 		platform: env.platform ?? process.platform,
@@ -157,6 +168,7 @@ export async function daemonSummary(
 		lastResult: state.lastResult ?? null,
 		...(state.lastError ? { lastError: safe(state.lastError) } : {}),
 		conflict: await readConflict(stateDir),
+		held,
 		warnings,
 	};
 }
@@ -188,6 +200,13 @@ export function formatDaemonSummary(s: DaemonSummary): string[] {
 			`conflict recorded${s.conflict.recordedAt ? ` at ${s.conflict.recordedAt}` : ""}${s.conflict.stage ? ` (${s.conflict.stage})` : ""}:`,
 		);
 		for (const f of s.conflict.files) lines.push(`  ${f}`);
+	}
+	if (s.held.length > 0) {
+		lines.push(
+			"not in line with the repo after a pull; the daemon publishes nothing until settled:",
+		);
+		for (const f of s.held) lines.push(`  ${f}`);
+		lines.push("keep your version: ai-sync push; take the repo's: ai-sync pull --force");
 	}
 	for (const w of s.warnings) lines.push(`warning: ${w}`);
 	return lines;

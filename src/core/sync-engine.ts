@@ -16,6 +16,7 @@ import {
 import { makeAllowlistFn, makeDefaultAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
 import { errCode, SyncError } from "./errors.js";
+import { addHeld, readHeld } from "./held-conflicts.js";
 import { isPathIgnored } from "./manifest.js";
 import { createAdapter } from "./merge/adapters/index.js";
 import { defaultMergeConfig, loadMergeConfig, type MergeConfig } from "./merge/config.js";
@@ -1035,6 +1036,10 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		? (options.environments ?? []).filter((e) => e.id === options.filterEnv)
 		: (options.environments ?? []);
 
+	// A forced pull takes the repo's version of held files too. One the remote deleted is already
+	// gone from the clone, so it is put back into the base below to have its deletion applied.
+	const heldBefore = options.force ? await readHeld(syncRepoDir) : [];
+
 	if (envs.length > 0 && version === 2) {
 		// v2 multi-environment mode
 
@@ -1057,6 +1062,11 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			for (const f of await scanIfPresent(repoSubdir, allowlistFn)) {
 				const content = await readIfPresent(path.join(repoSubdir, f));
 				if (content !== null) contents.set(f, content);
+			}
+			for (const held of heldBefore) {
+				if (!held.startsWith(`${env.id}/`)) continue;
+				const f = held.slice(env.id.length + 1);
+				if (!contents.has(f)) contents.set(f, "");
 			}
 			prePullContents.set(env.id, contents);
 		}
@@ -1111,13 +1121,15 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 				const prePull = prePullContents.get(env.id) ?? new Map<string, string>();
 
 				let repoFiles: string[] = [];
-				if (!(await pathExists(repoSubdir, "repo directory", fsConstants.F_OK, "pull"))) {
+				const inRepo = await pathExists(repoSubdir, "repo directory", fsConstants.F_OK, "pull");
+				// Git drops an empty directory: a held file may be the last one the remote deleted.
+				if (!inRepo && !heldBefore.some((p) => p.startsWith(`${env.id}/`))) {
 					// No files for this environment in repo
 					perEnvironment[env.id] = { filesApplied: 0, fileChanges: [] };
 					continue;
 				}
 				const skipped: string[] = [];
-				repoFiles = await scanDirectory(repoSubdir, allowlistFn, skipped);
+				if (inRepo) repoFiles = await scanDirectory(repoSubdir, allowlistFn, skipped);
 				for (const s of skipped) skippedLinks.push(`${env.id}: ${s}`);
 
 				verboseLog(options, `Found ${repoFiles.length} files in repo for ${env.id}`);
@@ -1341,6 +1353,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			const content = await readIfPresent(path.join(syncRepoDir, f));
 			if (content !== null) v1PrePull.set(f, content);
 		}
+		for (const f of heldBefore) if (!v1PrePull.has(f)) v1PrePull.set(f, "");
 
 		// Fallback: check if old backup dir exists (migration from claude-sync)
 		const oldBackupDir = path.join(path.dirname(syncRepoDir), ".claude-sync-backups");
@@ -1471,6 +1484,16 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		}
 
 		totalApplied = repoFiles.length;
+	}
+
+	// Recorded whenever the clone moved (a flat repo moves on a dry run too), while the journal is
+	// open: a crash in between is recovered by the next pull.
+	if (journalOpen) {
+		await addHeld(syncRepoDir, [
+			...allConflicts.map((c) => c.path),
+			...allStaged.map((s) => (version === 2 ? `${s.envName}/${s.relativePath}` : s.relativePath)),
+			...Object.keys(errors),
+		]);
 	}
 
 	if (journalOpen) await clearJournal();
