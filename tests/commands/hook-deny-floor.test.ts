@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,6 +16,27 @@ function runHook(stdin: string, cwd?: string): { status: number | null; stderr: 
 		env: process.env,
 	});
 	return { status: r.status, stderr: r.stderr };
+}
+
+/** Exit status per command. Runs a few hooks at a time: one process each adds up to minutes. */
+async function hookStatuses(commands: readonly string[]): Promise<Map<string, number | null>> {
+	const statuses = new Map<string, number | null>();
+	const queue = [...commands];
+	const worker = async () => {
+		for (let command = queue.shift(); command !== undefined; command = queue.shift()) {
+			const child = spawn("node", [CLI, "hook", "deny-floor"], {
+				stdio: ["pipe", "ignore", "ignore"],
+			});
+			const status = new Promise<number | null>((resolve, reject) => {
+				child.on("error", reject);
+				child.on("close", resolve);
+			});
+			child.stdin.end(bash(command));
+			statuses.set(command, await status);
+		}
+	};
+	await Promise.all(Array.from({ length: 6 }, worker));
+	return statuses;
 }
 
 const bash = (command: string, extra: Record<string, unknown> = {}): string =>
@@ -50,19 +71,12 @@ describe("ai-sync hook deny-floor (built CLI)", () => {
 		}
 	});
 
-	it("blocks the shell-syntax forms of the root delete (#478) and allows benign look-alikes", () => {
-		for (const command of GAP_BLOCKED) {
-			expect(runHook(bash(command)).status, command).toBe(2);
-		}
-		for (const command of [
-			"echo '#'",
-			"rm -rf ./build",
-			"echo a#b; ls",
-			"echo hi | sh",
-			"su -c ls",
-		]) {
-			expect(runHook(bash(command)).status, command).toBe(0);
-		}
+	it("blocks the shell-syntax forms of the root delete (#478) and allows benign look-alikes", async () => {
+		const blocked = await hookStatuses(GAP_BLOCKED);
+		expect(blocked.size).toBe(new Set(GAP_BLOCKED).size);
+		for (const [command, status] of blocked) expect(status, command).toBe(2);
+		const benign = ["echo '#'", "rm -rf ./build", "echo a#b; ls", "echo hi | sh", "su -c ls"];
+		for (const [command, status] of await hookStatuses(benign)) expect(status, command).toBe(0);
 	}, 120_000);
 
 	it("blocks input over the matcher limits and names the limit (#519)", () => {

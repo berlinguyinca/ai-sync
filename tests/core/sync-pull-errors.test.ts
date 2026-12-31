@@ -258,12 +258,18 @@ describe("syncPull backs up only when it changes local files", () => {
 		const git = gitClient(fx.repoDir);
 		await git.add("NOTES.md");
 		await git.commit("unpushed");
+		// The backup dir turns read-only during the rebase, after the up-front check passed.
 		await fs.mkdir(backupBase, { recursive: true });
-		await fs.chmod(backupBase, 0o500);
+		const hook = path.join(fx.repoDir, ".git", "hooks", "post-rewrite");
+		await write(hook, `#!/bin/sh\nchmod 500 '${backupBase}'\n`);
+		await fs.chmod(hook, 0o755);
 		const before = await head();
 
-		expect(await rejection(syncPull(opts()))).toBeInstanceOf(SyncError);
+		expect(await rejection(syncPull(opts()))).toBeInstanceOf(PullBackupError);
+		expect((await fs.stat(backupBase)).mode & 0o777).toBe(0o500);
 		expect(await head()).toBe(before);
+		expect(await readJournal()).toBeNull();
+		await fs.rm(hook);
 		expect(await fs.readFile(path.join(claudeDir, "CLAUDE.md"), "utf-8")).toBe("one\n");
 
 		await fs.chmod(backupBase, 0o755);
@@ -290,7 +296,9 @@ describe("PullBackup.ensure", () => {
 			subdir: "claude",
 			listFiles: () => fs.readdir(claudeDir),
 		};
-		return { preHead, source, backup: new PullBackup(fx.repoDir, backupBase, [source]) };
+		const backup = new PullBackup(fx.repoDir, backupBase, [source]);
+		backup.rebasedHead = await head();
+		return { preHead, source, backup };
 	}
 
 	it("records the backup in the journal before the first write", async () => {
@@ -319,6 +327,20 @@ describe("PullBackup.ensure", () => {
 		expect(await readJournal()).toBeNull();
 		expect(await backups()).toEqual([]);
 		expect(await fs.readFile(path.join(fx.repoDir, "untracked.txt"), "utf-8")).toBe("mine\n");
+	});
+
+	it("does not drop a commit made in the sync repo while the pull was running", async () => {
+		const { source, backup } = await pullInProgress();
+		await write(path.join(fx.repoDir, "NOTES.md"), "mine\n");
+		await gitClient(fx.repoDir).add("NOTES.md");
+		await gitClient(fx.repoDir).commit("mine");
+		const mine = await head();
+		source.listFiles = async () => ["vanished.md"];
+
+		expect(((await rejection(backup.ensure())) as Error).message).toContain(
+			"could not be put back",
+		);
+		expect(await head()).toBe(mine);
 	});
 
 	it("says so and keeps the journal when the repo cannot be put back", async () => {

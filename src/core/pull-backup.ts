@@ -1,6 +1,5 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { gitClient } from "../git/client.js";
 import { errCode, SyncError } from "./errors.js";
 import { advanceJournal, rollBackPull } from "./sync-journal.js";
 
@@ -66,6 +65,8 @@ async function assertWritableDir(dir: string): Promise<void> {
 export class PullBackup {
 	/** Path of the backup; "" until one was taken. */
 	dir = "";
+	/** HEAD of the sync repo right after this pull's rebase; a failed backup undoes it. */
+	rebasedHead = "";
 	private taken = false;
 
 	constructor(
@@ -77,7 +78,6 @@ export class PullBackup {
 	async ensure(): Promise<void> {
 		if (this.taken) return;
 		const target = path.join(this.baseDir, new Date().toISOString().replace(/[:.]/g, "-"));
-		const rebasedHead = (await gitClient(this.syncRepoDir).revparse(["HEAD"])).trim();
 		try {
 			if (await this.copyTo(target)) {
 				// Recorded before the first write, so a crash report can name the backup.
@@ -91,7 +91,7 @@ export class PullBackup {
 			// The repo already holds the remote state but no local file was written. Put it back,
 			// or the next pull would take the unapplied update for a local edit and skip it.
 			try {
-				await rollBackPull(this.syncRepoDir, rebasedHead);
+				await rollBackPull(this.syncRepoDir, this.rebasedHead);
 			} catch {
 				throw new PullBackupError(
 					`${failure.message}. The sync repo at ${this.syncRepoDir} could not be put back: it holds remote changes that were not applied to your local files. Fix the cause, then check with "ai-sync status"; "ai-sync pull --force" applies them but overwrites local edits`,

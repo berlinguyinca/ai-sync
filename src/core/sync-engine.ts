@@ -916,11 +916,14 @@ async function destEscapesRoot(rootReal: string | null, destPath: string): Promi
 /**
  * Fetches and rebases the sync repo under a crash-recovery journal.
  * Returns the conflicting paths when the rebase conflicts (repo left untouched, journal
- * cleared), or null once the repo holds the remote state and the journal is at "applying".
+ * cleared), or the new HEAD once the repo holds the remote state and the journal is at
+ * "applying".
  * The caller clears the journal after local files are applied; a crash before that leaves
  * it for `recoverIfInterrupted` on the next pull.
  */
-async function rebaseUnderJournal(syncRepoDir: string): Promise<string[] | null> {
+async function rebaseUnderJournal(
+	syncRepoDir: string,
+): Promise<{ conflictFiles: string[] } | { head: string }> {
 	const preHead = (await gitClient(syncRepoDir).revparse(["HEAD"])).trim();
 	await beginJournal(
 		{ op: "pull", startedAt: new Date().toISOString(), preHead, phase: "fetched" },
@@ -935,10 +938,10 @@ async function rebaseUnderJournal(syncRepoDir: string): Promise<string[] | null>
 	}
 	if (outcome.kind === "conflict") {
 		await clearJournal();
-		return outcome.files;
+		return { conflictFiles: outcome.files };
 	}
 	await advanceJournal("applying");
-	return null;
+	return { head: outcome.kind === "up-to-date" ? outcome.head : outcome.to };
 }
 
 /** Result of a pull that stopped on a rebase conflict before applying anything. */
@@ -1067,8 +1070,9 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 			// Fetch + rebase under the journal; a conflict stops before any local write
 			verboseLog(options, "Pulling from remote...");
-			const conflictFiles = await rebaseUnderJournal(syncRepoDir);
-			if (conflictFiles !== null) return conflictPullResult(conflictFiles, options);
+			const rebase = await rebaseUnderJournal(syncRepoDir);
+			if ("conflictFiles" in rebase) return conflictPullResult(rebase.conflictFiles, options);
+			envBackup.rebasedHead = rebase.head;
 			journalOpen = true;
 			syncConfig = await reloadSyncConfigAfterPull(syncRepoDir, syncConfig);
 		} else {
@@ -1354,8 +1358,9 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 		// Fetch + rebase under the journal; a conflict stops before any local write
 		verboseLog(options, "Pulling from remote...");
-		const conflictFiles = await rebaseUnderJournal(syncRepoDir);
-		if (conflictFiles !== null) return conflictPullResult(conflictFiles, options);
+		const rebase = await rebaseUnderJournal(syncRepoDir);
+		if ("conflictFiles" in rebase) return conflictPullResult(rebase.conflictFiles, options);
+		flatBackup.rebasedHead = rebase.head;
 		journalOpen = true;
 		syncConfig = await reloadSyncConfigAfterPull(syncRepoDir, syncConfig);
 
