@@ -44,6 +44,7 @@ beforeEach(async () => {
 	fx = await createSyncFixture();
 	installDir = await fs.mkdtemp(path.join(os.tmpdir(), "structured-"));
 	process.env.AI_SYNC_INSTALL_DIR = installDir;
+	await fs.writeFile(path.join(installDir, ".environments.json"), '["claude","codex"]');
 	process.env.XDG_CONFIG_HOME = path.join(home(), ".config");
 	process.env.XDG_STATE_HOME = path.join(home(), "state");
 	process.env.CODEX_HOME = path.join(home(), ".codex");
@@ -445,7 +446,7 @@ describe("ingest scoped to --harness", () => {
 		);
 		const loaded = await loadPolicy(fx.repoDir);
 		if (loaded.kind !== "loaded") throw new Error("policy not loaded");
-		const plan = await planStructuredIngest(loaded.policy, home(), "h", { harness: "claude" });
+		const plan = await planStructuredIngest(loaded.policy, home(), "h", { harnesses: ["claude"] });
 		expect(plan.allow).toEqual(["Bash(ls -la:*)"]);
 	});
 
@@ -456,7 +457,7 @@ describe("ingest scoped to --harness", () => {
 		if (loaded.kind !== "loaded") throw new Error("policy not loaded");
 		const plan = await planStructuredIngest(loaded.policy, home(), "h");
 		expect(plan.mcp.map((s) => s.id).sort()).toEqual(["claudeonly", "codexonly"]);
-		const scoped = await planStructuredIngest(loaded.policy, home(), "h", { harness: "codex" });
+		const scoped = await planStructuredIngest(loaded.policy, home(), "h", { harnesses: ["codex"] });
 		expect(scoped.mcp.map((s) => s.id)).toEqual(["codexonly"]);
 	});
 });

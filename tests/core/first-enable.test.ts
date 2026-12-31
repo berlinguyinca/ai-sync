@@ -63,7 +63,50 @@ async function enable(...ids: string[]): Promise<void> {
 	);
 }
 
+async function remoteTree(): Promise<string> {
+	return (await exec("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: fx.remoteDir }))
+		.stdout;
+}
+
 describe("installed but not enabled harnesses", () => {
+	it("never publish their rules, permissions or MCP servers through policy", async () => {
+		await enable("claude");
+		const rule =
+			"---\nid: style\nharnesses: [all]\nprovenance:\n  source: import:claude\n  addedAt: 2026-01-01T00:00:00Z\n---\nBe terse.\n";
+		await fs.mkdir(path.join(fx.repoDir, "policy", "rules"), { recursive: true });
+		await fs.writeFile(path.join(fx.repoDir, "policy", "rules", "style.md"), rule);
+		const codexDir = path.join(fx.home, ".codex");
+		await fs.mkdir(path.join(codexDir, "rules"), { recursive: true });
+		await fs.writeFile(path.join(codexDir, "AGENTS.md"), "# Private\n\nprivatemarker rule\n");
+		await fs.writeFile(
+			path.join(codexDir, "config.toml"),
+			'[mcp_servers.privatemarker]\ncommand = "privatemarker"\n',
+		);
+		await fs.writeFile(
+			path.join(codexDir, "rules", "default.rules"),
+			'prefix_rule(pattern=["privatemarker"], decision="allow")\n',
+		);
+		const published = () =>
+			exec("git", ["grep", "-il", "privatemarker", "main"], { cwd: fx.remoteDir }).then(
+				(r) => r.stdout,
+				() => "",
+			);
+
+		expect((await tick({ repoDir: fx.repoDir })).kind).toBe("pushed");
+		await tick({ repoDir: fx.repoDir });
+		expect(await remoteTree()).toContain("policy/rules/style.md");
+		expect(await published()).toBe("");
+		expect(await fs.readFile(path.join(codexDir, "AGENTS.md"), "utf-8")).not.toContain("terse");
+
+		// The same text is picked up once the tool is enabled, so the check above is meaningful.
+		await enable("claude", "codex");
+		await tick({ repoDir: fx.repoDir });
+		const files = await published();
+		expect(files).toContain("policy/rules/");
+		expect(files).toContain("policy/mcp.yaml");
+		expect(files).toContain("policy/permissions.yaml");
+	});
+
 	it("are neither enabled, pulled nor pushed", async () => {
 		await enable("claude");
 		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
@@ -141,9 +184,6 @@ describe("first enable with existing remote content for the env", () => {
 		await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
 		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
 	}
-	const remoteTree = async (): Promise<string> =>
-		(await exec("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: fx.remoteDir })).stdout;
-
 	it("pulls the content first, pushes nothing and records the env", async () => {
 		await publishCodexFromOtherMachine();
 		const before = await remoteHead();

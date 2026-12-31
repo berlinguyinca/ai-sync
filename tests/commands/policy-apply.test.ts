@@ -48,6 +48,7 @@ beforeEach(async () => {
 	installDir = await fs.mkdtemp(path.join(os.tmpdir(), "policy-apply-"));
 	savedInstall = process.env.AI_SYNC_INSTALL_DIR;
 	process.env.AI_SYNC_INSTALL_DIR = installDir;
+	await fs.writeFile(path.join(installDir, ".environments.json"), '["claude","codex"]');
 	await fs.mkdir(path.join(home(), ".claude"), { recursive: true });
 	await fs.mkdir(path.join(home(), ".codex"), { recursive: true });
 	savedExit = process.exitCode;

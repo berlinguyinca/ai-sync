@@ -91,7 +91,7 @@ unattended session.**
 - All four harnesses are enabled automatically on a machine where their config
   dir exists (today `.environments.json` is `["claude"]`).
   *Superseded 2026-12-31:* syncing is opt-in per tool (`ai-sync env enable`), because enabling
-  publishes its config. Local policy rendering still covers every installed harness.
+  publishes its config. This includes `policy diff` and `policy apply`.
 
 - **Floor vs no-prompt:** both are required. Where a harness's native deny
   is skipped in its no-prompt mode, the floor is enforced through that

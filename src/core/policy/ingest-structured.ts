@@ -42,9 +42,9 @@ export interface StructuredPlan {
 	heldMcp: boolean;
 }
 
-/** `harness` limits ingest to that harness's files. */
+/** `harnesses` limits ingest to the files of those harnesses. */
 export interface IngestOptions {
-	harness?: HarnessId;
+	harnesses?: readonly HarnessId[];
 }
 
 export interface StructuredReport {
@@ -185,7 +185,7 @@ async function planHooks(
 	opts: IngestOptions = {},
 ): Promise<Pick<StructuredPlan, "hooks" | "refused">> {
 	// Hook import reads Claude only; a scope on another harness reads nothing.
-	if (opts.harness !== undefined && opts.harness !== "claude") return { hooks: [], refused: [] };
+	if (opts.harnesses && !opts.harnesses.includes("claude")) return { hooks: [], refused: [] };
 	const known = new Set(policy.hooks.map((h) => h.id));
 	// importHooks reads Claude only and skips marked (rendered) hooks. The source harness already
 	// runs the original, so the ingested copy targets the others (no double run in Claude).

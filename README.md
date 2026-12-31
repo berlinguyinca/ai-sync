@@ -313,8 +313,8 @@ because enabling it publishes its config to the sync repo. What the next command
 
 Every `push` secret-scans the changed files of all enabled tools, and a finding stops that push.
 
-`ai-sync policy` commands without `--harness` also cover tools that are installed but not enabled,
-because they only write files on this machine.
+`ai-sync policy diff` and `apply` cover enabled tools only, unless you name one with `--harness`:
+applying also copies rules, permissions, MCP servers and hooks from a tool into the sync repo.
 
 ### `ai-sync migrate`
 
