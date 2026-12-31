@@ -62,14 +62,9 @@ export async function pullPiGatewayReports(
 }
 
 /** Adds what first-enable pulls already applied, backed up or could not merge to the last result. */
-function withFirstPulls(
-	firstPulls: SyncPullResult[],
-	last: SyncPullResult,
-	force = false,
-): SyncPullResult {
+function withFirstPulls(firstPulls: SyncPullResult[], last: SyncPullResult): SyncPullResult {
 	const runs = [...firstPulls, last];
-	// With --force the last pull has overwritten what a first enable kept.
-	const conflicts = (force ? [last] : runs).flatMap((r) => r.conflicts ?? []);
+	const conflicts = runs.flatMap((r) => r.conflicts ?? []);
 	const staged = runs.flatMap((r) => r.staged ?? []);
 	return {
 		...last,
@@ -98,7 +93,13 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 							notes: [] as string[],
 							pulls: [] as SyncPullResult[],
 						}
-					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
+					: await gateFirstEnables(
+							enabled,
+							syncRepoDir,
+							options.env,
+							options.claudeDir,
+							options.force,
+						);
 				const blocked = Object.keys(first.errors).length > 0;
 				for (const note of first.notes) console.log(pc.yellow(note));
 				if (blocked) process.exitCode = 1;
@@ -135,7 +136,7 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					force: options.force,
 					noProvision: options.noProvision,
 				});
-				const result = withFirstPulls(first.pulls, pulled, options.force);
+				const result = withFirstPulls(first.pulls, pulled);
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },

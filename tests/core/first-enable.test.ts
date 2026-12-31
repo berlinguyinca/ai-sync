@@ -320,13 +320,45 @@ describe("first enable with existing remote content for the env", () => {
 			expect(await remoteFile("claude/CLAUDE.md")).toBe("new\n");
 		});
 
-		it("pull --force takes the repo's version and reports no conflict", async () => {
+		it("pull --force takes the repo's version, deletions included, and reports no conflict", async () => {
 			await missUpdates(false);
 			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			await write(fx.home, ".claude/agents/gone.md", "mine\n");
 			const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, force: true });
 			process.exitCode = undefined;
 			expect(result.conflicts).toBeUndefined();
 			expect(await readLocal("claude/CLAUDE.md")).toBe("new\n");
+			await expect(readLocal("claude/agents/gone.md")).rejects.toThrow();
+		});
+
+		it("pull --force --env keeps and reports the local changes of other tools", async () => {
+			await missUpdates(false);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const result = await handlePull({
+				repoPath: fx.repoDir,
+				noProvision: true,
+				force: true,
+				env: "codex",
+			});
+			process.exitCode = undefined;
+			expect(result.conflicts?.map((c) => c.path)).toEqual(["claude/CLAUDE.md"]);
+			expect(await readLocal("claude/CLAUDE.md")).toBe("mine\n");
+			expect(await readLocal("codex/config.toml")).toContain("new");
+		});
+
+		it("the push command does not call a conflict up to date", async () => {
+			await missUpdates(false);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const cli = path.resolve("dist/cli.js");
+			const args = [cli, "push", "--repo-path", fx.repoDir, "--no-update-check"];
+			const { stdout, stderr, code } = await exec("node", args).then(
+				(r) => ({ ...r, code: 0 }),
+				(e: { stdout: string; stderr: string; code: number }) => e,
+			);
+			expect(code).toBe(1);
+			expect(stderr).toContain("claude/CLAUDE.md");
+			expect(stderr).toContain("Nothing pushed");
+			expect(stdout).not.toContain("already up to date");
 		});
 
 		it.each([

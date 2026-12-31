@@ -36,6 +36,8 @@ export interface FirstEnableContext {
 	claudeDir?: string;
 	/** All enabled environments; those already synced are updated along with a re-enabled one. */
 	environments?: Environment[];
+	/** Take the repo's version of locally changed files, also for the other environments. */
+	force?: boolean;
 	/** Receives the result of every pull made here, also when first enable then fails or blocks. */
 	onPull?: (pull: SyncPullResult) => void;
 }
@@ -215,7 +217,8 @@ export async function firstEnable(
 	// syncPush prunes repo files that are missing locally. Pull it now, then record the env.
 	if (pullOnly) {
 		pull ??= await pullCleanly(env, ctx, { environments: [env] });
-		if (pull.perEnvironment?.[env.id]?.conflicts) throw incomplete(env);
+		const kept = pull.perEnvironment?.[env.id]?.conflicts;
+		if (kept) throw incomplete(env, `changed on both sides: ${kept.map((c) => c.path).join(", ")}`);
 		await recordFirstEnabled(env.id, ctx);
 		return { kind: "pulled-first", pushed: 0, pull };
 	}
@@ -237,8 +240,10 @@ export async function firstEnable(
 	};
 }
 
-const incomplete = (env: Environment): Error =>
-	new Error(`first enable of ${env.id}: pulling existing content did not complete cleanly`);
+const incomplete = (env: Environment, reason: string): Error =>
+	new Error(
+		`first enable of ${env.id}: pulling existing content did not complete cleanly (${reason})`,
+	);
 
 async function pullCleanly(
 	env: Environment,
@@ -249,10 +254,20 @@ async function pullCleanly(
 		claudeDir: ctx.claudeDir ?? getClaudeDir(),
 		syncRepoDir: ctx.syncRepoDir,
 		noProvision: true,
+		force: ctx.force,
 		...options,
 	});
 	ctx.onPull?.(pull);
-	if (pull.conflict || pull.errors) throw incomplete(env);
+	if (pull.conflict) {
+		throw incomplete(
+			env,
+			`the sync repo conflicts with the remote: ${pull.conflict.files.join(", ")}`,
+		);
+	}
+	if (pull.errors) {
+		const reasons = Object.entries(pull.errors).map(([k, v]) => `${k}: ${v}`);
+		throw incomplete(env, reasons.join("; "));
+	}
 	return pull;
 }
 
@@ -287,6 +302,7 @@ export async function gateFirstEnables(
 	syncRepoDir: string,
 	filterEnv?: string,
 	claudeDir?: string,
+	force?: boolean,
 ): Promise<FirstEnableGate> {
 	const gate: FirstEnableGate = {
 		pullable: [],
@@ -317,6 +333,8 @@ export async function gateFirstEnables(
 				syncRepoDir,
 				claudeDir,
 				environments,
+				// A run limited to one environment must not overwrite local changes of the others.
+				force: force && filterEnv === undefined,
 				onPull: (pull) => {
 					gate.pulls.push(pull);
 					const paths = [

@@ -177,6 +177,8 @@ export function registerPushCommand(program: Command): void {
 							printFileChanges(result.fileChanges);
 						}
 						console.log(pc.green(result.message));
+					} else if (otherErrors) {
+						console.error(pc.red("Nothing pushed (see above)."));
 					} else {
 						console.log(pc.yellow("No changes to push -- already up to date"));
 					}
