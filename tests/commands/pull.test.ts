@@ -119,6 +119,9 @@ describe("pull command (integration)", () => {
 		// Push first
 		await handlePush({ repoPath: syncRepoDir, claudeDir });
 
+		// A file missing locally gives the pull something to apply
+		await fs.rm(path.join(claudeDir, "agents", "default.md"));
+
 		const result = await handlePull({ repoPath: syncRepoDir, claudeDir });
 
 		expect(result.backupDir).toBeDefined();
@@ -285,6 +288,8 @@ describe("pull CLI action (integration)", () => {
 		const { syncRepoDir, claudeDir } = await createTestEnv(tmpDir);
 		await handlePush({ repoPath: syncRepoDir, claudeDir });
 
+		await fs.rm(path.join(claudeDir, "agents", "default.md"));
+
 		const program = createProgram();
 		logSpy.mockClear();
 
@@ -300,6 +305,26 @@ describe("pull CLI action (integration)", () => {
 
 		const output = logSpy.mock.calls.map((c) => c[0]).join("\n");
 		expect(output).toContain("Backup saved to:");
+	});
+
+	it("prints no backup path when the pull changed nothing", async () => {
+		const { syncRepoDir, claudeDir } = await createTestEnv(tmpDir);
+		await handlePush({ repoPath: syncRepoDir, claudeDir });
+		const program = createProgram();
+		logSpy.mockClear();
+
+		await program.parseAsync([
+			"node",
+			"test",
+			"pull",
+			"--repo-path",
+			syncRepoDir,
+			"--claude-dir",
+			claudeDir,
+		]);
+
+		const output = logSpy.mock.calls.map((c) => c[0]).join("\n");
+		expect(output).not.toContain("Backup saved to:");
 	});
 
 	it("prints error and sets exitCode on failure", async () => {
