@@ -192,23 +192,61 @@ describe("first enable with existing remote content for the env", () => {
 		expect(result.fileChanges.map((c) => c.path)).toEqual(["codex/hooks.json"]);
 	});
 
-	it("pulls first again after a disable, so files added meanwhile survive the next push", async () => {
-		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
-		await handlePull({ repoPath: fx.repoDir, noProvision: true });
-		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("codex");
+	describe("after a disable", () => {
+		const local = (name: string) => path.join(fx.home, ".codex", name);
+		const remoteFile = async (p: string): Promise<string> =>
+			(await exec("git", ["show", `main:${p}`], { cwd: fx.remoteDir })).stdout;
 
-		await enable("claude");
-		await publishCodexFromOtherMachine();
-		await handlePull({ repoPath: fx.repoDir, noProvision: true });
-		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual(["claude"]);
+		/** Codex was synced here, then disabled; meanwhile machine A changed and added files. */
+		async function missUpdates(advanceClone: boolean): Promise<void> {
+			await fs.writeFile(local("config.toml"), 'model = "old"\n');
+			await handlePull({ repoPath: fx.repoDir, noProvision: true });
+			expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("codex");
+			await enable("claude");
+			await handlePull({ repoPath: fx.repoDir, noProvision: true });
+			expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual(["claude"]);
 
-		await enable("claude", "codex");
-		await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
-		process.exitCode = undefined;
-		expect(await remoteTree()).toContain("codex/hooks.json");
-		expect(await fs.readFile(path.join(fx.home, ".codex", "hooks.json"), "utf-8")).toContain(
-			"machine A",
-		);
+			const other = path.join(fx.home, "..", "machine-a");
+			await exec("git", ["clone", fx.remoteDir, other]);
+			await fs.writeFile(path.join(other, "codex", "config.toml"), 'model = "new"\n');
+			await fs.writeFile(path.join(other, "codex", "hooks.json"), '{"from":"machine A"}\n');
+			await exec("git", ["add", "-A"], { cwd: other });
+			await exec("git", ["commit", "-m", "from A"], { cwd: other });
+			await exec("git", ["push", "origin", "main"], { cwd: other });
+			if (advanceClone) await handlePull({ repoPath: fx.repoDir, noProvision: true });
+			await enable("claude", "codex");
+		}
+
+		it.each([
+			["push", "already advanced", true],
+			["push", "behind", false],
+			["pull", "already advanced", true],
+			["pull", "behind", false],
+		])("%s with a clone that is %s keeps the other machine's work", async (cmd, _s, advance) => {
+			await missUpdates(advance);
+			if (cmd === "pull") await handlePull({ repoPath: fx.repoDir, noProvision: true });
+			await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+			process.exitCode = undefined;
+
+			expect(await remoteFile("codex/config.toml")).toContain("new");
+			expect(await remoteFile("codex/hooks.json")).toContain("machine A");
+			expect(await fs.readFile(local("config.toml"), "utf-8")).toContain("new");
+			expect(await fs.readFile(local("hooks.json"), "utf-8")).toContain("machine A");
+		});
+
+		it("saves local edits in the backup and is a normal tool afterwards", async () => {
+			await missUpdates(true);
+			await fs.writeFile(local("config.toml"), 'model = "mine"\n');
+			const { backupDir } = await handlePull({ repoPath: fx.repoDir, noProvision: true });
+			expect(await fs.readFile(path.join(backupDir, "codex", "config.toml"), "utf-8")).toContain(
+				"mine",
+			);
+
+			await fs.writeFile(local("config.toml"), 'model = "edited"\n');
+			await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+			process.exitCode = undefined;
+			expect(await remoteFile("codex/config.toml")).toContain("edited");
+		});
 	});
 
 	it("push never prunes another machine's content for a newly enabled env", async () => {

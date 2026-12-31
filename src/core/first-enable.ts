@@ -34,42 +34,65 @@ function stateFilePath(ctx: FirstEnableContext): string {
 	return ctx.stateFile ?? path.join(ensureStateDir(), FIRST_ENABLE_FILE);
 }
 
-/** Environment ids already migrated on this machine. Unreadable or malformed state counts as none. */
-export async function readFirstEnabled(ctx: FirstEnableContext): Promise<string[]> {
+interface FirstEnableState {
+	/** Migrated and enabled. */
+	enabled: string[];
+	/** Migrated earlier, then disabled. */
+	disabled: string[];
+}
+
+/** Unreadable or malformed state counts as empty. */
+async function readState(ctx: FirstEnableContext): Promise<FirstEnableState> {
+	let parsed: { enabled?: unknown; disabled?: unknown } | null = null;
 	try {
-		const parsed: unknown = JSON.parse(await fs.readFile(stateFilePath(ctx), "utf-8"));
-		const list = (parsed as { enabled?: unknown } | null)?.enabled;
-		if (Array.isArray(list)) return list.filter((e): e is string => typeof e === "string");
+		parsed = JSON.parse(await fs.readFile(stateFilePath(ctx), "utf-8"));
 	} catch {
 		// No file or malformed: nothing recorded yet
 	}
-	return [];
+	const ids = (list: unknown): string[] =>
+		Array.isArray(list) ? list.filter((e): e is string => typeof e === "string") : [];
+	return { enabled: ids(parsed?.enabled), disabled: ids(parsed?.disabled) };
+}
+
+/** Environment ids already migrated on this machine. */
+export async function readFirstEnabled(ctx: FirstEnableContext): Promise<string[]> {
+	return (await readState(ctx)).enabled;
 }
 
 async function recordFirstEnabled(id: string, ctx: FirstEnableContext): Promise<void> {
-	const enabled = await readFirstEnabled(ctx);
-	if (!enabled.includes(id)) await writeFirstEnabled([...enabled, id], ctx);
+	const { enabled, disabled } = await readState(ctx);
+	if (enabled.includes(id)) return;
+	await writeState(
+		{ enabled: [...enabled, id], disabled: disabled.filter((other) => other !== id) },
+		ctx,
+	);
 }
 
 /**
- * Forgets environments that are no longer enabled. While disabled they miss what other machines
- * publish, so enabling one again must pull first, like the first time; otherwise the next push
- * would delete those files from the repo.
+ * Marks recorded environments that are no longer enabled as disabled. They miss what other
+ * machines publish from now on, so enabling one again must first catch up (see `firstEnable`).
  */
-async function forgetDisabled(enabledIds: string[], ctx: FirstEnableContext): Promise<void> {
-	const recorded = await readFirstEnabled(ctx);
-	const kept = recorded.filter((id) => enabledIds.includes(id));
-	if (kept.length < recorded.length) await writeFirstEnabled(kept, ctx);
+async function recordDisabled(enabledIds: string[], ctx: FirstEnableContext): Promise<void> {
+	const { enabled, disabled } = await readState(ctx);
+	const dropped = enabled.filter((id) => !enabledIds.includes(id));
+	if (dropped.length === 0) return;
+	await writeState(
+		{
+			enabled: enabled.filter((id) => !dropped.includes(id)),
+			disabled: [...new Set([...disabled, ...dropped])],
+		},
+		ctx,
+	);
 }
 
-async function writeFirstEnabled(enabled: string[], ctx: FirstEnableContext): Promise<void> {
+async function writeState(state: FirstEnableState, ctx: FirstEnableContext): Promise<void> {
 	const file = stateFilePath(ctx);
 	await fs.mkdir(path.dirname(file), { recursive: true });
 	const tmp = `${file}.tmp-${process.pid}`;
+	const { enabled, disabled } = state;
+	const contents = disabled.length > 0 ? { enabled, disabled } : { enabled };
 	try {
-		await fs.writeFile(tmp, `${JSON.stringify({ enabled }, null, 2)}\n`, {
-			mode: 0o600,
-		});
+		await fs.writeFile(tmp, `${JSON.stringify(contents, null, 2)}\n`, { mode: 0o600 });
 		await fs.rename(tmp, file);
 	} catch (err) {
 		await fs.rm(tmp, { force: true });
@@ -122,7 +145,13 @@ async function repoHoldsContent(env: Environment, ctx: FirstEnableContext): Prom
  * First enable of an environment on this machine. If the sync repo already holds its files,
  * they are pulled and nothing is pushed, so local secrets are no reason to stop (every push
  * scans on its own). Otherwise: scan the mirrored local files, then push them before any pull
- * can touch them. A secret finding
+ * can touch them.
+ *
+ * An environment that was enabled here before and then disabled takes the repo's version of
+ * every file the repo has (local versions go into the pull's backup). Its local files may just be
+ * old, and pushing them would revert what other machines published in the meantime.
+ *
+ * A secret finding
  * blocks everything (nothing is staged, committed or pushed) and the env is
  * not recorded, so the next run re-scans. State: `first-enable.json`.
  */
@@ -130,11 +159,13 @@ export async function firstEnable(
 	env: Environment,
 	ctx: FirstEnableContext,
 ): Promise<FirstEnableResult> {
-	if ((await readFirstEnabled(ctx)).includes(env.id)) return { kind: "already-enabled", pushed: 0 };
+	const state = await readState(ctx);
+	if (state.enabled.includes(env.id)) return { kind: "already-enabled", pushed: 0 };
 
 	// Only v2 repos mirror per-environment subdirectories; older layouts sync claude alone.
 	const isV2 = (await detectRepoVersion(ctx.syncRepoDir)) === 2;
-	if (isV2) {
+	const reEnabled = isV2 && state.disabled.includes(env.id);
+	if (isV2 && !reEnabled) {
 		// Checked before the scan: a stale clone may lack content the remote already has, and
 		// deferring only leads to a pull.
 		await fetchRemote(ctx.syncRepoDir);
@@ -147,7 +178,7 @@ export async function firstEnable(
 			};
 		}
 	}
-	const pullOnly = isV2 && (await repoHoldsContent(env, ctx));
+	const pullOnly = reEnabled || (isV2 && (await repoHoldsContent(env, ctx)));
 	if (!pullOnly) {
 		const findings = await scanLocalMirror(env, ctx);
 		if (findings.length > 0) return { kind: "blocked", findings };
@@ -165,6 +196,7 @@ export async function firstEnable(
 			environments: [env],
 			filterEnv: env.id,
 			noProvision: true,
+			force: reEnabled,
 		});
 		if (pull.conflict || pull.conflicts?.length || pull.errors) {
 			throw new Error(
@@ -226,7 +258,7 @@ export async function gateFirstEnables(
 		notes: [],
 		pulls: [],
 	};
-	await forgetDisabled(
+	await recordDisabled(
 		environments.map((env) => env.id),
 		{ syncRepoDir },
 	);

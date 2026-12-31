@@ -210,11 +210,10 @@ Creates a timestamped backup right before the first local file is changed; a pul
 with nothing to apply creates none. On 3-way merge conflicts, ai-sync uses the
 [AI-assisted merge](#ai-assisted-merge) flow.
 
-Note: `ai-sync pull` can also push. The first time a tool is enabled
-on a machine, or enabled again after `env disable`, its local files are secret-scanned
-and pushed to the sync repo before any pull touches them (unless the repo already
-holds that tool's files, which are pulled instead; files that differ locally keep
-their local version). A secret finding blocks that tool and nothing is pushed.
+Note: `ai-sync pull` can also push. The first time a tool is enabled on a machine and the
+sync repo has no files for it yet, its local files are secret-scanned and pushed. A secret
+finding blocks that tool and nothing is pushed. If the repo already has files for it, they
+are pulled instead and nothing is pushed. See [`ai-sync env`](#ai-sync-env).
 
 ```bash
 ai-sync pull
@@ -302,11 +301,16 @@ ai-sync env disable codex     # stop syncing Codex; files already in the repo st
 ```
 
 Only Claude Code is synced by default. Every other tool is opt-in, even when it is installed,
-because enabling it publishes its config to the sync repo. On the first `pull` or `push` after
-enabling, ai-sync secret-scans the tool's local files and pushes them. A finding blocks that tool
-(nothing is pushed or pulled for it), and the command says so and exits 1. If the repo already
-holds that tool's files from another machine, they are pulled and nothing is pushed or scanned.
-Every later `push` scans the changed files of all enabled tools, and a finding stops that push.
+because enabling it publishes its config to the sync repo. What the next command does:
+
+- **The repo has no files for the tool:** its local files are secret-scanned and pushed. A finding
+  blocks that tool (nothing is pushed or pulled for it); the command says so and exits 1.
+- **The repo already has files for it** (from another machine): they are pulled. `ai-sync pull`
+  pushes nothing in this case; `ai-sync push` then scans and publishes your local differences.
+- **The tool was enabled here before and then disabled:** the repo's version of every file wins,
+  because your local files may be out of date. Your versions are saved in the pull's backup.
+
+Every `push` secret-scans the changed files of all enabled tools, and a finding stops that push.
 
 `ai-sync policy` commands without `--harness` also cover tools that are installed but not enabled,
 because they only write files on this machine.
