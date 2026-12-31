@@ -6,7 +6,7 @@ import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { enforcePiGateway, type PiGatewayReport } from "../../core/pi-gateway-policy.js";
 import { loadSyncConfig, type SyncConfig } from "../../core/sync-config.js";
-import type { SyncPullResult } from "../../core/sync-engine.js";
+import type { FileChange, SyncPullResult } from "../../core/sync-engine.js";
 import { syncPull } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
 import { printFileChanges, printSkippedLinks } from "../format.js";
@@ -78,6 +78,7 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 							errors: {} as Record<string, string>,
 							notes: [] as string[],
 							pulls: [] as SyncPullResult[],
+							conflicts: [] as FileChange[],
 						}
 					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
 				const blocked = Object.keys(first.errors).length > 0;
@@ -121,6 +122,9 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					...pulled,
 					backupDir: pulled.backupDir || (runs.find((r) => r.backupDir !== "")?.backupDir ?? ""),
 					fileChanges: runs.flatMap((r) => r.fileChanges),
+					...(first.conflicts.length > 0 && {
+						conflicts: [...first.conflicts, ...(pulled.conflicts ?? [])],
+					}),
 				};
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},

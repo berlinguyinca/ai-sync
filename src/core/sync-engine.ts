@@ -11,6 +11,7 @@ import {
 	getStatus,
 	hasRemote,
 	pushToRemote,
+	readTreeAt,
 } from "../git/repo.js";
 import { makeAllowlistFn, makeDefaultAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
@@ -54,6 +55,11 @@ export interface SyncOptions {
 	verbose?: boolean;
 	/** Force overwrite of locally modified files during pull. */
 	force?: boolean;
+	/**
+	 * Environments that were disabled for a while, with the commit they were last synced at.
+	 * That commit is their merge base, and the repo's version wins over local changes.
+	 */
+	catchUp?: ReadonlyMap<string, string>;
 	/** Skip tool discovery during push. */
 	skipDiscovery?: boolean;
 	/** Skip tool provisioning during pull. */
@@ -1037,6 +1043,15 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		for (const env of envs) {
 			const repoSubdir = getRepoSubdir(syncRepoDir, env.id, 2);
 			const allowlistFn = makeAllowlistFn(env, syncConfig);
+			const base = options.catchUp?.get(env.id);
+			if (base) {
+				// A base that is gone (rewritten history) only means deletions go unnoticed.
+				const old = await readTreeAt(syncRepoDir, base, env.id).catch(
+					() => new Map<string, string>(),
+				);
+				prePullContents.set(env.id, new Map([...old].filter(([f]) => allowlistFn(f))));
+				continue;
+			}
 			const contents = new Map<string, string>();
 			// A repo subdir that does not exist yet yields no files; other errors throw.
 			for (const f of await scanIfPresent(repoSubdir, allowlistFn)) {
@@ -1086,6 +1101,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			try {
 				verboseLog(options, `Processing environment: ${env.id}`);
 				const configDir = env.getConfigDir();
+				const force = options.force || options.catchUp?.has(env.id);
 				const homeDir = options.homeDir ?? path.dirname(configDir);
 				const repoSubdir = getRepoSubdir(syncRepoDir, env.id, 2);
 				const allowlistFn = makeAllowlistFn(env, syncConfig);
@@ -1181,10 +1197,10 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 									type: "modified",
 								});
 							}
-						} else if (!remoteChanged && !options.force) {
+						} else if (!remoteChanged && !force) {
 							// Only local changes — keep local version
 							verboseLog(options, `Keeping local changes: ${relativePath}`);
-						} else if (options.force) {
+						} else if (force) {
 							// Local drifted + --force — overwrite with remote, whether or not
 							// the remote changed since the last pull
 							if (!options.dryRun) await applyFile(srcPath, destPath, remoteContent);
@@ -1274,7 +1290,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 								localModified = localData !== baseData;
 							}
 
-							if (localModified && !options.force) {
+							if (localModified && !force) {
 								verboseLog(options, `Conflict (remote deleted, local modified): ${localFile}`);
 								envConflicts.push({
 									path: localFile,

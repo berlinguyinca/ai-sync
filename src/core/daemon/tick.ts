@@ -145,6 +145,9 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 		}
 		return result;
 	};
+	if (first.conflicts.length > 0) {
+		return { kind: "conflict", files: first.conflicts.map((c) => c.path) };
+	}
 	const seen = await remoteHead(ctx.repoDir, remote, branch);
 	let pulledHead: string | undefined;
 

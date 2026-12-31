@@ -6,6 +6,7 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handlePull, registerPullCommand } from "../../src/cli/commands/pull.js";
 import { handlePush } from "../../src/cli/commands/push.js";
+import { tick } from "../../src/core/daemon/tick.js";
 import { getEnabledEnvironments } from "../../src/core/env-config.js";
 import { getEnvironmentById } from "../../src/core/environment.js";
 import { firstEnable, readFirstEnabled } from "../../src/core/first-enable.js";
@@ -193,23 +194,42 @@ describe("first enable with existing remote content for the env", () => {
 	});
 
 	describe("after a disable", () => {
-		const local = (name: string) => path.join(fx.home, ".codex", name);
+		const local = (p: string) => path.join(fx.home, `.${p}`);
+		const readLocal = (p: string) => fs.readFile(local(p), "utf-8");
 		const remoteFile = async (p: string): Promise<string> =>
 			(await exec("git", ["show", `main:${p}`], { cwd: fx.remoteDir })).stdout;
+		const write = async (root: string, p: string, content: string) => {
+			await fs.mkdir(path.dirname(path.join(root, p)), { recursive: true });
+			await fs.writeFile(path.join(root, p), content);
+		};
 
-		/** Codex was synced here, then disabled; meanwhile machine A changed and added files. */
+		/**
+		 * Claude and Codex were synced here, then Codex was disabled. Meanwhile machine A changed,
+		 * added and deleted files of both.
+		 */
 		async function missUpdates(advanceClone: boolean): Promise<void> {
-			await fs.writeFile(local("config.toml"), 'model = "old"\n');
-			await handlePull({ repoPath: fx.repoDir, noProvision: true });
-			expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("codex");
+			await enable("claude", "codex");
+			for (const p of ["claude/CLAUDE.md", "claude/agents/gone.md"]) {
+				await write(fx.home, `.${p}`, "old\n");
+			}
+			await write(fx.home, ".codex/config.toml", 'model = "old"\n');
+			await write(fx.home, ".codex/automations/gone.md", "old\n");
+			await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+			expect(await remoteTree()).toContain("codex/automations/gone.md");
+			expect(await remoteTree()).toContain("claude/agents/gone.md");
 			await enable("claude");
 			await handlePull({ repoPath: fx.repoDir, noProvision: true });
 			expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual(["claude"]);
 
 			const other = path.join(fx.home, "..", "machine-a");
 			await exec("git", ["clone", fx.remoteDir, other]);
-			await fs.writeFile(path.join(other, "codex", "config.toml"), 'model = "new"\n');
-			await fs.writeFile(path.join(other, "codex", "hooks.json"), '{"from":"machine A"}\n');
+			await write(other, "claude/CLAUDE.md", "new\n");
+			await write(other, "claude/agents/added.md", "machine A\n");
+			await write(other, "codex/config.toml", 'model = "new"\n');
+			await write(other, "codex/hooks.json", '{"from":"machine A"}\n');
+			await exec("git", ["rm", "-q", "claude/agents/gone.md", "codex/automations/gone.md"], {
+				cwd: other,
+			});
 			await exec("git", ["add", "-A"], { cwd: other });
 			await exec("git", ["commit", "-m", "from A"], { cwd: other });
 			await exec("git", ["push", "origin", "main"], { cwd: other });
@@ -228,24 +248,81 @@ describe("first enable with existing remote content for the env", () => {
 			await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
 			process.exitCode = undefined;
 
-			expect(await remoteFile("codex/config.toml")).toContain("new");
-			expect(await remoteFile("codex/hooks.json")).toContain("machine A");
-			expect(await fs.readFile(local("config.toml"), "utf-8")).toContain("new");
-			expect(await fs.readFile(local("hooks.json"), "utf-8")).toContain("machine A");
+			for (const read of [remoteFile, readLocal]) {
+				expect(await read("claude/CLAUDE.md")).toBe("new\n");
+				expect(await read("claude/agents/added.md")).toBe("machine A\n");
+				expect(await read("codex/config.toml")).toContain("new");
+				expect(await read("codex/hooks.json")).toContain("machine A");
+				await expect(read("claude/agents/gone.md")).rejects.toThrow();
+				await expect(read("codex/automations/gone.md")).rejects.toThrow();
+			}
+			expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual(["claude", "codex"]);
 		});
 
-		it("saves local edits in the backup and is a normal tool afterwards", async () => {
+		it("saves local edits in the backup, keeps new files, and is a normal tool afterwards", async () => {
 			await missUpdates(true);
-			await fs.writeFile(local("config.toml"), 'model = "mine"\n');
+			await write(fx.home, ".codex/config.toml", 'model = "mine"\n');
+			await write(fx.home, ".codex/automations/mine.md", "mine\n");
 			const { backupDir } = await handlePull({ repoPath: fx.repoDir, noProvision: true });
 			expect(await fs.readFile(path.join(backupDir, "codex", "config.toml"), "utf-8")).toContain(
 				"mine",
 			);
+			expect(await readLocal("codex/automations/mine.md")).toBe("mine\n");
 
-			await fs.writeFile(local("config.toml"), 'model = "edited"\n');
+			await write(fx.home, ".codex/config.toml", 'model = "edited"\n');
 			await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
 			process.exitCode = undefined;
 			expect(await remoteFile("codex/config.toml")).toContain("edited");
+		});
+
+		it("stops the push when another tool was changed on both sides", async () => {
+			await missUpdates(false);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const before = await remoteHead();
+			const result = await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+			process.exitCode = undefined;
+			expect(result.errors?.conflicts).toContain("claude/CLAUDE.md");
+			expect(await remoteHead()).toBe(before);
+			expect(await readLocal("claude/CLAUDE.md")).toBe("mine\n");
+		});
+
+		it("reports that conflict on pull too", async () => {
+			await missUpdates(false);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const result = await handlePull({ repoPath: fx.repoDir, noProvision: true });
+			process.exitCode = undefined;
+			expect(result.conflicts?.map((c) => c.path)).toEqual(["claude/CLAUDE.md"]);
+		});
+
+		it("stops a background tick on that conflict", async () => {
+			await missUpdates(false);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const before = await remoteHead();
+			const result = await tick({ repoDir: fx.repoDir });
+			expect(result).toEqual({ kind: "conflict", files: ["claude/CLAUDE.md"] });
+			expect(await remoteHead()).toBe(before);
+		});
+
+		it("still catches up when the recorded commit no longer exists", async () => {
+			await missUpdates(true);
+			const file = path.join(process.env.XDG_STATE_HOME as string, "ai-sync", "first-enable.json");
+			const state = JSON.parse(await fs.readFile(file, "utf-8"));
+			expect(state.disabled.codex).toMatch(/^[0-9a-f]{40}$/);
+			state.disabled.codex = "0".repeat(40);
+			await fs.writeFile(file, JSON.stringify(state));
+			await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+			process.exitCode = undefined;
+			expect(await remoteFile("codex/config.toml")).toContain("new");
+		});
+
+		it("is scanned and pushed when the repo has no files for it", async () => {
+			await missUpdates(true);
+			await exec("git", ["rm", "-rq", "codex"], { cwd: fx.repoDir });
+			await exec("git", ["commit", "-m", "drop codex"], { cwd: fx.repoDir });
+			await exec("git", ["push", "origin", "main"], { cwd: fx.repoDir });
+			await handlePull({ repoPath: fx.repoDir, noProvision: true });
+			process.exitCode = undefined;
+			expect(await remoteFile("codex/config.toml")).toContain("old");
 		});
 	});
 

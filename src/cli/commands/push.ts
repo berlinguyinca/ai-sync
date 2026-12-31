@@ -4,7 +4,7 @@ import { getEnabledEnvironmentInstances } from "../../core/env-config.js";
 import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import type { SecretFinding } from "../../core/secret-scan.js";
-import type { SyncPushResult } from "../../core/sync-engine.js";
+import type { FileChange, SyncPushResult } from "../../core/sync-engine.js";
 import { syncPush } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
 import { printFileChanges, printSkippedLinks } from "../format.js";
@@ -37,9 +37,26 @@ export async function handlePush(options: PushOptions): Promise<SyncPushResult> 
 			async (): Promise<SyncPushResult> => {
 				// Same first-enable gate as pull: never push an env that was not migrated or is blocked.
 				const first = options.dryRun
-					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
+					? {
+							pullable: enabled,
+							errors: {} as Record<string, string>,
+							notes: [] as string[],
+							conflicts: [] as FileChange[],
+						}
 					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
 				for (const note of first.notes) console.log(pc.yellow(note));
+				if (first.conflicts.length > 0) {
+					const files = first.conflicts.map((c) => c.path).join(", ");
+					return {
+						filesUpdated: 0,
+						pushed: false,
+						message: "Nothing pushed: changed here and on another machine.",
+						fileChanges: [],
+						errors: {
+							conflicts: `${files}. The local version was kept; push again to publish it.`,
+						},
+					};
+				}
 				const blocked = Object.keys(first.errors).length > 0;
 				if (
 					blocked &&

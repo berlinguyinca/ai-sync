@@ -250,3 +250,26 @@ export async function hasRemote(repoPath: string): Promise<boolean> {
 	const remotes = await getRemotes(repoPath);
 	return remotes.length > 0;
 }
+
+/** Commit the clone is at, or "" when it has none. */
+export async function headCommit(repoPath: string): Promise<string> {
+	return gitClient(repoPath)
+		.revparse(["--verify", "-q", "HEAD"])
+		.then((out) => out.trim())
+		.catch(() => "");
+}
+
+/** Contents of the files under `dir` at `commit`, keyed by path relative to `dir`. */
+export async function readTreeAt(
+	repoPath: string,
+	commit: string,
+	dir: string,
+): Promise<Map<string, string>> {
+	const git = gitClient(repoPath);
+	const names = await git.raw(["ls-tree", "-r", "-z", "--name-only", commit, "--", `${dir}/`]);
+	const contents = new Map<string, string>();
+	for (const name of names.split("\0").filter((n) => n !== "")) {
+		contents.set(name.slice(dir.length + 1), await git.raw(["show", `${commit}:${name}`]));
+	}
+	return contents;
+}

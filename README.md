@@ -307,8 +307,9 @@ because enabling it publishes its config to the sync repo. What the next command
   blocks that tool (nothing is pushed or pulled for it); the command says so and exits 1.
 - **The repo already has files for it** (from another machine): they are pulled. `ai-sync pull`
   pushes nothing in this case; `ai-sync push` then scans and publishes your local differences.
-- **The tool was enabled here before and then disabled:** the repo's version of every file wins,
-  because your local files may be out of date. Your versions are saved in the pull's backup.
+- **The tool was enabled here before and then disabled:** the repo's version of every file wins
+  (files deleted there are deleted here), because your local files may be out of date. Your versions
+  are saved in the pull's backup. The other enabled tools are pulled at the same time.
 
 Every `push` secret-scans the changed files of all enabled tools, and a finding stops that push.
 
