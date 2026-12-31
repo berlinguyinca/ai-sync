@@ -21,7 +21,12 @@ async function readAll(stateDir: string = getStateDir()): Promise<HeldConflicts>
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
 		throw err;
 	}
-	const parsed: unknown = JSON.parse(text);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		parsed = null;
+	}
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		throw new Error(`${path.join(stateDir, FILE)} is not a JSON object`);
 	}
@@ -35,11 +40,12 @@ async function readAll(stateDir: string = getStateDir()): Promise<HeldConflicts>
 
 /**
  * Held paths of one sync repo in its current layout: a v1 path recorded before a migration to v2
- * is returned under `claude/`. Unreadable state throws: it must not count as "none".
+ * is returned under `claude/`. The sync engine handles every other version as flat. Unreadable
+ * state throws: it must not count as "none".
  */
 export async function readHeld(syncRepoDir: string): Promise<string[]> {
 	const held = (await readAll())[await fs.realpath(syncRepoDir)] ?? [];
-	if (held.length === 0 || (await detectRepoVersion(syncRepoDir)) === 1) return held;
+	if (held.length === 0 || (await detectRepoVersion(syncRepoDir)) !== 2) return held;
 	return held.map((p) => (getEnvironmentById(p.split("/")[0] ?? "") ? p : `claude/${p}`));
 }
 

@@ -1121,13 +1121,15 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 				const prePull = prePullContents.get(env.id) ?? new Map<string, string>();
 
 				let repoFiles: string[] = [];
-				if (!(await pathExists(repoSubdir, "repo directory", fsConstants.F_OK, "pull"))) {
+				const inRepo = await pathExists(repoSubdir, "repo directory", fsConstants.F_OK, "pull");
+				// Git drops an empty directory: a held file may be the last one the remote deleted.
+				if (!inRepo && !heldBefore.some((p) => p.startsWith(`${env.id}/`))) {
 					// No files for this environment in repo
 					perEnvironment[env.id] = { filesApplied: 0, fileChanges: [] };
 					continue;
 				}
 				const skipped: string[] = [];
-				repoFiles = await scanDirectory(repoSubdir, allowlistFn, skipped);
+				if (inRepo) repoFiles = await scanDirectory(repoSubdir, allowlistFn, skipped);
 				for (const s of skipped) skippedLinks.push(`${env.id}: ${s}`);
 
 				verboseLog(options, `Found ${repoFiles.length} files in repo for ${env.id}`);
@@ -1484,8 +1486,9 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		totalApplied = repoFiles.length;
 	}
 
-	// Recorded while the journal is open: a crash in between is recovered by the next pull.
-	if (!options.dryRun) {
+	// Recorded whenever the clone moved (a flat repo moves on a dry run too), while the journal is
+	// open: a crash in between is recovered by the next pull.
+	if (journalOpen) {
 		await addHeld(syncRepoDir, [
 			...allConflicts.map((c) => c.path),
 			...allStaged.map((s) => (version === 2 ? `${s.envName}/${s.relativePath}` : s.relativePath)),

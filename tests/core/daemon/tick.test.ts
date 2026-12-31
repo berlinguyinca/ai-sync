@@ -361,6 +361,47 @@ describe("daemon tick", () => {
 			expect(await git(fx.remoteDir, "show", "main:claude/CLAUDE.md")).toContain("from B");
 		});
 
+		it("stays held in a v3 sync repo", async () => {
+			await tickOn(a);
+			await fs.writeFile(path.join(a.repoDir, ".sync-version"), "3\n");
+			await git(a.repoDir, "add", ".sync-version");
+			await git(a.repoDir, "commit", "-m", "v3");
+			await git(a.repoDir, "push", "origin", "main");
+			await diverge();
+			for (let i = 0; i < 2; i++) {
+				expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["CLAUDE.md"] });
+			}
+			expect(await published()).toContain("from B");
+		});
+
+		it("v2: a forced pull settles a file whose tool has no files left in the repo", async () => {
+			await fs.writeFile(claudeMd(a), "base\n");
+			await tickOn(a);
+			await as(a, () => migrateToV2(a.repoDir));
+			await tickOn(a);
+			await fs.writeFile(claudeMd(a), "from A\n");
+			await git(b.repoDir, "pull", "-q", "origin", "main");
+			await git(b.repoDir, "rm", "-rq", "claude");
+			await git(b.repoDir, "commit", "-m", "drop claude files");
+			await git(b.repoDir, "push", "origin", "main");
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true }));
+			const file = path.join(a.home, ".local", "state", "ai-sync", "held-conflicts.json");
+			await fs.mkdir(path.dirname(file), { recursive: true });
+			const repo = await fs.realpath(a.repoDir);
+			await fs.writeFile(file, JSON.stringify({ [repo]: ["claude/CLAUDE.md"] }));
+			expect((await tickOn(a)).kind).toBe("conflict");
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, force: true }));
+			await expect(fs.access(claudeMd(a))).rejects.toThrow();
+			expect((await tickOn(a)).kind).not.toBe("conflict");
+		});
+
+		it("is held when a dry-run pull of a flat repo saw the conflict first", async () => {
+			await diverge();
+			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, dryRun: true }));
+			expect((await tickOn(a)).kind).toBe("conflict");
+			expect(await published()).toContain("from B");
+		});
+
 		it("reports a secret first: it stops the push whatever happens to the conflict", async () => {
 			await diverge();
 			await tickOn(a);
@@ -389,7 +430,9 @@ describe("daemon tick", () => {
 			const file = path.join(a.home, ".local", "state", "ai-sync", "held-conflicts.json");
 			await fs.writeFile(file, "{ broken");
 			const before = await remoteHead();
-			expect((await tickOn(a)).kind).toBe("error");
+			const result = await tickOn(a);
+			expect(result.kind).toBe("error");
+			expect(JSON.stringify(result)).toContain("held-conflicts.json");
 			expect(await remoteHead()).toBe(before);
 			const summary = await as(a, () => daemonSummary({ platform: "win32" }));
 			expect(summary.warnings.join()).toContain("held conflicts");
