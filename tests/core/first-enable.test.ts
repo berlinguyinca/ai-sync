@@ -192,6 +192,25 @@ describe("first enable with existing remote content for the env", () => {
 		expect(result.fileChanges.map((c) => c.path)).toEqual(["codex/hooks.json"]);
 	});
 
+	it("pulls first again after a disable, so files added meanwhile survive the next push", async () => {
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+		await handlePull({ repoPath: fx.repoDir, noProvision: true });
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("codex");
+
+		await enable("claude");
+		await publishCodexFromOtherMachine();
+		await handlePull({ repoPath: fx.repoDir, noProvision: true });
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toEqual(["claude"]);
+
+		await enable("claude", "codex");
+		await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+		process.exitCode = undefined;
+		expect(await remoteTree()).toContain("codex/hooks.json");
+		expect(await fs.readFile(path.join(fx.home, ".codex", "hooks.json"), "utf-8")).toContain(
+			"machine A",
+		);
+	});
+
 	it("push never prunes another machine's content for a newly enabled env", async () => {
 		await publishCodexFromOtherMachine();
 		await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });

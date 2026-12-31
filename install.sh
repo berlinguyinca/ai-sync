@@ -326,7 +326,7 @@ echo "  1) Claude Code only (default)"
 echo "  2) OpenCode only"
 echo "  3) Codex only"
 echo "  4) Antigravity only"
-echo "  5) Every supported tool installed on this machine now"
+echo "  5) Claude Code + every other tool installed now (except Antigravity)"
 echo "  6) Claude Code + OpenCode"
 ENV_CHOICE=$(prompt "Choose" "1")
 

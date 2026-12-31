@@ -48,12 +48,26 @@ export async function readFirstEnabled(ctx: FirstEnableContext): Promise<string[
 
 async function recordFirstEnabled(id: string, ctx: FirstEnableContext): Promise<void> {
 	const enabled = await readFirstEnabled(ctx);
-	if (enabled.includes(id)) return;
+	if (!enabled.includes(id)) await writeFirstEnabled([...enabled, id], ctx);
+}
+
+/**
+ * Forgets environments that are no longer enabled. While disabled they miss what other machines
+ * publish, so enabling one again must pull first, like the first time; otherwise the next push
+ * would delete those files from the repo.
+ */
+async function forgetDisabled(enabledIds: string[], ctx: FirstEnableContext): Promise<void> {
+	const recorded = await readFirstEnabled(ctx);
+	const kept = recorded.filter((id) => enabledIds.includes(id));
+	if (kept.length < recorded.length) await writeFirstEnabled(kept, ctx);
+}
+
+async function writeFirstEnabled(enabled: string[], ctx: FirstEnableContext): Promise<void> {
 	const file = stateFilePath(ctx);
 	await fs.mkdir(path.dirname(file), { recursive: true });
 	const tmp = `${file}.tmp-${process.pid}`;
 	try {
-		await fs.writeFile(tmp, `${JSON.stringify({ enabled: [...enabled, id] }, null, 2)}\n`, {
+		await fs.writeFile(tmp, `${JSON.stringify({ enabled }, null, 2)}\n`, {
 			mode: 0o600,
 		});
 		await fs.rename(tmp, file);
@@ -193,6 +207,7 @@ export interface FirstEnableGate {
 }
 
 /**
+ * `environments` must be all enabled environments, also when `filterEnv` narrows the run.
  * Migrates not-yet-recorded environments (scan, then push) before a pull can touch them.
  * An environment that is blocked by a secret finding or fails to migrate is left out of
  * the run and reported in `errors`. Shared by `pull` and the daemon tick so neither can
@@ -211,6 +226,10 @@ export async function gateFirstEnables(
 		notes: [],
 		pulls: [],
 	};
+	await forgetDisabled(
+		environments.map((env) => env.id),
+		{ syncRepoDir },
+	);
 	for (const env of environments) {
 		if (filterEnv !== undefined && env.id !== filterEnv) {
 			gate.pullable.push(env);
