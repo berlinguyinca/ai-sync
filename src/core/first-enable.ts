@@ -300,7 +300,14 @@ export async function gateFirstEnables(
 		environments.map((env) => env.id),
 		{ syncRepoDir },
 	);
-	for (const env of environments) {
+	// Re-enabled environments go first: catching up moves the clone, and the others must be judged
+	// against what it holds afterwards.
+	const { disabled } = await readState({ syncRepoDir });
+	const ordered = [
+		...environments.filter((env) => env.id in disabled),
+		...environments.filter((env) => !(env.id in disabled)),
+	];
+	for (const env of ordered) {
 		if (filterEnv !== undefined && env.id !== filterEnv) {
 			gate.pullable.push(env);
 			continue;

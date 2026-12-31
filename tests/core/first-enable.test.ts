@@ -329,6 +329,27 @@ describe("first enable with existing remote content for the env", () => {
 			expect(await readLocal("claude/CLAUDE.md")).toBe("new\n");
 		});
 
+		it.each([
+			["push"],
+			["tick"],
+		])("%s keeps the files of a tool enabled for the first time", async (cmd) => {
+			await missUpdates(false);
+			const other = path.join(fx.home, "..", "machine-a");
+			await write(other, "opencode/agents/added.md", "machine A\n");
+			await write(other, "opencode/opencode.json", '{"from":"machine A"}\n');
+			await exec("git", ["add", "-A"], { cwd: other });
+			await exec("git", ["commit", "-m", "opencode from A"], { cwd: other });
+			await exec("git", ["push", "origin", "main"], { cwd: other });
+			await write(fx.home, ".config/opencode/opencode.json", '{"from":"here"}\n');
+			await enable("claude", "opencode", "codex");
+
+			if (cmd === "push") await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+			else await tick({ repoDir: fx.repoDir });
+			process.exitCode = undefined;
+			expect(await remoteFile("opencode/agents/added.md")).toBe("machine A\n");
+			expect(await readLocal("config/opencode/agents/added.md")).toBe("machine A\n");
+		});
+
 		it("still catches up when the recorded commit no longer exists", async () => {
 			await missUpdates(true);
 			const file = path.join(process.env.XDG_STATE_HOME as string, "ai-sync", "first-enable.json");
