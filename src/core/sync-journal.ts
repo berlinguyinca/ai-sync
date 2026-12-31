@@ -177,6 +177,28 @@ export async function advanceJournal(phase: JournalPhase, backupDir?: string): P
 	await writeJournal({ ...current, phase, ...(backupDir === undefined ? {} : { backupDir }) });
 }
 
+/**
+ * Undoes the git part of a pull that is still running, before it wrote any local file: moves
+ * the branch from `rebasedHead` back to the journal's `preHead` and clears the journal.
+ *
+ * Unlike `recoverIfInterrupted`, this knows that HEAD is what this very run produced, so the
+ * commits it drops are only remote ones and rebased copies of commits in `preHead`. It is
+ * therefore not blocked by untracked files, and `--keep` preserves uncommitted edits. Throws,
+ * leaving the journal in place, when HEAD or the branch moved or git refuses the reset.
+ */
+export async function rollBackPull(repoDir: string, rebasedHead: string): Promise<void> {
+	const journal = await readJournal();
+	if (journal === null || journal.op !== "pull") throw new Error("No pull to roll back");
+	const git = simpleGit(repoDir);
+	const branch = await currentBranch(git);
+	const head = (await git.revparse(["HEAD"])).trim();
+	if (head !== rebasedHead || (journal.branch !== undefined && branch !== journal.branch)) {
+		throw new Error("The sync repo changed while the pull was running");
+	}
+	await git.raw(["reset", "--keep", journal.preHead]);
+	await clearJournal();
+}
+
 /** Removes the journal; a missing journal is not an error. */
 export async function clearJournal(): Promise<void> {
 	await fs.rm(getJournalPath(), { force: true });

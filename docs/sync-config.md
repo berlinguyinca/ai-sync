@@ -113,7 +113,7 @@ If a host was missed, either update its CLI or remove `exclude` from the config.
 
 With `verify` set, `ai-sync pull` checks that the pulled configuration loads
 (see [`verify.md`](verify.md)). On errors it prints them, prints where the
-pre-pull backup is, and exits 1. It never rolls back automatically. `--dry-run`
+pre-pull backup is (if the pull took one), and exits 1. It never rolls back automatically. `--dry-run`
 never verifies.
 
 ## Errors

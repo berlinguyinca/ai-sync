@@ -1063,7 +1063,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 		// Phase 2: Pull
 		if (!options.dryRun) {
-			await assertBackupPossible(sources);
+			await assertBackupPossible(backupBaseDir, sources);
 
 			// Fetch + rebase under the journal; a conflict stops before any local write
 			verboseLog(options, "Pulling from remote...");
@@ -1339,19 +1339,18 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 				listFiles: () => scanDirectory(claudeDir, makeDefaultAllowlistFn(syncConfig)),
 			},
 		];
+		const backupBaseDir = hasOldBackupDir
+			? oldBackupDir
+			: path.join(path.dirname(syncRepoDir), ".ai-sync-backups");
 		// Backed up only right before the first local write (see the v2 branch above).
-		const flatBackup = new PullBackup(
-			syncRepoDir,
-			hasOldBackupDir ? oldBackupDir : path.join(path.dirname(syncRepoDir), ".ai-sync-backups"),
-			sources,
-		);
+		const flatBackup = new PullBackup(syncRepoDir, backupBaseDir, sources);
 		backup = flatBackup;
 		const applyFile = async (srcPath: string, destPath: string, content: string) => {
 			await flatBackup.ensure();
 			await fs.mkdir(path.dirname(destPath), { recursive: true });
 			await writeFilePreservingMode(srcPath, destPath, content);
 		};
-		await assertBackupPossible(sources);
+		await assertBackupPossible(backupBaseDir, sources);
 
 		// Fetch + rebase under the journal; a conflict stops before any local write
 		verboseLog(options, "Pulling from remote...");
@@ -1506,7 +1505,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		filesApplied: totalApplied,
 		message: options.dryRun
 			? `Dry run: ${allFileChanges.length} file(s) would be applied${conflictSuffix}`
-			: allFileChanges.length === 0
+			: allFileChanges.length === 0 && backupDir === "" && !hasErrors
 				? `No local files changed; no backup needed${conflictSuffix}`
 				: `Applied ${totalApplied} files from remote.${
 						backupDir === "" ? "" : ` Backup at: ${backupDir}`

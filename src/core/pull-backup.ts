@@ -1,7 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { gitClient } from "../git/client.js";
 import { errCode, SyncError } from "./errors.js";
-import { advanceJournal, recoverIfInterrupted } from "./sync-journal.js";
+import { advanceJournal, rollBackPull } from "./sync-journal.js";
 
 /** One config directory a pull may change. */
 export interface PullBackupSource {
@@ -22,11 +23,15 @@ function backupFailure(label: string, err: unknown): PullBackupError {
 }
 
 /**
- * Checks that every existing config file can be read, without copying anything. Runs before
- * any git operation, so a config that cannot be backed up stops the pull while the sync repo
- * is still untouched.
+ * Checks that `baseDir` can hold a backup and that every existing config file can be read,
+ * without creating or copying anything. Runs before any git operation, so a config that
+ * cannot be backed up stops the pull while the sync repo is still untouched.
  */
-export async function assertBackupPossible(sources: PullBackupSource[]): Promise<void> {
+export async function assertBackupPossible(
+	baseDir: string,
+	sources: PullBackupSource[],
+): Promise<void> {
+	await assertWritableDir(baseDir);
 	for (const source of sources) {
 		try {
 			for (const file of await source.listFiles()) {
@@ -35,6 +40,21 @@ export async function assertBackupPossible(sources: PullBackupSource[]): Promise
 		} catch (err) {
 			throw err instanceof SyncError ? err : backupFailure(source.label, err);
 		}
+	}
+}
+
+/** Checks `dir`, or its nearest existing parent when it does not exist yet. */
+async function assertWritableDir(dir: string): Promise<void> {
+	try {
+		// The trailing separator makes a plain file fail with ENOTDIR.
+		await fs.access(`${dir}${path.sep}`, fs.constants.W_OK | fs.constants.X_OK);
+	} catch (err) {
+		const parent = path.dirname(dir);
+		if (errCode(err) === "ENOENT" && parent !== dir) return assertWritableDir(parent);
+		throw new PullBackupError(
+			`pull: backup of local config failed: cannot write to ${dir} (${errCode(err)})`,
+			{ cause: err },
+		);
 	}
 }
 
@@ -57,6 +77,7 @@ export class PullBackup {
 	async ensure(): Promise<void> {
 		if (this.taken) return;
 		const target = path.join(this.baseDir, new Date().toISOString().replace(/[:.]/g, "-"));
+		const rebasedHead = (await gitClient(this.syncRepoDir).revparse(["HEAD"])).trim();
 		try {
 			if (await this.copyTo(target)) {
 				// Recorded before the first write, so a crash report can name the backup.
@@ -66,11 +87,18 @@ export class PullBackup {
 			this.taken = true;
 		} catch (err) {
 			await fs.rm(target, { recursive: true, force: true }).catch(() => undefined);
+			const failure = err instanceof PullBackupError ? err : backupFailure("local config", err);
 			// The repo already holds the remote state but no local file was written. Put it back,
 			// or the next pull would take the unapplied update for a local edit and skip it.
-			// If this fails too, the journal stays and the next pull recovers from it.
-			await recoverIfInterrupted(this.syncRepoDir).catch(() => undefined);
-			throw err instanceof PullBackupError ? err : backupFailure("local config", err);
+			try {
+				await rollBackPull(this.syncRepoDir, rebasedHead);
+			} catch {
+				throw new PullBackupError(
+					`${failure.message}. The sync repo at ${this.syncRepoDir} could not be put back: it holds remote changes that were not applied to your local files. Fix the cause, then check with "ai-sync status"; "ai-sync pull --force" applies them but overwrites local edits`,
+					{ cause: err },
+				);
+			}
+			throw failure;
 		}
 	}
 

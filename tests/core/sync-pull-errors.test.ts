@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeEnvironment } from "../../src/core/environment.js";
+import { PullBackup, PullBackupError } from "../../src/core/pull-backup.js";
 import { SyncError, syncPull, syncStatus } from "../../src/core/sync-engine.js";
-import { readJournal } from "../../src/core/sync-journal.js";
+import { beginJournal, readJournal } from "../../src/core/sync-journal.js";
 import { gitClient } from "../../src/git/client.js";
 import { createSyncFixture, type SyncFixture } from "../helpers/git-fixture.js";
 
@@ -268,6 +269,68 @@ describe("syncPull backs up only when it changes local files", () => {
 		await fs.chmod(backupBase, 0o755);
 		await syncPull(opts());
 		expect(await fs.readFile(path.join(claudeDir, "CLAUDE.md"), "utf-8")).toBe("two\n");
+	});
+});
+
+describe("PullBackup.ensure", () => {
+	/** A pull that already moved the repo to a new commit but applied nothing locally yet. */
+	async function pullInProgress() {
+		await write(path.join(claudeDir, "CLAUDE.md"), "local\n");
+		const preHead = await head();
+		await beginJournal(
+			{ op: "pull", startedAt: new Date().toISOString(), preHead, phase: "applying" },
+			fx.repoDir,
+		);
+		await write(path.join(fx.repoDir, "CLAUDE.md"), "remote\n");
+		await gitClient(fx.repoDir).add("CLAUDE.md");
+		await gitClient(fx.repoDir).commit("remote");
+		const source = {
+			label: "claude",
+			dir: claudeDir,
+			subdir: "claude",
+			listFiles: () => fs.readdir(claudeDir),
+		};
+		return { preHead, source, backup: new PullBackup(fx.repoDir, backupBase, [source]) };
+	}
+
+	it("records the backup in the journal before the first write", async () => {
+		const { backup } = await pullInProgress();
+		await backup.ensure();
+		expect(backup.dir).not.toBe("");
+		expect((await readJournal())?.backupDir).toBe(backup.dir);
+	});
+
+	it("takes no backup when there is no local file", async () => {
+		const { backup } = await pullInProgress();
+		await fs.rm(path.join(claudeDir, "CLAUDE.md"));
+		await backup.ensure();
+		expect(backup.dir).toBe("");
+		expect(await backups()).toEqual([]);
+	});
+
+	it("puts the repo back after a failed copy, keeping untracked files", async () => {
+		const { preHead, source, backup } = await pullInProgress();
+		await write(path.join(fx.repoDir, "untracked.txt"), "mine\n");
+		source.listFiles = async () => ["CLAUDE.md", "vanished.md"];
+
+		expect(await rejection(backup.ensure())).toBeInstanceOf(PullBackupError);
+
+		expect(await head()).toBe(preHead);
+		expect(await readJournal()).toBeNull();
+		expect(await backups()).toEqual([]);
+		expect(await fs.readFile(path.join(fx.repoDir, "untracked.txt"), "utf-8")).toBe("mine\n");
+	});
+
+	it("says so and keeps the journal when the repo cannot be put back", async () => {
+		const { source, backup } = await pullInProgress();
+		await write(path.join(fx.repoDir, "CLAUDE.md"), "uncommitted\n");
+		source.listFiles = async () => ["vanished.md"];
+
+		const err = await rejection(backup.ensure());
+
+		expect((err as Error).message).toContain("could not be put back");
+		expect(await readJournal()).not.toBeNull();
+		expect(await fs.readFile(path.join(fx.repoDir, "CLAUDE.md"), "utf-8")).toBe("uncommitted\n");
 	});
 });
 

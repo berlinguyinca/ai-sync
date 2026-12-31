@@ -245,7 +245,7 @@ export function registerPullCommand(program: Command): void {
 										`Verification failed. Nothing was rolled back.${
 											result.backupDir
 												? ` Restore the pre-pull files from the backup at ${result.backupDir} if needed.`
-												: " This pull changed no local files, so it took no backup."
+												: " This pull took no backup: it changed no local files, or there were none to back up."
 										}`,
 									),
 								);
