@@ -2,8 +2,9 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { handlePull } from "../../src/cli/commands/pull.js";
+import { handlePull, registerPullCommand } from "../../src/cli/commands/pull.js";
 import { handlePush } from "../../src/cli/commands/push.js";
 import { getEnabledEnvironments } from "../../src/core/env-config.js";
 import { getEnvironmentById } from "../../src/core/environment.js";
@@ -38,6 +39,7 @@ beforeEach(async () => {
 	process.env.PI_CODING_AGENT_DIR = path.join(fx.home, ".pi", "agent");
 	process.env.AI_SYNC_INSTALL_DIR = path.join(fx.home, "install");
 	await fs.mkdir(process.env.AI_SYNC_INSTALL_DIR, { recursive: true });
+	await enable("claude", "codex");
 	// A v2 multi-environment repo, pushed to the remote.
 	await fs.writeFile(path.join(fx.repoDir, ".sync-version"), "2\n");
 	await exec("git", ["add", ".sync-version"], { cwd: fx.repoDir });
@@ -53,28 +55,26 @@ afterEach(async () => {
 	await fx.cleanup();
 });
 
-describe("getEnabledEnvironments auto-enable", () => {
-	it("adds codex when ~/.codex exists although .environments.json lists only claude", async () => {
-		await fs.writeFile(
-			path.join(process.env.AI_SYNC_INSTALL_DIR as string, ".environments.json"),
-			JSON.stringify(["claude"]),
-		);
-		expect(getEnabledEnvironments()).toEqual(["claude", "codex"]);
-	});
+async function enable(...ids: string[]): Promise<void> {
+	await fs.writeFile(
+		path.join(process.env.AI_SYNC_INSTALL_DIR as string, ".environments.json"),
+		JSON.stringify(ids),
+	);
+}
 
-	it("enables antigravity only when listed explicitly", async () => {
-		const antigravity = getEnvironmentById("antigravity");
-		await fs.mkdir(antigravity?.getConfigDir() as string, { recursive: true });
-		expect(getEnabledEnvironments()).not.toContain("antigravity");
-		await fs.writeFile(
-			path.join(process.env.AI_SYNC_INSTALL_DIR as string, ".environments.json"),
-			JSON.stringify(["claude", "antigravity"]),
-		);
-		expect(getEnabledEnvironments()).toContain("antigravity");
-	});
+describe("installed but not enabled harnesses", () => {
+	it("are neither enabled, pulled nor pushed", async () => {
+		await enable("claude");
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), 'model = "x"\n');
+		expect(getEnabledEnvironments()).toEqual(["claude"]);
 
-	it("does not enable harnesses whose config dir is absent", () => {
-		expect(getEnabledEnvironments()).toEqual(["claude", "codex"]);
+		await handlePull({ repoPath: fx.repoDir, noProvision: true });
+		await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+		process.exitCode = undefined;
+
+		const tree = await exec("git", ["ls-tree", "-r", "--name-only", "main"], { cwd: fx.remoteDir });
+		expect(tree.stdout).not.toContain("codex/");
+		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).not.toContain("codex");
 	});
 });
 
@@ -154,6 +154,29 @@ describe("first enable with existing remote content for the env", () => {
 			"machine A",
 		);
 		expect(await readFirstEnabled({ syncRepoDir: fx.repoDir })).toContain("codex");
+	});
+
+	it("is not blocked by a local secret, because nothing is pushed", async () => {
+		await publishCodexFromOtherMachine();
+		const cfg = path.join(fx.home, ".codex", "config.toml");
+		await fs.writeFile(cfg, `token = "${TOKEN}"\n`);
+		const before = await remoteHead();
+
+		expect((await firstEnable(codex(), { syncRepoDir: fx.repoDir })).kind).toBe("pulled-first");
+		expect(await remoteHead()).toBe(before);
+		expect(await fs.readFile(cfg, "utf-8")).toContain(TOKEN);
+
+		// The secret still never leaves the machine: push scans on its own.
+		await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+		process.exitCode = undefined;
+		expect(await remoteHead()).toBe(before);
+	});
+
+	it("reports the backup its own pull took", async () => {
+		await publishCodexFromOtherMachine();
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true });
+		process.exitCode = undefined;
+		expect(await fs.readdir(path.join(result.backupDir, "codex"))).toContain("config.toml");
 	});
 
 	it("push never prunes another machine's content for a newly enabled env", async () => {
@@ -259,5 +282,26 @@ describe("handlePull first-enable ordering", () => {
 		process.exitCode = undefined;
 		expect(result.filesApplied).toBe(0);
 		expect(result.errors?.["first-enable:codex"]).toBeDefined();
+	});
+});
+
+describe("pull output when an environment is blocked", () => {
+	it("says what was not synced instead of 'already up to date'", async () => {
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);
+		const lines: string[] = [];
+		const { log, error } = console;
+		console.log = console.error = (...a: unknown[]) => void lines.push(a.join(" "));
+		try {
+			const program = new Command();
+			registerPullCommand(program);
+			await program.parseAsync(["node", "t", "pull", "--no-provision", "--repo-path", fx.repoDir]);
+		} finally {
+			Object.assign(console, { log, error });
+		}
+		const code = process.exitCode;
+		process.exitCode = undefined;
+		expect(code).toBe(1);
+		expect(lines.join("\n")).toContain("Pull incomplete: codex was not synced");
+		expect(lines.join("\n")).not.toContain("already up to date");
 	});
 });

@@ -73,7 +73,12 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 			syncRepoDir,
 			async () => {
 				const first = options.dryRun
-					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
+					? {
+							pullable: enabled,
+							errors: {} as Record<string, string>,
+							notes: [] as string[],
+							backupDirs: [] as string[],
+						}
 					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
 				const blocked = Object.keys(first.errors).length > 0;
 				for (const note of first.notes) console.log(pc.yellow(note));
@@ -100,7 +105,7 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 						errors: first.errors,
 					};
 				}
-				const result = await syncPull({
+				const pulled = await syncPull({
 					claudeDir: options.claudeDir ?? getClaudeDir(),
 					syncRepoDir,
 					environments: first.pullable,
@@ -110,6 +115,8 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					force: options.force,
 					noProvision: options.noProvision,
 				});
+				// A first enable may already have applied, and backed up, everything.
+				const result = { ...pulled, backupDir: pulled.backupDir || (first.backupDirs[0] ?? "") };
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
@@ -183,6 +190,14 @@ export function registerPullCommand(program: Command): void {
 					}
 					if (result.dryRun) {
 						console.log(pc.cyan(result.message));
+					} else if (result.errors && Object.keys(result.errors).length > 0) {
+						const failed = Object.keys(result.errors).map((id) => id.replace(/^first-enable:/, ""));
+						console.error(
+							pc.red(
+								`Pull incomplete: ${failed.join(", ")} was not synced (see above). ${result.fileChanges.length} changed file(s) pulled for the rest.`,
+							),
+						);
+						process.exitCode = 1;
 					} else if (result.fileChanges.length > 0) {
 						console.log(pc.green(`Pulled ${result.fileChanges.length} changed files from remote`));
 					} else {

@@ -20,9 +20,11 @@ export function registerEnvCommand(program: Command): void {
 		.action(() => {
 			const auto = isAutoDetecting();
 			if (auto) {
-				console.log(pc.dim("  Mode: auto-detect (syncing every installed tool)"));
+				console.log(
+					pc.dim("  Mode: default (Claude Code only; add others with 'ai-sync env enable <id>')"),
+				);
 			} else {
-				console.log(pc.dim("  Mode: manual (run 'ai-sync env reset' to re-enable auto-detect)"));
+				console.log(pc.dim("  Mode: manual (run 'ai-sync env reset' to go back to the default)"));
 			}
 			console.log();
 			const enabled = new Set(getEnabledEnvironments());
@@ -77,25 +79,15 @@ export function registerEnvCommand(program: Command): void {
 				return;
 			}
 			setEnabledEnvironments(updated);
-			if (getEnabledEnvironments().includes(id)) {
-				console.error(
-					pc.yellow(
-						`${env.displayName} stays enabled while its config directory exists (installed harnesses are enabled automatically)`,
-					),
-				);
-				process.exitCode = 1;
-				return;
-			}
 			console.log(pc.green(`Disabled ${env.displayName}`));
 		});
 
 	envCmd
 		.command("reset")
-		.description("Switch back to auto-detection (sync every installed tool)")
+		.description("Go back to the default (sync Claude Code only)")
 		.action(() => {
 			resetEnvironmentConfig();
-			const detected = getEnabledEnvironments();
-			console.log(pc.green("Switched to auto-detect mode"));
-			console.log(pc.dim(`  Detected environments: ${detected.join(", ")}`));
+			console.log(pc.green("Switched to the default"));
+			console.log(pc.dim(`  Enabled environments: ${getEnabledEnvironments().join(", ")}`));
 		});
 }

@@ -84,14 +84,13 @@ describe("env command logic", () => {
 	});
 
 	describe("env reset", () => {
-		it("removes config and switches back to auto-detect", () => {
+		it("removes config and switches back to claude only", () => {
 			setEnabledEnvironments(["claude"]);
 			expect(isAutoDetecting()).toBe(false);
 
 			resetEnvironmentConfig();
 			expect(isAutoDetecting()).toBe(true);
-			// Auto-detect should find at least claude
-			expect(getEnabledEnvironments()).toContain("claude");
+			expect(getEnabledEnvironments()).toEqual(["claude"]);
 		});
 	});
 
@@ -143,12 +142,12 @@ describe("env CLI wrapper (registerEnvCommand)", () => {
 			}
 		});
 
-		it("shows auto-detect mode when no explicit config", async () => {
+		it("shows default mode when no explicit config", async () => {
 			resetEnvironmentConfig();
 			await program.parseAsync(["node", "test", "env", "list"]);
 
 			const output = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
-			expect(output).toContain("auto-detect");
+			expect(output).toContain("Mode: default");
 		});
 
 		it("shows manual mode when explicit config exists", async () => {
@@ -224,7 +223,7 @@ describe("env CLI wrapper (registerEnvCommand)", () => {
 	});
 
 	describe("env reset action", () => {
-		it("resets to auto-detect and prints detected environments", async () => {
+		it("resets to the default and prints the enabled environments", async () => {
 			setEnabledEnvironments(["claude"]);
 			expect(isAutoDetecting()).toBe(false);
 
@@ -232,7 +231,7 @@ describe("env CLI wrapper (registerEnvCommand)", () => {
 
 			expect(isAutoDetecting()).toBe(true);
 			const output = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
-			expect(output).toContain("auto-detect");
+			expect(output).toContain("Switched to the default");
 		});
 	});
 });

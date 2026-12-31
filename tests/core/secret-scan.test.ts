@@ -26,6 +26,17 @@ describe("scanForSecrets", () => {
 		expect(out).not.toContain(slackToken);
 	});
 
+	it("ignores documentation placeholders but not real Slack webhooks", async () => {
+		const base = ["https://hooks.slack", ".com/services/"].join("");
+		const real = `${base}T0A1B2C3D/B0A1B2C3D/aB3dE5fG7hJ9kL1mN3pQ5rS7`;
+		const result = await scanForSecrets([
+			{ path: "doc.md", content: `URL: ${base}T00/B00/xxx...\nX="${base}T00/B00/xxx"\n` },
+			{ path: "real.md", content: `${real}\n` },
+			{ path: "partly.md", content: `${base}T00/B00/xxxaB3dE5fG7hJ9kL1mN3pQ5\n` },
+		]);
+		expect(result.findings.map((f) => f.path).sort()).toEqual(["partly.md", "real.md"]);
+	});
+
 	it("skips binary and oversized files", async () => {
 		const big = `${"x".repeat(1024 * 1024 + 1)}\n${ghToken}`;
 		const result = await scanForSecrets([

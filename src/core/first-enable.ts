@@ -17,7 +17,7 @@ export type FirstEnableResult =
 	| { kind: "already-enabled"; pushed: 0 }
 	| { kind: "pushed"; pushed: number; scanSkipped: string[] }
 	/** The repo already held this env's content: it was pulled, nothing was pushed. */
-	| { kind: "pulled-first"; pushed: 0 }
+	| { kind: "pulled-first"; pushed: 0; backupDir: string }
 	/** Scan is clean but the remote is ahead, so nothing was pushed; retried on the next run. */
 	| { kind: "deferred"; pushed: 0; reason: string }
 	| { kind: "blocked"; findings: SecretFinding[] };
@@ -105,8 +105,10 @@ async function repoHoldsContent(env: Environment, ctx: FirstEnableContext): Prom
 }
 
 /**
- * First enable of an environment on this machine: scan its mirrored local
- * files, then push them before any pull can touch them. A secret finding
+ * First enable of an environment on this machine. If the sync repo already holds its files,
+ * they are pulled and nothing is pushed, so local secrets are no reason to stop (every push
+ * scans on its own). Otherwise: scan the mirrored local files, then push them before any pull
+ * can touch them. A secret finding
  * blocks everything (nothing is staged, committed or pushed) and the env is
  * not recorded, so the next run re-scans. State: `first-enable.json`.
  */
@@ -116,11 +118,14 @@ export async function firstEnable(
 ): Promise<FirstEnableResult> {
 	if ((await readFirstEnabled(ctx)).includes(env.id)) return { kind: "already-enabled", pushed: 0 };
 
-	const findings = await scanLocalMirror(env, ctx);
-	if (findings.length > 0) return { kind: "blocked", findings };
-
 	// Only v2 repos mirror per-environment subdirectories; older layouts sync claude alone.
-	if ((await detectRepoVersion(ctx.syncRepoDir)) !== 2) {
+	const isV2 = (await detectRepoVersion(ctx.syncRepoDir)) === 2;
+	const pullOnly = isV2 && (await repoHoldsContent(env, ctx));
+	if (!pullOnly) {
+		const findings = await scanLocalMirror(env, ctx);
+		if (findings.length > 0) return { kind: "blocked", findings };
+	}
+	if (!isV2) {
 		return { kind: "deferred", pushed: 0, reason: "sync repo is not a v2 multi-environment repo" };
 	}
 
@@ -136,7 +141,7 @@ export async function firstEnable(
 
 	// Content other machines already published must be pulled before anything is pushed:
 	// syncPush prunes repo files that are missing locally. Pull it now, then record the env.
-	if (await repoHoldsContent(env, ctx)) {
+	if (pullOnly) {
 		const pull = await syncPull({
 			claudeDir: ctx.claudeDir ?? getClaudeDir(),
 			syncRepoDir: ctx.syncRepoDir,
@@ -150,7 +155,7 @@ export async function firstEnable(
 			);
 		}
 		await recordFirstEnabled(env.id, ctx);
-		return { kind: "pulled-first", pushed: 0 };
+		return { kind: "pulled-first", pushed: 0, backupDir: pull.backupDir };
 	}
 
 	const result = await syncPush({
@@ -180,6 +185,8 @@ export interface FirstEnableGate {
 	findings: SecretFinding[];
 	/** Informational lines: first pushes made and files the scanner skipped. */
 	notes: string[];
+	/** Backups taken by first-enable pulls, oldest first. */
+	backupDirs: string[];
 }
 
 /**
@@ -194,7 +201,13 @@ export async function gateFirstEnables(
 	filterEnv?: string,
 	claudeDir?: string,
 ): Promise<FirstEnableGate> {
-	const gate: FirstEnableGate = { pullable: [], errors: {}, findings: [], notes: [] };
+	const gate: FirstEnableGate = {
+		pullable: [],
+		errors: {},
+		findings: [],
+		notes: [],
+		backupDirs: [],
+	};
 	for (const env of environments) {
 		if (filterEnv !== undefined && env.id !== filterEnv) {
 			gate.pullable.push(env);
@@ -210,7 +223,11 @@ export async function gateFirstEnables(
 				continue;
 			}
 			if (outcome.kind === "pulled-first") {
-				gate.notes.push(`first enable of ${env.id}: pulled existing repo content (nothing pushed)`);
+				const backup = outcome.backupDir === "" ? "" : `; backup at ${outcome.backupDir}`;
+				gate.notes.push(
+					`first enable of ${env.id}: pulled existing repo content (nothing pushed)${backup}`,
+				);
+				if (outcome.backupDir !== "") gate.backupDirs.push(outcome.backupDir);
 			}
 			if (outcome.kind === "pushed") {
 				gate.notes.push(`first enable of ${env.id}: pushed ${outcome.pushed} file(s)`);

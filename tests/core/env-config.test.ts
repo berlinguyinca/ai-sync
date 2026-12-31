@@ -32,13 +32,8 @@ describe("env-config", () => {
 	});
 
 	describe("getEnabledEnvironments", () => {
-		it("auto-detects installed environments when no config file exists", () => {
-			const result = getEnabledEnvironments();
-			// Should contain at least "claude" (since ~/.claude exists on dev machines)
-			// and may contain "opencode" if installed.  The key point is that it
-			// doesn't return an empty list and every id is a known environment.
-			expect(result.length).toBeGreaterThanOrEqual(1);
-			expect(result).toContain("claude");
+		it("enables only claude when nothing is configured", () => {
+			expect(getEnabledEnvironments()).toEqual(["claude"]);
 		});
 
 		it("reads environments from config file", () => {
@@ -50,18 +45,14 @@ describe("env-config", () => {
 			expect(result).toEqual(["claude", "codex"]);
 		});
 
-		it("falls back to auto-detect if config file is malformed", () => {
-			fs.writeFileSync(path.join(testInstallDir, ".environments.json"), "not valid json");
-			const result = getEnabledEnvironments();
-			expect(result.length).toBeGreaterThanOrEqual(1);
-			expect(result).toContain("claude");
-		});
-
-		it("falls back to auto-detect if config contains non-strings", () => {
-			fs.writeFileSync(path.join(testInstallDir, ".environments.json"), JSON.stringify([1, 2, 3]));
-			const result = getEnabledEnvironments();
-			expect(result.length).toBeGreaterThanOrEqual(1);
-			expect(result).toContain("claude");
+		it.each([
+			"not valid json",
+			"[1, 2, 3]",
+			"[]",
+			"{}",
+		])("falls back to claude alone for an unusable config file: %s", (content) => {
+			fs.writeFileSync(path.join(testInstallDir, ".environments.json"), content);
+			expect(getEnabledEnvironments()).toEqual(["claude"]);
 		});
 	});
 
@@ -93,7 +84,7 @@ describe("env-config", () => {
 	});
 
 	describe("resetEnvironmentConfig", () => {
-		it("removes config file and restores auto-detect", () => {
+		it("removes config file and restores the default", () => {
 			setEnabledEnvironments(["claude"]);
 			expect(isAutoDetecting()).toBe(false);
 			resetEnvironmentConfig();
