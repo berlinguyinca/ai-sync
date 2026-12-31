@@ -167,11 +167,14 @@ async function currentBranch(git: Git): Promise<string | null> {
 	return name === "" ? null : name;
 }
 
-/** Moves the active journal to a new phase. Throws when no journal exists. */
-export async function advanceJournal(phase: JournalPhase): Promise<void> {
+/**
+ * Moves the active journal to a new phase, recording `backupDir` when given. Throws when no
+ * journal exists.
+ */
+export async function advanceJournal(phase: JournalPhase, backupDir?: string): Promise<void> {
 	const current = await readJournal();
 	if (current === null) throw new Error("No journal to advance: beginJournal was not called");
-	await writeJournal({ ...current, phase });
+	await writeJournal({ ...current, phase, ...(backupDir === undefined ? {} : { backupDir }) });
 }
 
 /** Removes the journal; a missing journal is not an error. */

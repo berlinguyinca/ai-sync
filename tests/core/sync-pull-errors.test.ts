@@ -166,6 +166,111 @@ describe("syncPull backup failures abort the pull", () => {
 	);
 });
 
+/** Timestamped backup dirs that exist right now. */
+async function backups(): Promise<string[]> {
+	return fs.readdir(backupBase).catch(() => []);
+}
+
+describe("syncPull backs up only when it changes local files", () => {
+	it("v2: repeated pulls with nothing new create no backup", async () => {
+		await makeV2();
+		await pushFromOtherMachine({ "claude/CLAUDE.md": "remote\n" });
+		await write(path.join(claudeDir, "CLAUDE.md"), "local\n");
+		const first = await syncPull(opts({ force: true }));
+		expect(await backups()).toHaveLength(1);
+		expect(await fs.readFile(path.join(first.backupDir, "claude", "CLAUDE.md"), "utf-8")).toBe(
+			"local\n",
+		);
+
+		for (let i = 0; i < 3; i++) {
+			const result = await syncPull(opts());
+			expect(result.backupDir).toBe("");
+			expect(result.fileChanges).toEqual([]);
+			expect(result.message).not.toContain("Backup at");
+		}
+		expect(await backups()).toHaveLength(1);
+	});
+
+	it("v2: a local edit that the pull keeps creates no backup", async () => {
+		await makeV2();
+		await pushFromOtherMachine({ "claude/CLAUDE.md": "remote\n" });
+		await syncPull(opts());
+		const before = await backups();
+		await write(path.join(claudeDir, "CLAUDE.md"), "local edit\n");
+
+		expect((await syncPull(opts())).backupDir).toBe("");
+		expect(await backups()).toEqual(before);
+	});
+
+	it("v2: a remote commit that changes no local file creates no backup", async () => {
+		await makeV2();
+		await write(path.join(claudeDir, "CLAUDE.md"), "local\n");
+		await pushFromOtherMachine({ "NOTES.md": "not config\n" });
+		const before = await head();
+
+		expect((await syncPull(opts())).backupDir).toBe("");
+		expect(await head()).not.toBe(before);
+		expect(await backups()).toEqual([]);
+	});
+
+	it("v2: a remote deletion is backed up before the local file is removed", async () => {
+		await makeV2();
+		await pushFromOtherMachine({
+			"claude/CLAUDE.md": "remote\n",
+			"claude/commands/keep.md": "keep\n",
+		});
+		await syncPull(opts());
+		const other = path.join(path.dirname(fx.repoDir), "other");
+		await execFileAsync("git", ["rm", "claude/CLAUDE.md"], { cwd: other });
+		await execFileAsync("git", ["commit", "-m", "delete"], { cwd: other });
+		await execFileAsync("git", ["push", "origin", "main"], { cwd: other });
+
+		const result = await syncPull(opts());
+
+		await expect(fs.access(path.join(claudeDir, "CLAUDE.md"))).rejects.toThrow();
+		expect(await fs.readFile(path.join(result.backupDir, "claude", "CLAUDE.md"), "utf-8")).toBe(
+			"remote\n",
+		);
+	});
+
+	it("v1: only a pull that changes files creates a backup", async () => {
+		await write(path.join(claudeDir, "CLAUDE.md"), "local\n");
+		await pushFromOtherMachine({ "CLAUDE.md": "remote\n" });
+		const v1 = { syncRepoDir: fx.repoDir, claudeDir, homeDir: fx.home };
+
+		const first = await syncPull(v1);
+		expect(await fs.readFile(path.join(first.backupDir, "CLAUDE.md"), "utf-8")).toBe("local\n");
+		expect((await syncPull(v1)).backupDir).toBe("");
+		expect(await backups()).toHaveLength(1);
+	});
+
+	it.skipIf(isRoot)("a failed backup loses no update: the next pull still applies it", async () => {
+		await makeV2();
+		await pushFromOtherMachine({ "claude/CLAUDE.md": "one\n" });
+		await syncPull(opts());
+		const other = path.join(path.dirname(fx.repoDir), "other");
+		await write(path.join(other, "claude/CLAUDE.md"), "two\n");
+		await execFileAsync("git", ["commit", "-am", "two"], { cwd: other });
+		await execFileAsync("git", ["push", "origin", "main"], { cwd: other });
+		// An unpushed local commit makes the pull a real rebase, as on a drifted machine.
+		await write(path.join(fx.repoDir, "NOTES.md"), "unpushed\n");
+		const git = gitClient(fx.repoDir);
+		await git.add("NOTES.md");
+		await git.commit("unpushed");
+		await fs.mkdir(backupBase, { recursive: true });
+		await fs.chmod(backupBase, 0o500);
+		const before = await head();
+
+		expect(await rejection(syncPull(opts()))).toBeInstanceOf(SyncError);
+		expect(await head()).toBe(before);
+		expect(await fs.readFile(path.join(claudeDir, "CLAUDE.md"), "utf-8")).toBe("one\n");
+
+		await fs.chmod(backupBase, 0o755);
+		await syncPull(opts());
+		expect(await fs.readFile(path.join(claudeDir, "CLAUDE.md"), "utf-8")).toBe("two\n");
+	});
+});
+
 describe("syncPull and syncStatus only swallow 'does not exist'", () => {
 	it.skipIf(isRoot)(
 		"syncStatus rejects with SyncError when the config dir is unreadable",
