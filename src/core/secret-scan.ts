@@ -32,6 +32,9 @@ const CONFIG: CoreConfig = {
 	rules: [{ id: "@secretlint/secretlint-rule-preset-recommend", rule: recommendPreset }],
 };
 
+/** Slack webhook made only of zeros and x's, as written in documentation. Never a credential. */
+const PLACEHOLDER = /^(?:https:\/\/)?hooks\.slack\.com\/services\/T0+\/B0+\/[xX]+$/;
+
 function isBinary(content: string): boolean {
 	return content.includes("\u0000");
 }
@@ -54,6 +57,7 @@ async function scanOne(file: ScanFile): Promise<SecretFinding[]> {
 	for (const m of result.messages) {
 		const line = m.loc.start.line;
 		if (isAllowed(lines[line - 1], m.ruleId)) continue;
+		if (PLACEHOLDER.test(file.content.slice(m.range[0], m.range[1]))) continue;
 		findings.push({ path: file.path, line, ruleId: m.ruleId });
 	}
 	return findings;

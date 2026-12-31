@@ -235,7 +235,7 @@ function covers(block: string, allow: string): boolean {
 /** Build the union allow list from the current harness configs under `home`. */
 export async function importPermissions(
 	home: string,
-	options: { harness?: HarnessId } = {},
+	options: { harnesses?: readonly HarnessId[] } = {},
 ): Promise<PermissionImport> {
 	const report: Report = { dropped: [], denies: [], unmapped: [] };
 	const sink: Sink = { found: [], denies: [], asks: [] };
@@ -277,9 +277,7 @@ export async function importPermissions(
 	const seen = new Set<string>();
 	const allow: string[] = [];
 	// Denies and asks stay cross-harness (they only ever block an allow); allows are scoped.
-	const scoped = sink.found.filter(
-		(f) => options.harness === undefined || f.harness === options.harness,
-	);
+	const scoped = sink.found.filter((f) => options.harnesses?.includes(f.harness) ?? true);
 	for (const { entry: raw } of scoped) {
 		const entry = normalizeEntry(raw);
 		if (entry === "" || seen.has(entry)) continue;

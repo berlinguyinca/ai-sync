@@ -103,6 +103,7 @@ function importSources(): RuleSource[] {
 	return sources;
 }
 
+/** Applying policy also ingests a harness's text into the synced repo, so only enabled ones count. */
 function enabledHarnesses(): HarnessId[] {
 	const enabled = new Set(getEnabledEnvironments());
 	return HARNESS_ORDER.filter((h) => enabled.has(h));
@@ -322,7 +323,7 @@ export async function handlePolicyDiff(opts: PolicyDiffOptions = {}): Promise<Po
 		machine: loaded.machine,
 		...ctx,
 		keepLocalMcp: keepsLocalMcp(
-			await planMcp(loaded.policy, ctx.home, host, { harness: opts.harness }),
+			await planMcp(loaded.policy, ctx.home, host, { harnesses: targets }),
 		),
 	};
 	const unsupported: Unsupported[] = [];
@@ -486,7 +487,7 @@ export async function handlePolicyApply(opts: PolicyApplyOptions = {}): Promise<
 			});
 			if (plan.conflicts.length > 0) return { kind: "foreign", files: plan.conflicts };
 			const structured = await planStructuredIngest(loaded.policy, ctx.home, host, {
-				harness: opts.harness,
+				harnesses: targets,
 			});
 			if (hasIngest(plan) || hasStructured(structured)) {
 				if (hasIngest(plan)) await persistIngest(repoDir, plan, backupRoot);

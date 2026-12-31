@@ -127,6 +127,31 @@ export function isPathIgnored(relativePath: string, ignorePatterns: readonly str
 	);
 }
 
+/** True when an ignore pattern excludes everything below `relativeDir`, at any depth. */
+function isTreeIgnored(relativeDir: string, pattern: string): boolean {
+	// Directory patterns cover the whole tree; probe with a file directly inside it.
+	if (pattern.endsWith("/")) return matchesIgnorePattern(`${relativeDir}/x`, pattern);
+	// A pattern without "/" matches any segment. Other patterns name one path, not its children.
+	return !pattern.includes("/") && matchesIgnorePattern(relativeDir, pattern);
+}
+
+/**
+ * Checks whether a directory can hold any path that `isPathAllowed` accepts for the same lists,
+ * so scans can skip the rest (a tool's sessions, caches and logs can be huge).
+ */
+export function canHoldAllowedPaths(
+	relativeDir: string,
+	syncTargets: readonly string[] = DEFAULT_SYNC_TARGETS,
+	pluginPatterns: readonly string[] = PLUGIN_SYNC_PATTERNS,
+	ignorePatterns: readonly string[] = PLUGIN_IGNORE_PATTERNS,
+): boolean {
+	const dir = `${relativeDir}/`;
+	const reachable = (target: string): boolean =>
+		target.startsWith(dir) || (target.endsWith("/") && dir.startsWith(target));
+	if (!syncTargets.some(reachable) && !pluginPatterns.some(reachable)) return false;
+	return ![...GLOBAL_IGNORE_PATTERNS, ...ignorePatterns].some((p) => isTreeIgnored(relativeDir, p));
+}
+
 /**
  * Checks whether a relative path is allowed by the sync manifest.
  *

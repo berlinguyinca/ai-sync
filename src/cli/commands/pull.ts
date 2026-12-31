@@ -61,6 +61,20 @@ export async function pullPiGatewayReports(
 	}
 }
 
+/** Adds what first-enable pulls already applied, backed up or could not merge to the last result. */
+function withFirstPulls(firstPulls: SyncPullResult[], last: SyncPullResult): SyncPullResult {
+	const runs = [...firstPulls, last];
+	const conflicts = runs.flatMap((r) => r.conflicts ?? []);
+	const staged = runs.flatMap((r) => r.staged ?? []);
+	return {
+		...last,
+		backupDir: last.backupDir || (runs.find((r) => r.backupDir !== "")?.backupDir ?? ""),
+		fileChanges: runs.flatMap((r) => r.fileChanges),
+		...(conflicts.length > 0 && { conflicts }),
+		...(staged.length > 0 && { staged }),
+	};
+}
+
 /**
  * Core pull logic extracted for testability.
  * Delegates to syncPull from the sync engine.
@@ -73,8 +87,19 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 			syncRepoDir,
 			async () => {
 				const first = options.dryRun
-					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
-					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
+					? {
+							pullable: enabled,
+							errors: {} as Record<string, string>,
+							notes: [] as string[],
+							pulls: [] as SyncPullResult[],
+						}
+					: await gateFirstEnables(
+							enabled,
+							syncRepoDir,
+							options.env,
+							options.claudeDir,
+							options.force,
+						);
 				const blocked = Object.keys(first.errors).length > 0;
 				for (const note of first.notes) console.log(pc.yellow(note));
 				if (blocked) process.exitCode = 1;
@@ -92,15 +117,16 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					(options.env && !first.pullable.some((e) => e.id === options.env))
 				) {
 					// Never hand syncPull an empty list: it would fall back to the legacy claude path.
-					return {
+					const nothing: SyncPullResult = {
 						backupDir: "",
 						filesApplied: 0,
 						message: "Nothing pulled: every environment is blocked by first-enable migration.",
 						fileChanges: [],
 						errors: first.errors,
 					};
+					return withFirstPulls(first.pulls, nothing);
 				}
-				const result = await syncPull({
+				const pulled = await syncPull({
 					claudeDir: options.claudeDir ?? getClaudeDir(),
 					syncRepoDir,
 					environments: first.pullable,
@@ -110,6 +136,7 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					force: options.force,
 					noProvision: options.noProvision,
 				});
+				const result = withFirstPulls(first.pulls, pulled);
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
@@ -183,6 +210,14 @@ export function registerPullCommand(program: Command): void {
 					}
 					if (result.dryRun) {
 						console.log(pc.cyan(result.message));
+					} else if (result.errors && Object.keys(result.errors).length > 0) {
+						const failed = Object.keys(result.errors).map((id) => id.replace(/^first-enable:/, ""));
+						console.error(
+							pc.red(
+								`Pull incomplete, not synced: ${failed.join(", ")} (see above). ${result.fileChanges.length} other changed file(s) pulled.`,
+							),
+						);
+						process.exitCode = 1;
 					} else if (result.fileChanges.length > 0) {
 						console.log(pc.green(`Pulled ${result.fileChanges.length} changed files from remote`));
 					} else {

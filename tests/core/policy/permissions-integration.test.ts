@@ -59,6 +59,10 @@ beforeEach(async () => {
 	installDir = await fs.mkdtemp(path.join(os.tmpdir(), "perm-integration-"));
 	savedInstall = process.env.AI_SYNC_INSTALL_DIR;
 	process.env.AI_SYNC_INSTALL_DIR = installDir;
+	await fs.writeFile(
+		path.join(installDir, ".environments.json"),
+		'["claude","codex","opencode","pi"]',
+	);
 	for (const d of dirs()) await fs.mkdir(d, { recursive: true });
 	await fs.mkdir(path.join(fx.repoDir, "policy"), { recursive: true });
 	savedExit = process.exitCode;

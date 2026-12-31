@@ -37,9 +37,27 @@ export async function handlePush(options: PushOptions): Promise<SyncPushResult> 
 			async (): Promise<SyncPushResult> => {
 				// Same first-enable gate as pull: never push an env that was not migrated or is blocked.
 				const first = options.dryRun
-					? { pullable: enabled, errors: {} as Record<string, string>, notes: [] as string[] }
+					? {
+							pullable: enabled,
+							errors: {} as Record<string, string>,
+							notes: [] as string[],
+							unmerged: [] as string[],
+						}
 					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
 				for (const note of first.notes) console.log(pc.yellow(note));
+				if (first.unmerged.length > 0) {
+					const files = first.unmerged.join(", ");
+					return {
+						filesUpdated: 0,
+						pushed: false,
+						message: "Nothing pushed: some files could not be merged with the repo.",
+						fileChanges: [],
+						errors: {
+							...first.errors,
+							conflicts: `${files}. The local version was kept; push again to publish it.`,
+						},
+					};
+				}
 				const blocked = Object.keys(first.errors).length > 0;
 				if (
 					blocked &&
@@ -159,6 +177,8 @@ export function registerPushCommand(program: Command): void {
 							printFileChanges(result.fileChanges);
 						}
 						console.log(pc.green(result.message));
+					} else if (otherErrors) {
+						console.error(pc.red("Nothing pushed (see above)."));
 					} else {
 						console.log(pc.yellow("No changes to push -- already up to date"));
 					}

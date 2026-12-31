@@ -1,6 +1,11 @@
 import * as path from "node:path";
 import { type Environment, isFragmentCapable } from "./environment.js";
-import { isPathAllowed, isPathIgnored, PLUGIN_IGNORE_PATTERNS } from "./manifest.js";
+import {
+	canHoldAllowedPaths,
+	isPathAllowed,
+	isPathIgnored,
+	PLUGIN_IGNORE_PATTERNS,
+} from "./manifest.js";
 import type { AllowlistFn } from "./scanner.js";
 import type { SyncConfig } from "./sync-config.js";
 
@@ -37,15 +42,13 @@ export function expandExcludePatterns(exclude: readonly string[] | undefined): s
  */
 export function makeAllowlistFn(env: Environment, options: AllowlistOptions = {}): AllowlistFn {
 	const fragmentDirs = isFragmentCapable(env) ? env.getFragmentDirs() : [];
+	const targets = [...env.getSyncTargets(), ...fragmentDirs];
+	const plugins = getEffectivePluginPatterns(env, options);
 	const ignorePatterns = [...env.getIgnorePatterns(), ...expandExcludePatterns(options.exclude)];
 	const allowed = (relativePath: string): boolean =>
-		isPathAllowed(
-			relativePath,
-			[...env.getSyncTargets(), ...fragmentDirs],
-			getEffectivePluginPatterns(env, options),
-			ignorePatterns,
-		);
+		isPathAllowed(relativePath, targets, plugins, ignorePatterns);
 	return Object.assign(allowed, {
+		canEnter: (dir: string): boolean => canHoldAllowedPaths(dir, targets, plugins, ignorePatterns),
 		isIgnored: (relativePath: string): boolean => isPathIgnored(relativePath, ignorePatterns),
 		followExternalSymlinks: env.followExternalSymlinks?.() ?? true,
 	});
@@ -65,11 +68,11 @@ export function needsPathRewrite(relativePath: string, env: Environment): boolea
  */
 export function makeDefaultAllowlistFn(options: AllowlistOptions = {}): AllowlistFn {
 	const ignorePatterns = [...PLUGIN_IGNORE_PATTERNS, ...expandExcludePatterns(options.exclude)];
-	return (relativePath: string): boolean =>
-		isPathAllowed(
-			relativePath,
-			undefined,
-			options.plugins === false ? [] : undefined,
-			ignorePatterns,
-		);
+	const plugins = options.plugins === false ? [] : undefined;
+	const allowed = (relativePath: string): boolean =>
+		isPathAllowed(relativePath, undefined, plugins, ignorePatterns);
+	return Object.assign(allowed, {
+		canEnter: (dir: string): boolean =>
+			canHoldAllowedPaths(dir, undefined, plugins, ignorePatterns),
+	});
 }

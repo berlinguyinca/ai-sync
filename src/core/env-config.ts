@@ -9,49 +9,28 @@ function getConfigPath(): string {
 	return path.join(getInstallDir(), ENV_CONFIG_FILE);
 }
 
-/** Harnesses covered by cross-harness policy: enabled automatically when installed. */
-const AUTO_ENABLED_IDS: readonly string[] = ["claude", "codex", "opencode", "pi"];
+/** Used when nothing is configured. Every other tool is opt-in: its files get pushed. */
+const DEFAULT_ENABLED: readonly string[] = ["claude"];
 
 /**
- * Policy harnesses (claude, codex, opencode, pi) whose config directory exists.
- * Antigravity is never auto-enabled: it stays opt-in via `env enable`.
- */
-function detectInstalledEnvironments(): string[] {
-	const detected: string[] = [];
-	for (const env of ALL_ENVIRONMENTS) {
-		if (!AUTO_ENABLED_IDS.includes(env.id)) continue;
-		try {
-			fs.accessSync(env.getConfigDir());
-			detected.push(env.id);
-		} catch {
-			// Config dir doesn't exist — tool not installed
-		}
-	}
-	return detected;
-}
-
-/**
- * Returns the list of enabled environment IDs: the explicitly configured list
- * (via `env enable`/`env disable`) plus every policy harness whose config
- * directory exists. Antigravity is enabled only when listed explicitly. Falls
- * back to ["claude"] when nothing is configured or installed.
+ * Returns the list of enabled environment IDs: exactly the configured list (`env enable` /
+ * `env disable`), or claude alone when there is none or the file is unusable. A tool that is
+ * merely installed is never enabled by itself, because enabling publishes its config.
  */
 export function getEnabledEnvironments(): string[] {
-	let explicit: string[] = [];
 	try {
-		const content = fs.readFileSync(getConfigPath(), "utf-8");
-		const parsed: unknown = JSON.parse(content);
-		if (Array.isArray(parsed) && parsed.every((e): e is string => typeof e === "string")) {
-			explicit = parsed;
+		const parsed: unknown = JSON.parse(fs.readFileSync(getConfigPath(), "utf-8"));
+		if (
+			Array.isArray(parsed) &&
+			parsed.length > 0 &&
+			parsed.every((e): e is string => typeof e === "string")
+		) {
+			return parsed;
 		}
 	} catch {
-		// No file or parse error — fall through to auto-detection
+		// No file or parse error: use the default
 	}
-	const merged = [...explicit];
-	for (const id of detectInstalledEnvironments()) {
-		if (!merged.includes(id)) merged.push(id);
-	}
-	return merged.length > 0 ? merged : ["claude"];
+	return [...DEFAULT_ENABLED];
 }
 
 /**
@@ -74,7 +53,8 @@ export function setEnabledEnvironments(ids: string[]): void {
 }
 
 /**
- * Returns true when environments are auto-detected (no explicit config file).
+ * Returns true when no environments were configured, so the default (claude alone) applies.
+ * The name predates opt-in environments and is kept for API compatibility.
  */
 export function isAutoDetecting(): boolean {
 	try {
@@ -86,8 +66,7 @@ export function isAutoDetecting(): boolean {
 }
 
 /**
- * Removes the explicit environment config file so that environments
- * are auto-detected again on the next operation.
+ * Removes the environment config file, so the default (claude alone) applies again.
  */
 export function resetEnvironmentConfig(): void {
 	try {

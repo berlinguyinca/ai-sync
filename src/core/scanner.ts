@@ -10,6 +10,8 @@ import { isPathAllowed } from "./manifest.js";
  */
 export type AllowlistFn = ((relativePath: string) => boolean) & {
 	isIgnored?: (relativePath: string) => boolean;
+	/** False when no file below this directory can be allowed; the scan then skips it. */
+	canEnter?: (relativeDir: string) => boolean;
 	/** When false, symlinks resolving outside the scanned root are skipped. Default true. */
 	followExternalSymlinks?: boolean;
 };
@@ -94,6 +96,7 @@ async function scanDir(
 				results.push(relativePath);
 			}
 		} else if (entry.isDirectory()) {
+			if (checkAllowed.canEnter?.(relativePath) === false) continue;
 			await scanDir(
 				baseDir,
 				relativePath,
@@ -141,6 +144,7 @@ async function scanDir(
 					results.push(relativePath);
 				}
 			} else if (stat.isDirectory()) {
+				if (checkAllowed.canEnter?.(relativePath) === false) continue;
 				// Prevent cycles: check if we've already visited this real path
 				const realPath = await fs.realpath(fullPath);
 				if (visitedDirs.has(realPath)) {

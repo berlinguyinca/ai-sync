@@ -145,6 +145,7 @@ async function runTick(ctx: TickContext, state: DaemonState): Promise<TickResult
 		}
 		return result;
 	};
+	if (first.unmerged.length > 0) return { kind: "conflict", files: first.unmerged };
 	const seen = await remoteHead(ctx.repoDir, remote, branch);
 	let pulledHead: string | undefined;
 

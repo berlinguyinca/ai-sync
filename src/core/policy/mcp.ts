@@ -42,8 +42,8 @@ export interface McpImport {
 export interface ImportMcpOptions {
 	/** Provenance timestamp; defaults to now. */
 	now?: Date;
-	/** Read only this harness's config. */
-	harness?: HarnessId;
+	/** Read only the config of these harnesses (default: all). */
+	harnesses?: readonly HarnessId[];
 }
 
 type Json = Record<string, unknown>;
@@ -488,7 +488,7 @@ export async function importMcp(home: string, options: ImportMcpOptions = {}): P
 		addedAt: (options.now ?? new Date()).toISOString(),
 		home,
 	};
-	for (const def of SOURCES.filter((d) => !options.harness || d.harness === options.harness)) {
+	for (const def of SOURCES.filter((d) => options.harnesses?.includes(d.harness) ?? true)) {
 		const { file, source } = def.locate(home);
 		const parsed = await readConfig(file, path.basename(file), def.kind);
 		if (parsed === null) continue;

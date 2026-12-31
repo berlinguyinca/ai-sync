@@ -36,6 +36,7 @@ beforeEach(async () => {
 	installDir = await fs.mkdtemp(path.join(os.tmpdir(), "ingest-"));
 	savedInstall = process.env.AI_SYNC_INSTALL_DIR;
 	process.env.AI_SYNC_INSTALL_DIR = installDir;
+	await fs.writeFile(path.join(installDir, ".environments.json"), '["claude","codex"]');
 	await fs.mkdir(path.join(os.homedir(), ".claude"), { recursive: true });
 	await fs.mkdir(path.join(os.homedir(), ".codex"), { recursive: true });
 	await writeRule("style", "Be terse.");
