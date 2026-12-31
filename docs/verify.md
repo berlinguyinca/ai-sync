@@ -107,6 +107,8 @@ environment plus up to 20 errors.
 Set `"verify": true` in `tools/sync-config.json` (see
 [`sync-config.md`](sync-config.md)). A non-dry-run `ai-sync pull` then
 verifies each pulled environment after applying. On failure it prints the
-errors and the backup directory path, and exits 1. It does not roll back;
-restore from the backup yourself if you want the previous files. `--dry-run`
+errors and exits 1. It also prints the backup directory path, or says that the
+pull took no backup because it changed no local files or there were none to back
+up. It does not roll back; restore from the backup yourself if you want the
+previous files. `--dry-run`
 never verifies. The default is `false`.

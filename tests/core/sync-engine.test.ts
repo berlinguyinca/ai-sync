@@ -348,11 +348,13 @@ describe("core/sync-engine", () => {
 
 	describe("syncPull", () => {
 		it("creates backup before applying changes", async () => {
-			const { options } = await createTestEnv(tmpDir);
+			const { claudeDir, options } = await createTestEnv(tmpDir);
 
 			// Push first so there's something to pull
 			await syncPush(options);
 
+			// A file missing locally gives the pull something to apply
+			await fs.rm(path.join(claudeDir, "agents", "default.md"));
 			const result = await syncPull(options);
 
 			expect(result.backupDir).toBeDefined();
@@ -400,7 +402,7 @@ describe("core/sync-engine", () => {
 			// Modify local file
 			await fs.writeFile(path.join(claudeDir, "CLAUDE.md"), "# Modified before pull");
 
-			const result = await syncPull(options);
+			const result = await syncPull({ ...options, force: true });
 
 			// Backup should contain the modified version (pre-pull state)
 			const backedUpContent = await fs.readFile(path.join(result.backupDir, "CLAUDE.md"), "utf-8");
@@ -1169,16 +1171,19 @@ describe("core/sync-engine", () => {
 		});
 
 		it("creates backup of all environments before pull in v2", async () => {
-			const { options } = await createV2TestEnv(tmpDir);
+			const { claudeConfigDir, options } = await createV2TestEnv(tmpDir);
 
 			await syncPush(options);
 
+			// One changed environment is enough to back up all of them
+			await fs.rm(path.join(claudeConfigDir, "commands", "test.md"));
 			const result = await syncPull(options);
 
 			expect(result.backupDir).toBeDefined();
 			expect(result.backupDir.length).toBeGreaterThan(0);
 			const stat = await fs.stat(result.backupDir);
 			expect(stat.isDirectory()).toBe(true);
+			expect((await fs.readdir(result.backupDir)).sort()).toEqual(["claude", "opencode"]);
 		});
 
 		it("detects 3-way merge conflict in v2 and keeps local", async () => {

@@ -225,8 +225,10 @@ fs.writeFileSync(lockPath + ".pid", JSON.stringify({ pid: 4242424, host: "x" }))
 	}, 60_000);
 
 	it("removes its own stale lock dir when compromised by a mtime change", async () => {
+		// Forward, not back: macOS moves birthtime to an mtime set before it, which would
+		// change the dir's identity.
 		const res = await runCompromise(`
-const t = new Date(Date.now() - 50000);
+const t = new Date(Date.now() + 50000);
 fs.utimesSync(lockPath, t, t);`);
 		expect(res.code, res.out).toBe(0);
 		expect(fs.existsSync(getLockPath())).toBe(false);
@@ -311,6 +313,10 @@ fs.utimesSync(lockPath, t, t);`);
 		await killedHolder();
 		const old = new Date(Date.now() - 70_000);
 		fs.utimesSync(getLockPath(), old, old);
+		// macOS moved birthtime back with mtime; a lock really created 70 s ago has a
+		// record holding that birthtime.
+		const birth = String(fs.statSync(getLockPath(), { bigint: true }).birthtimeNs);
+		fs.writeFileSync(`${getLockPath()}.pid`, JSON.stringify({ ...readRecord(), birth }));
 		expect(await withSyncLock(repoDir, async () => "recovered")).toBe("recovered");
 		expect(fs.existsSync(getLockPath())).toBe(false);
 	}, 20_000);
@@ -360,7 +366,8 @@ fs.utimesSync(lockPath, t, t);`);
 			await withSyncLock(
 				repoDir,
 				async () => {
-					const t = new Date(Date.now() - 50_000);
+					// Forward: see "removes its own stale lock dir" above.
+					const t = new Date(Date.now() + 50_000);
 					fs.utimesSync(getLockPath(), t, t);
 					await untilCompromised();
 				},
