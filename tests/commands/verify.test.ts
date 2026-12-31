@@ -141,11 +141,24 @@ describe("pull with verify config", () => {
 		await writeGoodTree();
 		await breakTree();
 		const repo = await setupPullRepo(true);
+		// A file missing locally makes the pull change something, so it takes a backup
+		await fs.writeFile(path.join(claudeDir(), "CLAUDE.md"), "# Config");
+		await handlePush({ repoPath: repo, claudeDir: claudeDir() });
+		await fs.rm(path.join(claudeDir(), "CLAUDE.md"));
 		await run(registerPullCommand, ["pull", "--repo-path", repo, "--claude-dir", claudeDir()]);
 		expect(process.exitCode).toBe(1);
 		expect(errs.join("\n")).toMatch(/restore.*backup/i);
 		const skill = await fs.readFile(path.join(claudeDir(), "skills/alpha/SKILL.md"), "utf-8");
 		expect(skill).toContain("name: nope");
+	});
+
+	it("verify:true points to no backup when the pull changed nothing", async () => {
+		await writeGoodTree();
+		await breakTree();
+		const repo = await setupPullRepo(true);
+		await run(registerPullCommand, ["pull", "--repo-path", repo, "--claude-dir", claudeDir()]);
+		expect(process.exitCode).toBe(1);
+		expect(errs.join("\n")).toContain("took no backup");
 	});
 
 	it("verify:true with --dry-run never verifies", async () => {

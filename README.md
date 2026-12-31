@@ -205,8 +205,9 @@ ai-sync push -v               # show detailed file changes
 
 ### `ai-sync pull`
 
-Fetches remote changes and applies them to local config directories. Always
-creates a timestamped backup first. On 3-way merge conflicts, ai-sync uses the
+Fetches remote changes and applies them to local config directories.
+Creates a timestamped backup right before the first local file is changed; a pull
+with nothing to apply creates none. On 3-way merge conflicts, ai-sync uses the
 [AI-assisted merge](#ai-assisted-merge) flow.
 
 ```bash
@@ -524,7 +525,7 @@ You never see the tokens — they exist only in the git repo.
 
 ## Safety
 
-- **Backup before pull/bootstrap:** Current config state is saved to a timestamped directory in `~/.ai-sync-backups/` before any destructive operation
+- **Backup before pull/bootstrap:** Current config state is saved to a timestamped directory in `~/.ai-sync-backups/` right before a pull or bootstrap changes local files. A pull that changes nothing creates no backup
 - **Line endings:** `.gitattributes` enforces LF everywhere — hook scripts won't break when synced from macOS to Linux
 - **Clear errors:** Every operation reports user-friendly success/failure messages. No raw stack traces for expected errors (missing remote, auth failure, etc.)
 - **No secrets:** The allowlist excludes everything except config files. No credentials, tokens, or session data are synced.

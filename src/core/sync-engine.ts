@@ -12,7 +12,6 @@ import {
 	hasRemote,
 	pushToRemote,
 } from "../git/repo.js";
-import { createBackup } from "./backup.js";
 import { makeAllowlistFn, makeDefaultAllowlistFn, needsPathRewrite } from "./env-helpers.js";
 import type { Environment } from "./environment.js";
 import { isPathIgnored } from "./manifest.js";
@@ -25,6 +24,7 @@ import { detectRepoVersion, migrateToV3 } from "./migration.js";
 import { expandPathsForLocal, PathRewriteError, rewritePathsForRepo } from "./path-rewriter.js";
 import type { ProvisionResult } from "./provisioner.js";
 import { discoverTools, preflightCheck, provision, writeManifest } from "./provisioner.js";
+import { assertBackupPossible, PullBackup, PullBackupError } from "./pull-backup.js";
 import { type AllowlistFn, scanDirectory } from "./scanner.js";
 import { loadSyncConfig, type SyncConfig } from "./sync-config.js";
 import {
@@ -788,17 +788,17 @@ async function destEscapesRoot(rootReal: string | null, destPath: string): Promi
 /**
  * Fetches and rebases the sync repo under a crash-recovery journal.
  * Returns the conflicting paths when the rebase conflicts (repo left untouched, journal
- * cleared), or null once the repo holds the remote state and the journal is at "applying".
+ * cleared), or the new HEAD once the repo holds the remote state and the journal is at
+ * "applying".
  * The caller clears the journal after local files are applied; a crash before that leaves
  * it for `recoverIfInterrupted` on the next pull.
  */
 async function rebaseUnderJournal(
 	syncRepoDir: string,
-	backupDir: string,
-): Promise<string[] | null> {
+): Promise<{ conflictFiles: string[] } | { head: string }> {
 	const preHead = (await gitClient(syncRepoDir).revparse(["HEAD"])).trim();
 	await beginJournal(
-		{ op: "pull", startedAt: new Date().toISOString(), preHead, backupDir, phase: "fetched" },
+		{ op: "pull", startedAt: new Date().toISOString(), preHead, phase: "fetched" },
 		syncRepoDir,
 	);
 	let outcome: Awaited<ReturnType<typeof fetchAndRebase>>;
@@ -810,12 +810,10 @@ async function rebaseUnderJournal(
 	}
 	if (outcome.kind === "conflict") {
 		await clearJournal();
-		// Nothing was applied, so this run's backup holds nothing worth keeping.
-		if (backupDir !== "") await fs.rm(backupDir, { recursive: true, force: true });
-		return outcome.files;
+		return { conflictFiles: outcome.files };
 	}
 	await advanceJournal("applying");
-	return null;
+	return { head: outcome.kind === "up-to-date" ? outcome.head : outcome.to };
 }
 
 /** Result of a pull that stopped on a rebase conflict before applying anything. */
@@ -863,7 +861,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 	const allFileChanges: FileChange[] = [];
 	const allConflicts: FileChange[] = [];
 	const allStaged: StagedEntry[] = [];
-	let backupDir = "";
+	let backup: PullBackup | undefined;
 	let totalApplied = 0;
 	/** True once this run owns a journal that must be cleared after files are applied. */
 	let journalOpen = false;
@@ -920,45 +918,33 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			prePullContents.set(env.id, contents);
 		}
 
-		// Phase 2: Backup all environments, then pull
-		if (!options.dryRun) {
-			verboseLog(options, "Creating backup of current config...");
-			const backupBaseDir = path.join(path.dirname(syncRepoDir), ".ai-sync-backups");
-			const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-			backupDir = path.join(backupBaseDir, timestamp);
-			try {
-				await fs.mkdir(backupDir, { recursive: true });
-			} catch (err) {
-				throw new SyncError(`pull: cannot create backup directory ${backupDir} (${errCode(err)})`, {
-					cause: err,
-				});
-			}
+		// Backed up only right before the first local write, so a pull with nothing to apply
+		// leaves no backup. `syncConfig` is read late: the pull may reload it.
+		const sources = envs.map((env) => ({
+			label: env.id,
+			dir: env.getConfigDir(),
+			subdir: env.id,
+			// A config dir that does not exist (environment not installed) yields no files.
+			listFiles: () => scanIfPresent(env.getConfigDir(), makeAllowlistFn(env, syncConfig)),
+		}));
+		const backupBaseDir = path.join(path.dirname(syncRepoDir), ".ai-sync-backups");
+		const envBackup = new PullBackup(syncRepoDir, backupBaseDir, sources);
+		backup = envBackup;
+		const applyFile = async (srcPath: string, destPath: string, content: string) => {
+			await envBackup.ensure();
+			await fs.mkdir(path.dirname(destPath), { recursive: true });
+			await writeFilePreservingMode(srcPath, destPath, content);
+		};
 
-			// A backup failure aborts the pull before any git operation. Only a config dir
-			// that does not exist (environment not installed) is skipped.
-			for (const env of envs) {
-				const configDir = env.getConfigDir();
-				try {
-					const allowlistFn = makeAllowlistFn(env, syncConfig);
-					const existingFiles = await scanIfPresent(configDir, allowlistFn);
-					const envBackupDir = path.join(backupDir, env.id);
-					for (const relativePath of existingFiles) {
-						const destPath = path.join(envBackupDir, relativePath);
-						await fs.mkdir(path.dirname(destPath), { recursive: true });
-						await fs.copyFile(path.join(configDir, relativePath), destPath);
-					}
-				} catch (err) {
-					if (err instanceof SyncError) throw err;
-					throw new SyncError(`pull: backup of ${env.id} failed (${errCode(err)})`, {
-						cause: err,
-					});
-				}
-			}
+		// Phase 2: Pull
+		if (!options.dryRun) {
+			await assertBackupPossible(backupBaseDir, sources);
 
 			// Fetch + rebase under the journal; a conflict stops before any local write
 			verboseLog(options, "Pulling from remote...");
-			const conflictFiles = await rebaseUnderJournal(syncRepoDir, backupDir);
-			if (conflictFiles !== null) return conflictPullResult(conflictFiles, options);
+			const rebase = await rebaseUnderJournal(syncRepoDir);
+			if ("conflictFiles" in rebase) return conflictPullResult(rebase.conflictFiles, options);
+			envBackup.rebasedHead = rebase.head;
 			journalOpen = true;
 			syncConfig = await reloadSyncConfigAfterPull(syncRepoDir, syncConfig);
 		} else {
@@ -1045,10 +1031,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 						const changeType: FileChange["type"] = localContent === null ? "added" : "modified";
 						const needsWrite = localContent === null || localContent !== remoteContent;
 						if (needsWrite) {
-							if (!options.dryRun) {
-								await fs.mkdir(path.dirname(destPath), { recursive: true });
-								await writeFilePreservingMode(srcPath, destPath, remoteContent);
-							}
+							if (!options.dryRun) await applyFile(srcPath, destPath, remoteContent);
 							envChanges.push({ path: relativePath, type: changeType });
 							allFileChanges.push({
 								path: `${env.id}/${relativePath}`,
@@ -1063,10 +1046,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 						if (!localChanged) {
 							// No local modifications — safe to apply remote
 							if (remoteChanged) {
-								if (!options.dryRun) {
-									await fs.mkdir(path.dirname(destPath), { recursive: true });
-									await writeFilePreservingMode(srcPath, destPath, remoteContent);
-								}
+								if (!options.dryRun) await applyFile(srcPath, destPath, remoteContent);
 								envChanges.push({ path: relativePath, type: "modified" });
 								allFileChanges.push({
 									path: `${env.id}/${relativePath}`,
@@ -1079,10 +1059,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 						} else if (options.force) {
 							// Local drifted + --force — overwrite with remote, whether or not
 							// the remote changed since the last pull
-							if (!options.dryRun) {
-								await fs.mkdir(path.dirname(destPath), { recursive: true });
-								await writeFilePreservingMode(srcPath, destPath, remoteContent);
-							}
+							if (!options.dryRun) await applyFile(srcPath, destPath, remoteContent);
 							envChanges.push({ path: relativePath, type: "modified" });
 							allFileChanges.push({
 								path: `${env.id}/${relativePath}`,
@@ -1113,10 +1090,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 									allStaged.push(merge.entry);
 									aiHandled = true;
 								} else if (merge.kind === "applied") {
-									if (!options.dryRun) {
-										await fs.mkdir(path.dirname(destPath), { recursive: true });
-										await writeFilePreservingMode(srcPath, destPath, merge.mergedContent);
-									}
+									if (!options.dryRun) await applyFile(srcPath, destPath, merge.mergedContent);
 									envChanges.push({ path: relativePath, type: "modified" });
 									allFileChanges.push({
 										path: `${env.id}/${relativePath}`,
@@ -1183,6 +1157,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 									type: "deleted",
 								});
 							} else {
+								await envBackup.ensure();
 								await fs.rm(path.join(configDir, localFile));
 								envChanges.push({
 									path: localFile,
@@ -1205,6 +1180,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 					staged: envStaged.length > 0 ? envStaged : undefined,
 				};
 			} catch (err) {
+				if (err instanceof PullBackupError) throw err;
 				errors[env.id] = err instanceof Error ? err.message : String(err);
 				perEnvironment[env.id] = { filesApplied: 0, fileChanges: [] };
 			}
@@ -1222,34 +1198,41 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			if (content !== null) v1PrePull.set(f, content);
 		}
 
-		// Create backup
-		verboseLog(options, "Creating backup of current config...");
-		const backupBaseDir = path.join(path.dirname(syncRepoDir), ".ai-sync-backups");
 		// Fallback: check if old backup dir exists (migration from claude-sync)
 		const oldBackupDir = path.join(path.dirname(syncRepoDir), ".claude-sync-backups");
-		let effectiveBackupBase = backupBaseDir;
-		if (await pathExists(oldBackupDir, "backup directory", fsConstants.F_OK, "pull")) {
-			effectiveBackupBase = oldBackupDir;
-		}
-		// v1 has a single config dir, so a missing one is also a failed backup: any backup
-		// failure aborts the pull before any git operation.
-		try {
-			backupDir = await createBackup(
-				claudeDir,
-				effectiveBackupBase,
-				makeDefaultAllowlistFn(syncConfig),
-			);
-		} catch (err) {
-			throw new SyncError(`pull: backup of ${claudeDir} failed (${errCode(err)})`, {
-				cause: err,
-			});
-		}
-		verboseLog(options, `Backup created at ${backupDir}`);
+		const hasOldBackupDir = await pathExists(
+			oldBackupDir,
+			"backup directory",
+			fsConstants.F_OK,
+			"pull",
+		);
+		const sources = [
+			{
+				label: claudeDir,
+				dir: claudeDir,
+				subdir: "",
+				// v1 has a single config dir, so a missing one is a failed backup.
+				listFiles: () => scanDirectory(claudeDir, makeDefaultAllowlistFn(syncConfig)),
+			},
+		];
+		const backupBaseDir = hasOldBackupDir
+			? oldBackupDir
+			: path.join(path.dirname(syncRepoDir), ".ai-sync-backups");
+		// Backed up only right before the first local write (see the v2 branch above).
+		const flatBackup = new PullBackup(syncRepoDir, backupBaseDir, sources);
+		backup = flatBackup;
+		const applyFile = async (srcPath: string, destPath: string, content: string) => {
+			await flatBackup.ensure();
+			await fs.mkdir(path.dirname(destPath), { recursive: true });
+			await writeFilePreservingMode(srcPath, destPath, content);
+		};
+		await assertBackupPossible(backupBaseDir, sources);
 
 		// Fetch + rebase under the journal; a conflict stops before any local write
 		verboseLog(options, "Pulling from remote...");
-		const conflictFiles = await rebaseUnderJournal(syncRepoDir, backupDir);
-		if (conflictFiles !== null) return conflictPullResult(conflictFiles, options);
+		const rebase = await rebaseUnderJournal(syncRepoDir);
+		if ("conflictFiles" in rebase) return conflictPullResult(rebase.conflictFiles, options);
+		flatBackup.rebasedHead = rebase.head;
 		journalOpen = true;
 		syncConfig = await reloadSyncConfigAfterPull(syncRepoDir, syncConfig);
 
@@ -1283,8 +1266,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 				const changeType: FileChange["type"] = localContent === null ? "added" : "modified";
 				const needsWrite = localContent === null || localContent !== remoteContent;
 				if (needsWrite) {
-					await fs.mkdir(path.dirname(destPath), { recursive: true });
-					await writeFilePreservingMode(srcPath, destPath, remoteContent);
+					await applyFile(srcPath, destPath, remoteContent);
 					allFileChanges.push({ path: relativePath, type: changeType });
 				}
 			} else {
@@ -1293,15 +1275,13 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 				if (!localChanged) {
 					if (remoteChanged) {
-						await fs.mkdir(path.dirname(destPath), { recursive: true });
-						await writeFilePreservingMode(srcPath, destPath, remoteContent);
+						await applyFile(srcPath, destPath, remoteContent);
 						allFileChanges.push({ path: relativePath, type: "modified" });
 					}
 				} else if (!remoteChanged && !options.force) {
 					verboseLog(options, `Keeping local changes: ${relativePath}`);
 				} else if (options.force) {
-					await fs.mkdir(path.dirname(destPath), { recursive: true });
-					await writeFilePreservingMode(srcPath, destPath, remoteContent);
+					await applyFile(srcPath, destPath, remoteContent);
 					allFileChanges.push({ path: relativePath, type: "modified" });
 				} else {
 					verboseLog(options, `Conflict (keeping local): ${relativePath}`);
@@ -1339,6 +1319,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 					verboseLog(options, `Conflict (remote deleted, local modified): ${localFile}`);
 					allConflicts.push({ path: localFile, type: "deleted" });
 				} else {
+					await flatBackup.ensure();
 					await fs.rm(path.join(claudeDir, localFile));
 					allFileChanges.push({ path: localFile, type: "deleted" });
 				}
@@ -1350,6 +1331,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 	if (journalOpen) await clearJournal();
 
+	const backupDir = backup?.dir ?? "";
 	const hasErrors = Object.keys(errors).length > 0;
 
 	const conflictSuffix =
@@ -1379,7 +1361,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 					provisioningResult = await provision({
 						manifest,
 						autoInstall: manifest.autoInstall,
-						backupDir: backupDir || "",
+						backupDir,
 					});
 				}
 			}
@@ -1400,7 +1382,11 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 		filesApplied: totalApplied,
 		message: options.dryRun
 			? `Dry run: ${allFileChanges.length} file(s) would be applied${conflictSuffix}`
-			: `Applied ${totalApplied} files from remote. Backup at: ${backupDir}${conflictSuffix}`,
+			: allFileChanges.length === 0 && backupDir === "" && !hasErrors
+				? `No local files changed; no backup needed${conflictSuffix}`
+				: `Applied ${totalApplied} files from remote.${
+						backupDir === "" ? "" : ` Backup at: ${backupDir}`
+					}${conflictSuffix}`,
 		fileChanges: allFileChanges,
 		conflicts: allConflicts.length > 0 ? allConflicts : undefined,
 		staged: allStaged.length > 0 ? allStaged : undefined,
