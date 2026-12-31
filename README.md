@@ -305,7 +305,11 @@ Only Claude Code is synced by default. Every other tool is opt-in, even when it 
 because enabling it publishes its config to the sync repo. On the first `pull` or `push` after
 enabling, ai-sync secret-scans the tool's local files and pushes them. A finding blocks that tool
 (nothing is pushed or pulled for it), and the command says so and exits 1. If the repo already
-holds that tool's files from another machine, they are pulled and nothing is pushed.
+holds that tool's files from another machine, they are pulled and nothing is pushed or scanned.
+Every later `push` scans the changed files of all enabled tools, and a finding stops that push.
+
+`ai-sync policy` commands without `--harness` also cover tools that are installed but not enabled,
+because they only write files on this machine.
 
 ### `ai-sync migrate`
 

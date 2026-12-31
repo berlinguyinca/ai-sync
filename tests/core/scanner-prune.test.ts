@@ -27,25 +27,32 @@ describe("scanDirectory only enters directories that can hold synced files", () 
 		["v1", makeDefaultAllowlistFn({ exclude: ["skills/big*", "drafts"] })],
 	];
 
-	it.each(lists)("%s: never opens folders outside the allowlist or excluded", async (_n, allow) => {
-		await write("skills/a/SKILL.md");
-		await write("plugins/cache/p/x.md");
-		// Unreadable directories prove they are not opened: reading one throws.
-		const closed = ["sessions/2026", "skills/big-one", "skills/a/drafts", "skills/a/node_modules"];
-		for (const dir of closed) await fs.mkdir(path.join(root, dir), { recursive: true });
-		for (const dir of closed) await fs.chmod(path.join(root, dir), 0o000);
-		await fs.chmod(path.join(root, "sessions"), 0o000);
-		try {
-			if (isRoot) return;
-			expect(await scanDirectory(root, allow)).toEqual([
-				"plugins/cache/p/x.md",
-				"skills/a/SKILL.md",
-			]);
-		} finally {
-			await fs.chmod(path.join(root, "sessions"), 0o755);
-			for (const dir of closed) await fs.chmod(path.join(root, dir), 0o755);
-		}
-	});
+	it.skipIf(isRoot).each(lists)(
+		"%s: never opens folders outside the allowlist or excluded",
+		async (_n, allow) => {
+			await write("skills/a/SKILL.md");
+			await write("plugins/cache/p/x.md");
+			// Unreadable directories prove they are not opened: reading one throws.
+			const closed = [
+				"sessions/2026",
+				"skills/big-one",
+				"skills/a/drafts",
+				"skills/a/node_modules",
+			];
+			for (const dir of closed) await fs.mkdir(path.join(root, dir), { recursive: true });
+			for (const dir of closed) await fs.chmod(path.join(root, dir), 0o000);
+			await fs.chmod(path.join(root, "sessions"), 0o000);
+			try {
+				expect(await scanDirectory(root, allow)).toEqual([
+					"plugins/cache/p/x.md",
+					"skills/a/SKILL.md",
+				]);
+			} finally {
+				await fs.chmod(path.join(root, "sessions"), 0o755);
+				for (const dir of closed) await fs.chmod(path.join(root, dir), 0o755);
+			}
+		},
+	);
 
 	it.each(lists)("%s: finds the same files as an unpruned scan", async (_n, allow) => {
 		for (const f of [

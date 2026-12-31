@@ -33,6 +33,19 @@ export function getEnabledEnvironments(): string[] {
 	return [...DEFAULT_ENABLED];
 }
 
+/** Harnesses covered by cross-harness policy. */
+const POLICY_IDS: readonly string[] = ["claude", "codex", "opencode", "pi"];
+
+/**
+ * Policy harnesses whose config directory exists. Only for work that stays on this machine,
+ * such as rendering policy files: being installed never makes a tool sync.
+ */
+export function getInstalledPolicyHarnesses(): string[] {
+	return ALL_ENVIRONMENTS.filter(
+		(env) => POLICY_IDS.includes(env.id) && fs.existsSync(env.getConfigDir()),
+	).map((env) => env.id);
+}
+
 /**
  * Writes the list of enabled environment IDs to the config file.
  */

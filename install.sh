@@ -326,7 +326,7 @@ echo "  1) Claude Code only (default)"
 echo "  2) OpenCode only"
 echo "  3) Codex only"
 echo "  4) Antigravity only"
-echo "  5) Auto-detect all installed tools"
+echo "  5) Every supported tool installed on this machine now"
 echo "  6) Claude Code + OpenCode"
 ENV_CHOICE=$(prompt "Choose" "1")
 
@@ -335,13 +335,18 @@ case "$ENV_CHOICE" in
   2) echo '["opencode"]' > "$INSTALL_DIR/.environments.json" ;;
   3) echo '["codex"]' > "$INSTALL_DIR/.environments.json" ;;
   4) echo '["antigravity"]' > "$INSTALL_DIR/.environments.json" ;;
-  5) rm -f "$INSTALL_DIR/.environments.json" ;;
+  5) echo '["claude"]' > "$INSTALL_DIR/.environments.json"
+     # Written out as an explicit list: tools installed later stay off until enabled.
+     [ -d "${CODEX_HOME:-$HOME/.codex}" ] && $AI_SYNC env enable codex --no-update-check
+     [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode" ] && $AI_SYNC env enable opencode --no-update-check
+     [ -d "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" ] && $AI_SYNC env enable pi --no-update-check
+     true ;;
   6) echo '["claude","opencode"]' > "$INSTALL_DIR/.environments.json" ;;
   *) warn "Invalid choice '$ENV_CHOICE', using Claude Code only"
      echo '["claude"]' > "$INSTALL_DIR/.environments.json" ;;
 esac
 echo ""
-info "You can change this later with: ai-sync env enable <claude|codex|opencode|antigravity>"
+info "You can change this later with: ai-sync env enable <claude|codex|opencode|pi|antigravity>"
 
 # Install slash commands (e.g., /sync)
 info "Installing slash command skills..."

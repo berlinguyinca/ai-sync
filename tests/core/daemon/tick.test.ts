@@ -65,6 +65,7 @@ async function machine(name: string, repoDir: string): Promise<Machine> {
 	await fs.mkdir(path.join(home, ".codex"), { recursive: true });
 	await fs.mkdir(path.join(home, ".claude"), { recursive: true });
 	await fs.mkdir(path.join(home, "install"), { recursive: true });
+	await fs.writeFile(path.join(home, "install", ".environments.json"), '["claude","codex"]');
 	return { home, repoDir };
 }
 

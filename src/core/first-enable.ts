@@ -8,7 +8,7 @@ import { detectRepoVersion } from "./migration.js";
 import { scanDirectory } from "./scanner.js";
 import { type SecretFinding, scanForSecrets } from "./secret-scan.js";
 import { loadSyncConfig } from "./sync-config.js";
-import { readLocalFile, syncPull, syncPush } from "./sync-engine.js";
+import { readLocalFile, type SyncPullResult, syncPull, syncPush } from "./sync-engine.js";
 
 const FIRST_ENABLE_FILE = "first-enable.json";
 
@@ -17,7 +17,7 @@ export type FirstEnableResult =
 	| { kind: "already-enabled"; pushed: 0 }
 	| { kind: "pushed"; pushed: number; scanSkipped: string[] }
 	/** The repo already held this env's content: it was pulled, nothing was pushed. */
-	| { kind: "pulled-first"; pushed: 0; backupDir: string }
+	| { kind: "pulled-first"; pushed: 0; pull: SyncPullResult }
 	/** Scan is clean but the remote is ahead, so nothing was pushed; retried on the next run. */
 	| { kind: "deferred"; pushed: 0; reason: string }
 	| { kind: "blocked"; findings: SecretFinding[] };
@@ -120,6 +120,19 @@ export async function firstEnable(
 
 	// Only v2 repos mirror per-environment subdirectories; older layouts sync claude alone.
 	const isV2 = (await detectRepoVersion(ctx.syncRepoDir)) === 2;
+	if (isV2) {
+		// Checked before the scan: a stale clone may lack content the remote already has, and
+		// deferring only leads to a pull.
+		await fetchRemote(ctx.syncRepoDir);
+		const { behind } = await getStatus(ctx.syncRepoDir);
+		if (behind > 0) {
+			return {
+				kind: "deferred",
+				pushed: 0,
+				reason: `remote is ${behind} commit(s) ahead; ${env.id} is pushed on the next push after a pull`,
+			};
+		}
+	}
 	const pullOnly = isV2 && (await repoHoldsContent(env, ctx));
 	if (!pullOnly) {
 		const findings = await scanLocalMirror(env, ctx);
@@ -127,16 +140,6 @@ export async function firstEnable(
 	}
 	if (!isV2) {
 		return { kind: "deferred", pushed: 0, reason: "sync repo is not a v2 multi-environment repo" };
-	}
-
-	await fetchRemote(ctx.syncRepoDir);
-	const { behind } = await getStatus(ctx.syncRepoDir);
-	if (behind > 0) {
-		return {
-			kind: "deferred",
-			pushed: 0,
-			reason: `remote is ${behind} commit(s) ahead; ${env.id} is pushed on the next push after a pull`,
-		};
 	}
 
 	// Content other machines already published must be pulled before anything is pushed:
@@ -155,7 +158,7 @@ export async function firstEnable(
 			);
 		}
 		await recordFirstEnabled(env.id, ctx);
-		return { kind: "pulled-first", pushed: 0, backupDir: pull.backupDir };
+		return { kind: "pulled-first", pushed: 0, pull };
 	}
 
 	const result = await syncPush({
@@ -185,8 +188,8 @@ export interface FirstEnableGate {
 	findings: SecretFinding[];
 	/** Informational lines: first pushes made and files the scanner skipped. */
 	notes: string[];
-	/** Backups taken by first-enable pulls, oldest first. */
-	backupDirs: string[];
+	/** Results of first-enable pulls, oldest first. */
+	pulls: SyncPullResult[];
 }
 
 /**
@@ -206,7 +209,7 @@ export async function gateFirstEnables(
 		errors: {},
 		findings: [],
 		notes: [],
-		backupDirs: [],
+		pulls: [],
 	};
 	for (const env of environments) {
 		if (filterEnv !== undefined && env.id !== filterEnv) {
@@ -223,11 +226,11 @@ export async function gateFirstEnables(
 				continue;
 			}
 			if (outcome.kind === "pulled-first") {
-				const backup = outcome.backupDir === "" ? "" : `; backup at ${outcome.backupDir}`;
+				const backup = outcome.pull.backupDir === "" ? "" : `; backup at ${outcome.pull.backupDir}`;
 				gate.notes.push(
 					`first enable of ${env.id}: pulled existing repo content (nothing pushed)${backup}`,
 				);
-				if (outcome.backupDir !== "") gate.backupDirs.push(outcome.backupDir);
+				gate.pulls.push(outcome.pull);
 			}
 			if (outcome.kind === "pushed") {
 				gate.notes.push(`first enable of ${env.id}: pushed ${outcome.pushed} file(s)`);

@@ -172,11 +172,24 @@ describe("first enable with existing remote content for the env", () => {
 		expect(await remoteHead()).toBe(before);
 	});
 
-	it("reports the backup its own pull took", async () => {
+	it("is pulled on the first try when this clone is stale and a local secret exists", async () => {
+		await publishCodexFromOtherMachine();
+		await exec("git", ["reset", "-q", "--hard", "HEAD~1"], { cwd: fx.repoDir });
+		await fs.writeFile(path.join(fx.home, ".codex", "config.toml"), `token = "${TOKEN}"\n`);
+		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, env: "codex" });
+		process.exitCode = undefined;
+		expect(result.errors).toBeUndefined();
+		expect(await fs.readFile(path.join(fx.home, ".codex", "hooks.json"), "utf-8")).toContain(
+			"machine A",
+		);
+	});
+
+	it("reports the backup and changes of its own pull", async () => {
 		await publishCodexFromOtherMachine();
 		const result = await handlePull({ repoPath: fx.repoDir, noProvision: true });
 		process.exitCode = undefined;
 		expect(await fs.readdir(path.join(result.backupDir, "codex"))).toContain("config.toml");
+		expect(result.fileChanges.map((c) => c.path)).toEqual(["codex/hooks.json"]);
 	});
 
 	it("push never prunes another machine's content for a newly enabled env", async () => {
@@ -301,7 +314,7 @@ describe("pull output when an environment is blocked", () => {
 		const code = process.exitCode;
 		process.exitCode = undefined;
 		expect(code).toBe(1);
-		expect(lines.join("\n")).toContain("Pull incomplete: codex was not synced");
+		expect(lines.join("\n")).toContain("Pull incomplete, not synced: codex");
 		expect(lines.join("\n")).not.toContain("already up to date");
 	});
 });

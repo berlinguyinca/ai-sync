@@ -77,7 +77,7 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 							pullable: enabled,
 							errors: {} as Record<string, string>,
 							notes: [] as string[],
-							backupDirs: [] as string[],
+							pulls: [] as SyncPullResult[],
 						}
 					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
 				const blocked = Object.keys(first.errors).length > 0;
@@ -115,8 +115,13 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 					force: options.force,
 					noProvision: options.noProvision,
 				});
-				// A first enable may already have applied, and backed up, everything.
-				const result = { ...pulled, backupDir: pulled.backupDir || (first.backupDirs[0] ?? "") };
+				// A first enable may already have applied, and backed up, some or all changes.
+				const runs = [...first.pulls, pulled];
+				const result: SyncPullResult = {
+					...pulled,
+					backupDir: pulled.backupDir || (runs.find((r) => r.backupDir !== "")?.backupDir ?? ""),
+					fileChanges: runs.flatMap((r) => r.fileChanges),
+				};
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},
 			options.lockTimeoutMs === undefined ? {} : { timeoutMs: options.lockTimeoutMs },
@@ -194,7 +199,7 @@ export function registerPullCommand(program: Command): void {
 						const failed = Object.keys(result.errors).map((id) => id.replace(/^first-enable:/, ""));
 						console.error(
 							pc.red(
-								`Pull incomplete: ${failed.join(", ")} was not synced (see above). ${result.fileChanges.length} changed file(s) pulled for the rest.`,
+								`Pull incomplete, not synced: ${failed.join(", ")} (see above). ${result.fileChanges.length} other changed file(s) pulled.`,
 							),
 						);
 						process.exitCode = 1;

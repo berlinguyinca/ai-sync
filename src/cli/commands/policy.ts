@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { type Command, Option } from "commander";
 import pc from "picocolors";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { getEnabledEnvironments } from "../../core/env-config.js";
+import { getEnabledEnvironments, getInstalledPolicyHarnesses } from "../../core/env-config.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { type ApplyOutcome, applyPolicy } from "../../core/policy/apply.js";
 import {
@@ -103,8 +103,9 @@ function importSources(): RuleSource[] {
 	return sources;
 }
 
+/** Synced or merely installed: rendering policy only writes local files. */
 function enabledHarnesses(): HarnessId[] {
-	const enabled = new Set(getEnabledEnvironments());
+	const enabled = new Set([...getEnabledEnvironments(), ...getInstalledPolicyHarnesses()]);
 	return HARNESS_ORDER.filter((h) => enabled.has(h));
 }
 
