@@ -9,7 +9,6 @@ import { scanDirectory } from "./scanner.js";
 import { type SecretFinding, scanForSecrets } from "./secret-scan.js";
 import { loadSyncConfig } from "./sync-config.js";
 import {
-	type FileChange,
 	readLocalFile,
 	type SyncOptions,
 	type SyncPullResult,
@@ -37,6 +36,8 @@ export interface FirstEnableContext {
 	claudeDir?: string;
 	/** All enabled environments; those already synced are updated along with a re-enabled one. */
 	environments?: Environment[];
+	/** Receives the result of every pull made here, also when first enable then fails or blocks. */
+	onPull?: (pull: SyncPullResult) => void;
 }
 
 function stateFilePath(ctx: FirstEnableContext): string {
@@ -250,6 +251,7 @@ async function pullCleanly(
 		noProvision: true,
 		...options,
 	});
+	ctx.onPull?.(pull);
 	if (pull.conflict || pull.errors) throw incomplete(env);
 	return pull;
 }
@@ -266,8 +268,11 @@ export interface FirstEnableGate {
 	notes: string[];
 	/** Results of first-enable pulls, oldest first. */
 	pulls: SyncPullResult[];
-	/** Files of already synced environments that both sides changed; the local version was kept. */
-	conflicts: FileChange[];
+	/**
+	 * Files (or ids) of other environments that a catch-up pull could not bring up to date:
+	 * conflicts, AI merges awaiting review, errors. Pushing now would overwrite the remote's version.
+	 */
+	unmerged: string[];
 }
 
 /**
@@ -289,7 +294,7 @@ export async function gateFirstEnables(
 		findings: [],
 		notes: [],
 		pulls: [],
-		conflicts: [],
+		unmerged: [],
 	};
 	await recordDisabled(
 		environments.map((env) => env.id),
@@ -301,7 +306,20 @@ export async function gateFirstEnables(
 			continue;
 		}
 		try {
-			const outcome = await firstEnable(env, { syncRepoDir, claudeDir, environments });
+			const outcome = await firstEnable(env, {
+				syncRepoDir,
+				claudeDir,
+				environments,
+				onPull: (pull) => {
+					gate.pulls.push(pull);
+					const paths = [
+						...(pull.conflicts ?? []).map((c) => c.path),
+						...(pull.staged ?? []).map((s) => `${s.envName}/${s.relativePath}`),
+						...Object.keys(pull.errors ?? {}),
+					];
+					gate.unmerged.push(...paths.filter((p) => p !== env.id && !p.startsWith(`${env.id}/`)));
+				},
+			});
 			if (outcome.kind === "blocked") {
 				const list = outcome.findings.map((f) => `${f.path}:${f.line} ${f.ruleId}`).join(", ");
 				gate.errors[`first-enable:${env.id}`] =
@@ -314,8 +332,6 @@ export async function gateFirstEnables(
 				gate.notes.push(
 					`first enable of ${env.id}: pulled existing repo content (nothing pushed)${backup}`,
 				);
-				gate.pulls.push(outcome.pull);
-				gate.conflicts.push(...(outcome.pull.conflicts ?? []));
 			}
 			if (outcome.kind === "pushed") {
 				gate.notes.push(`first enable of ${env.id}: pushed ${outcome.pushed} file(s)`);

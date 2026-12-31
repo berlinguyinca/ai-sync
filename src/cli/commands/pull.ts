@@ -6,7 +6,7 @@ import { gateFirstEnables } from "../../core/first-enable.js";
 import { LockBusyError, withSyncLock } from "../../core/lock.js";
 import { enforcePiGateway, type PiGatewayReport } from "../../core/pi-gateway-policy.js";
 import { loadSyncConfig, type SyncConfig } from "../../core/sync-config.js";
-import type { FileChange, SyncPullResult } from "../../core/sync-engine.js";
+import type { SyncPullResult } from "../../core/sync-engine.js";
 import { syncPull } from "../../core/sync-engine.js";
 import { getClaudeDir, getSyncRepoDir } from "../../platform/paths.js";
 import { printFileChanges, printSkippedLinks } from "../format.js";
@@ -78,7 +78,6 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 							errors: {} as Record<string, string>,
 							notes: [] as string[],
 							pulls: [] as SyncPullResult[],
-							conflicts: [] as FileChange[],
 						}
 					: await gateFirstEnables(enabled, syncRepoDir, options.env, options.claudeDir);
 				const blocked = Object.keys(first.errors).length > 0;
@@ -118,13 +117,15 @@ export async function handlePull(options: PullOptions): Promise<SyncPullResult> 
 				});
 				// A first enable may already have applied, and backed up, some or all changes.
 				const runs = [...first.pulls, pulled];
+				// With --force the main pull has overwritten what a first enable kept.
+				const conflicts = (options.force ? [pulled] : runs).flatMap((r) => r.conflicts ?? []);
+				const staged = runs.flatMap((r) => r.staged ?? []);
 				const result: SyncPullResult = {
 					...pulled,
 					backupDir: pulled.backupDir || (runs.find((r) => r.backupDir !== "")?.backupDir ?? ""),
 					fileChanges: runs.flatMap((r) => r.fileChanges),
-					...(first.conflicts.length > 0 && {
-						conflicts: [...first.conflicts, ...(pulled.conflicts ?? [])],
-					}),
+					...(conflicts.length > 0 && { conflicts }),
+					...(staged.length > 0 && { staged }),
 				};
 				return blocked ? { ...result, errors: { ...first.errors, ...result.errors } } : result;
 			},

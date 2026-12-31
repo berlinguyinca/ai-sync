@@ -303,6 +303,32 @@ describe("first enable with existing remote content for the env", () => {
 			expect(await remoteHead()).toBe(before);
 		});
 
+		it.each([
+			["is pushed", 'model = "x"\n'],
+			["is blocked by a secret", `token = "${TOKEN}"\n`],
+		])("keeps another tool's conflict when the tool is gone from the repo and %s", async (_s, cfg) => {
+			await missUpdates(false);
+			const other = path.join(fx.home, "..", "machine-a");
+			await exec("git", ["rm", "-rq", "codex"], { cwd: other });
+			await exec("git", ["commit", "-m", "drop codex"], { cwd: other });
+			await exec("git", ["push", "origin", "main"], { cwd: other });
+			await write(fx.home, ".codex/config.toml", cfg);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const result = await handlePush({ repoPath: fx.repoDir, skipDiscovery: true });
+			process.exitCode = undefined;
+			expect(result.errors?.conflicts).toContain("claude/CLAUDE.md");
+			expect(await remoteFile("claude/CLAUDE.md")).toBe("new\n");
+		});
+
+		it("pull --force takes the repo's version and reports no conflict", async () => {
+			await missUpdates(false);
+			await write(fx.home, ".claude/CLAUDE.md", "mine\n");
+			const result = await handlePull({ repoPath: fx.repoDir, noProvision: true, force: true });
+			process.exitCode = undefined;
+			expect(result.conflicts).toBeUndefined();
+			expect(await readLocal("claude/CLAUDE.md")).toBe("new\n");
+		});
+
 		it("still catches up when the recorded commit no longer exists", async () => {
 			await missUpdates(true);
 			const file = path.join(process.env.XDG_STATE_HOME as string, "ai-sync", "first-enable.json");
