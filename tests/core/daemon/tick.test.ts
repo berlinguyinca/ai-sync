@@ -3,10 +3,12 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handleDaemonTick, tickExitCode } from "../../../src/cli/commands/daemon.js";
 import { handlePull } from "../../../src/cli/commands/pull.js";
 import { handlePush } from "../../../src/cli/commands/push.js";
+import { registerStatusCommand } from "../../../src/cli/commands/status.js";
 import { daemonSummary, formatDaemonSummary } from "../../../src/core/daemon/summary.js";
 import { readDaemonState, type TickResult, tick } from "../../../src/core/daemon/tick.js";
 import { getEnabledEnvironmentInstances } from "../../../src/core/env-config.js";
@@ -304,6 +306,28 @@ describe("daemon tick", () => {
 				await as(a, () => daemonSummary({ platform: "win32", repoDir: a.repoDir })),
 			);
 			expect(lines.join("\n")).toContain("CLAUDE.md");
+		});
+
+		it("is listed by the status command for the repo it is pointed at", async () => {
+			await diverge();
+			await tickOn(a);
+			const lines: string[] = [];
+			const log = console.log;
+			console.log = (...args: unknown[]) => void lines.push(args.join(" "));
+			try {
+				const program = new Command();
+				registerStatusCommand(program);
+				await as(a, () =>
+					program.parseAsync(
+						["status", "--repo-path", a.repoDir, "--claude-dir", path.dirname(claudeMd(a))],
+						{ from: "user" },
+					),
+				);
+			} finally {
+				console.log = log;
+			}
+			const text = lines.join("\n");
+			expect(text).toMatch(/Daemon:[\s\S]*CLAUDE\.md/);
 		});
 
 		it("is held when a manual pull saw the conflict first", async () => {

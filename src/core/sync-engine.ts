@@ -972,9 +972,12 @@ async function goneFromClone(
 	const dir = getRepoSubdir(syncRepoDir, envId, 2);
 	const gone: string[] = [];
 	for (const f of prePullContents.get(envId)?.keys() ?? []) {
-		if (!(await pathExists(path.join(dir, f), "repo file", fsConstants.F_OK, "pull"))) {
-			gone.push(`${envId}/${f}`);
-		}
+		// Runs while a failure is handled: a file that cannot be checked is held too, never thrown.
+		const present = await fs.access(path.join(dir, f)).then(
+			() => true,
+			() => false,
+		);
+		if (!present) gone.push(`${envId}/${f}`);
 	}
 	return gone;
 }
