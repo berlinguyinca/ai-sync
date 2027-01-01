@@ -3,10 +3,12 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { handleDaemonTick, tickExitCode } from "../../../src/cli/commands/daemon.js";
 import { handlePull } from "../../../src/cli/commands/pull.js";
 import { handlePush } from "../../../src/cli/commands/push.js";
+import { registerStatusCommand } from "../../../src/cli/commands/status.js";
 import { daemonSummary, formatDaemonSummary } from "../../../src/core/daemon/summary.js";
 import { readDaemonState, type TickResult, tick } from "../../../src/core/daemon/tick.js";
 import { getEnabledEnvironmentInstances } from "../../../src/core/env-config.js";
@@ -300,8 +302,32 @@ describe("daemon tick", () => {
 			expect(await published()).toContain("from B");
 			expect(await read(claudeMd(a))).toBe("from A\n");
 			expect(await read(path.join(a.home, ".claude", "agents", "new.md"))).toBe("agent\n");
-			const lines = formatDaemonSummary(await as(a, () => daemonSummary({ platform: "win32" })));
+			const lines = formatDaemonSummary(
+				await as(a, () => daemonSummary({ platform: "win32", repoDir: a.repoDir })),
+			);
 			expect(lines.join("\n")).toContain("CLAUDE.md");
+		});
+
+		it("is listed by the status command for the repo it is pointed at", async () => {
+			await diverge();
+			await tickOn(a);
+			const lines: string[] = [];
+			const log = console.log;
+			console.log = (...args: unknown[]) => void lines.push(args.join(" "));
+			try {
+				const program = new Command();
+				registerStatusCommand(program);
+				await as(a, () =>
+					program.parseAsync(
+						["status", "--repo-path", a.repoDir, "--claude-dir", path.dirname(claudeMd(a))],
+						{ from: "user" },
+					),
+				);
+			} finally {
+				console.log = log;
+			}
+			const text = lines.join("\n");
+			expect(text).toMatch(/Daemon:[\s\S]*CLAUDE\.md/);
 		});
 
 		it("is held when a manual pull saw the conflict first", async () => {
@@ -374,25 +400,80 @@ describe("daemon tick", () => {
 			expect(await published()).toContain("from B");
 		});
 
-		it("v2: a forced pull settles a file whose tool has no files left in the repo", async () => {
-			await fs.writeFile(claudeMd(a), "base\n");
-			await tickOn(a);
-			await as(a, () => migrateToV2(a.repoDir));
-			await tickOn(a);
-			await fs.writeFile(claudeMd(a), "from A\n");
-			await git(b.repoDir, "pull", "-q", "origin", "main");
-			await git(b.repoDir, "rm", "-rq", "claude");
-			await git(b.repoDir, "commit", "-m", "drop claude files");
-			await git(b.repoDir, "push", "origin", "main");
-			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true }));
-			const file = path.join(a.home, ".local", "state", "ai-sync", "held-conflicts.json");
-			await fs.mkdir(path.dirname(file), { recursive: true });
-			const repo = await fs.realpath(a.repoDir);
-			await fs.writeFile(file, JSON.stringify({ [repo]: ["claude/CLAUDE.md"] }));
-			expect((await tickOn(a)).kind).toBe("conflict");
-			await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, force: true }));
-			await expect(fs.access(claudeMd(a))).rejects.toThrow();
-			expect((await tickOn(a)).kind).not.toBe("conflict");
+		describe("in a v2 repo", () => {
+			const inRepo = () => git(fx.remoteDir, "ls-tree", "-r", "--name-only", "main", "claude/");
+			const publishFromB = async (msg: string) => {
+				await git(b.repoDir, "add", "-A");
+				await git(b.repoDir, "commit", "-m", msg);
+				await git(b.repoDir, "push", "origin", "main");
+			};
+
+			beforeEach(async () => {
+				await fs.writeFile(claudeMd(a), "base\n");
+				await tickOn(a);
+				await as(a, () => migrateToV2(a.repoDir));
+				await tickOn(a);
+				await git(b.repoDir, "pull", "-q", "origin", "main");
+			});
+
+			it("holds an edited file when the tool's last repo file was deleted, until a forced pull", async () => {
+				await fs.writeFile(claudeMd(a), "from A\n");
+				await git(b.repoDir, "rm", "-rq", "claude");
+				await publishFromB("drop claude files");
+				for (let i = 0; i < 2; i++) {
+					expect(await tickOn(a)).toEqual({ kind: "conflict", files: ["claude/CLAUDE.md"] });
+				}
+				expect(await inRepo()).toBe("");
+				expect(await read(claudeMd(a))).toBe("from A\n");
+				await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, force: true }));
+				await expect(fs.access(claudeMd(a))).rejects.toThrow();
+				expect((await tickOn(a)).kind).not.toBe("conflict");
+				expect(await inRepo()).toBe("");
+			});
+
+			it("applies the deletion of a tool's last repo file to an unedited copy, with a backup", async () => {
+				const own = path.join(a.home, ".claude", "agents", "own.md");
+				await fs.mkdir(path.dirname(own), { recursive: true });
+				await fs.writeFile(own, "own\n");
+				await git(b.repoDir, "rm", "-rq", "claude");
+				await publishFromB("drop claude files");
+				const pulled = await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true }));
+				await expect(fs.access(claudeMd(a))).rejects.toThrow();
+				expect(await read(path.join(pulled.backupDir, "claude", "CLAUDE.md"))).toBe("base\n");
+				expect(await read(own)).toBe("own\n");
+			});
+
+			it("a forced pull applies a deletion that a failed pull of the tool missed", async () => {
+				await fs.writeFile(claudeMd(a), "from A\n");
+				await git(b.repoDir, "rm", "-q", "claude/CLAUDE.md");
+				await fs.mkdir(path.join(b.repoDir, "claude", "agents"), { recursive: true });
+				await fs.writeFile(path.join(b.repoDir, "claude", "agents", "new.md"), "agent\n");
+				await publishFromB("swap files");
+				// A plain file where the pull needs a directory fails the whole tool.
+				const agents = path.join(a.home, ".claude", "agents");
+				await fs.writeFile(agents, "in the way\n");
+				expect((await tickOn(a)).kind).toBe("error");
+				await fs.rm(agents);
+				await as(a, () => handlePull({ repoPath: a.repoDir, noProvision: true, force: true }));
+				expect(await read(path.join(agents, "new.md"))).toBe("agent\n");
+				await expect(fs.access(claudeMd(a))).rejects.toThrow();
+				expect((await tickOn(a)).kind).not.toBe("conflict");
+				expect(await inRepo()).toBe("claude/agents/new.md");
+			});
+
+			it("status lists only holds that stop the daemon: this repo, enabled tools", async () => {
+				await fs.writeFile(claudeMd(a), "from A\n");
+				await fs.writeFile(path.join(b.repoDir, "claude", "CLAUDE.md"), "from B\n");
+				await publishFromB("edit");
+				expect((await tickOn(a)).kind).toBe("conflict");
+				const held = async (repoDir: string) =>
+					(await as(a, () => daemonSummary({ platform: "win32", repoDir }))).held;
+				expect(await held(a.repoDir)).toEqual(["claude/CLAUDE.md"]);
+				expect(await held(b.repoDir)).toEqual([]);
+				expect(await held(path.join(root, "no-such-repo"))).toEqual([]);
+				await fs.writeFile(path.join(a.home, "install", ".environments.json"), '["codex"]');
+				expect(await held(a.repoDir)).toEqual([]);
+			});
 		});
 
 		it("is held when a dry-run pull of a flat repo saw the conflict first", async () => {
@@ -434,7 +515,7 @@ describe("daemon tick", () => {
 			expect(result.kind).toBe("error");
 			expect(JSON.stringify(result)).toContain("held-conflicts.json");
 			expect(await remoteHead()).toBe(before);
-			const summary = await as(a, () => daemonSummary({ platform: "win32" }));
+			const summary = await as(a, () => daemonSummary({ platform: "win32", repoDir: a.repoDir }));
 			expect(summary.warnings.join()).toContain("held conflicts");
 		});
 	});

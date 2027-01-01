@@ -1,7 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { getStateDir } from "../../platform/paths.js";
-import { readAllHeld } from "../held-conflicts.js";
+import { getStateDir, getSyncRepoDir } from "../../platform/paths.js";
+import { getEnabledEnvironmentInstances } from "../env-config.js";
+import { isHeldFor, readHeld } from "../held-conflicts.js";
 import {
 	DEFAULT_LABEL,
 	installLaunchd,
@@ -133,13 +134,24 @@ export interface DaemonSummary {
 	lastResult: DaemonState["lastResult"] | null;
 	lastError?: string;
 	conflict: ConflictRecord | null;
-	/** Files changed on both sides; nothing is published until they are settled. */
+	/** Files of enabled tools changed on both sides; nothing is published until they are settled. */
 	held: string[];
 	warnings: string[];
 }
 
+/** Holds that stop the daemon: those of the sync repo it works on, for tools that are enabled. */
+async function heldForDaemon(repoDir: string, stateDir: string): Promise<string[]> {
+	const present = await fs.access(repoDir).then(
+		() => true,
+		() => false,
+	);
+	const held = present ? await readHeld(repoDir, stateDir) : [];
+	const enabled = getEnabledEnvironmentInstances();
+	return held.filter((p) => isHeldFor(p, enabled)).map(safe);
+}
+
 export async function daemonSummary(
-	env: BackendEnv & { stateDir?: string } = {},
+	env: BackendEnv & { stateDir?: string; repoDir?: string } = {},
 ): Promise<DaemonSummary> {
 	const backend = daemonBackend(env);
 	const stateDir = env.stateDir ?? getStateDir();
@@ -156,7 +168,7 @@ export async function daemonSummary(
 	}
 	let held: string[] = [];
 	try {
-		held = (await readAllHeld(stateDir)).map(safe);
+		held = await heldForDaemon(env.repoDir ?? getSyncRepoDir(), stateDir);
 	} catch (e) {
 		warnings = [...warnings, `could not read held conflicts: ${safe(message(e))}`];
 	}

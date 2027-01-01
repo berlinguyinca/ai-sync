@@ -302,7 +302,7 @@ export function printSummarizeResults(results: SummarizeResult[], resolverName: 
 
 /** Daemon health: installed, last tick, recorded conflict paths. Advisory; never throws. */
 export async function printDaemonSection(
-	env: BackendEnv & { stateDir?: string } = {},
+	env: BackendEnv & { stateDir?: string; repoDir?: string } = {},
 ): Promise<void> {
 	try {
 		const io = env.io ?? consoleIo;
@@ -443,7 +443,7 @@ export function registerStatusCommand(program: Command): void {
 					console.log(pc.dim("plugins: not synced (tools/sync-config.json)"));
 				}
 
-				await printDaemonSection();
+				await printDaemonSection({ repoDir: syncRepoDir });
 				await printPendingHooksSection(syncRepoDir);
 
 				// Tool status from manifest
