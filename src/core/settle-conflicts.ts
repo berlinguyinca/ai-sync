@@ -1,5 +1,5 @@
-import { type Environment, getEnvironmentById } from "./environment.js";
-import { readHeld, writeHeld } from "./held-conflicts.js";
+import type { Environment } from "./environment.js";
+import { isHeldFor, readHeld, writeHeld } from "./held-conflicts.js";
 import type { SecretFinding } from "./secret-scan.js";
 import { syncPush } from "./sync-engine.js";
 
@@ -21,11 +21,7 @@ export async function unsettledConflicts(
 ): Promise<Unsettled> {
 	const held = await readHeld(repoDir);
 	if (held.length === 0) return { files: [] };
-	const leftOut = (p: string): boolean => {
-		const env = getEnvironmentById(p.split("/")[0] ?? "");
-		return env !== undefined && !environments.some((e) => e.id === env.id);
-	};
-	const inScope = held.filter((p) => !leftOut(p));
+	const inScope = held.filter((p) => isHeldFor(p, environments));
 	if (inScope.length === 0) return { files: [] };
 	const preview = await syncPush({
 		claudeDir,
@@ -40,7 +36,7 @@ export async function unsettledConflicts(
 		preview.fileChanges.some((c) => c.path === p || c.path.startsWith(`${p}/`)),
 	);
 	if (files.length < inScope.length) {
-		await writeHeld(repoDir, [...held.filter(leftOut), ...files]);
+		await writeHeld(repoDir, [...held.filter((p) => !isHeldFor(p, environments)), ...files]);
 	}
 	return { files };
 }

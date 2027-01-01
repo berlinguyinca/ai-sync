@@ -963,6 +963,22 @@ function conflictPullResult(files: string[], options: SyncOptions): SyncPullResu
 	};
 }
 
+/** Repo paths of one environment that were in the clone before the pull and no longer are. */
+async function goneFromClone(
+	syncRepoDir: string,
+	envId: string,
+	prePullContents: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): Promise<string[]> {
+	const dir = getRepoSubdir(syncRepoDir, envId, 2);
+	const gone: string[] = [];
+	for (const f of prePullContents.get(envId)?.keys() ?? []) {
+		if (!(await pathExists(path.join(dir, f), "repo file", fsConstants.F_OK, "pull"))) {
+			gone.push(`${envId}/${f}`);
+		}
+	}
+	return gone;
+}
+
 /**
  * Pulls remote changes into local config directories.
  */
@@ -1032,6 +1048,8 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 	}
 	const skippedLinks: string[] = [];
 	const errors: Record<string, string> = {};
+	/** Files the remote deleted in a tool whose pull failed: the next pull has no base for them. */
+	const missedDeletions: string[] = [];
 	const envs = options.filterEnv
 		? (options.environments ?? []).filter((e) => e.id === options.filterEnv)
 		: (options.environments ?? []);
@@ -1122,8 +1140,9 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 
 				let repoFiles: string[] = [];
 				const inRepo = await pathExists(repoSubdir, "repo directory", fsConstants.F_OK, "pull");
-				// Git drops an empty directory: a held file may be the last one the remote deleted.
-				if (!inRepo && !heldBefore.some((p) => p.startsWith(`${env.id}/`))) {
+				// Git drops an empty directory: with a base, the remote deleted the tool's last files.
+				// A re-enabled tool without repo files is pushed instead (see firstEnable).
+				if (!inRepo && (prePull.size === 0 || options.catchUp?.has(env.id))) {
 					// No files for this environment in repo
 					perEnvironment[env.id] = { filesApplied: 0, fileChanges: [] };
 					continue;
@@ -1338,6 +1357,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			} catch (err) {
 				if (err instanceof PullBackupError) throw err;
 				errors[env.id] = err instanceof Error ? err.message : String(err);
+				missedDeletions.push(...(await goneFromClone(syncRepoDir, env.id, prePullContents)));
 				perEnvironment[env.id] = { filesApplied: 0, fileChanges: [] };
 			}
 		}
@@ -1493,6 +1513,7 @@ export async function syncPull(options: SyncOptions): Promise<SyncPullResult> {
 			...allConflicts.map((c) => c.path),
 			...allStaged.map((s) => (version === 2 ? `${s.envName}/${s.relativePath}` : s.relativePath)),
 			...Object.keys(errors),
+			...missedDeletions,
 		]);
 	}
 

@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { ensureStateDir, getStateDir } from "../platform/paths.js";
-import { getEnvironmentById } from "./environment.js";
+import { type Environment, getEnvironmentById } from "./environment.js";
 import { detectRepoVersion } from "./migration.js";
 
 /**
@@ -43,15 +43,18 @@ async function readAll(stateDir: string = getStateDir()): Promise<HeldConflicts>
  * is returned under `claude/`. The sync engine handles every other version as flat. Unreadable
  * state throws: it must not count as "none".
  */
-export async function readHeld(syncRepoDir: string): Promise<string[]> {
-	const held = (await readAll())[await fs.realpath(syncRepoDir)] ?? [];
+export async function readHeld(syncRepoDir: string, stateDir?: string): Promise<string[]> {
+	const all = await readAll(stateDir);
+	if (Object.keys(all).length === 0) return [];
+	const held = all[await fs.realpath(syncRepoDir)] ?? [];
 	if (held.length === 0 || (await detectRepoVersion(syncRepoDir)) !== 2) return held;
 	return held.map((p) => (getEnvironmentById(p.split("/")[0] ?? "") ? p : `claude/${p}`));
 }
 
-/** Held paths of every sync repo on this machine, for display. */
-export async function readAllHeld(stateDir?: string): Promise<string[]> {
-	return Object.values(await readAll(stateDir)).flat();
+/** True unless the held path belongs to a known environment that is not in `environments`. */
+export function isHeldFor(held: string, environments: Environment[]): boolean {
+	const env = getEnvironmentById(held.split("/")[0] ?? "");
+	return env === undefined || environments.some((e) => e.id === env.id);
 }
 
 /** Replaces the held paths of one sync repo. Call under the sync lock. */
